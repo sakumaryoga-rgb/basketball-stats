@@ -24,6 +24,11 @@ function load() {
 }
 
 const entries = load() // `${userId}|${teamId}|${playerId}|${date}` -> mask(null=未入力)
+// 保存が完了した変更。画面の取得結果(DBの値)がその保存より前に取ったものである間は、こちらを表示に重ねる。
+// 保存の完了と同時に送信待ちから消すと、取り直しが終わるまでの間だけ古いDBの値が見えて
+// 「一度消えてから再び現れる」ちらつきになるため(`${userId}|${teamId}|${playerId}|${date}` -> { mask, version })
+const confirmed = new Map()
+const CONFIRMED_LIMIT = 2000
 let currentUserId = null
 let backend = null
 let state = 'idle' // 'idle' | 'pending' | 'saving' | 'error'
@@ -62,6 +67,18 @@ export function pendingForTeam(teamId) {
   for (const [key, mask] of entries) {
     const [userId, team, playerId, date] = key.split('|')
     if (userId === currentUserId && team === teamId) map.set(`${playerId}|${date}`, mask)
+  }
+  return map
+}
+
+// あるチームの保存済みの変更のうち、version(その時点までに完了していた保存の回数)より後に保存されたもの。
+// 取得を始めた時点の saveVersion を渡すと、その取得結果にまだ含まれていない可能性がある変更だけが返る
+export function confirmedForTeam(teamId, sinceVersion) {
+  const map = new Map()
+  for (const [key, c] of confirmed) {
+    if (c.version <= sinceVersion) continue
+    const [userId, team, playerId, date] = key.split('|')
+    if (userId === currentUserId && team === teamId) map.set(`${playerId}|${date}`, c.mask)
   }
   return map
 }
@@ -147,14 +164,19 @@ export async function flushOutbox() {
   emit()
   inFlight = (async () => {
     let failed = null
+    const version = saveVersion + 1 // この保存が完了した後の saveVersion
     for (const [teamId, changes] of byTeam) {
       try {
         await saveAvailability(backend, teamId, changes)
         for (const c of changes) {
           const key = `${userId}|${teamId}|${c.player_id}|${c.date}`
+          // 保存した値は、取り直した結果に反映されるまで表示に重ねる
+          confirmed.delete(key)
+          confirmed.set(key, { mask: batch.get(key), version })
           // 送信中にさらに変更された日は残して次で送る
           if (entries.get(key) === batch.get(key)) entries.delete(key)
         }
+        while (confirmed.size > CONFIRMED_LIMIT) confirmed.delete(confirmed.keys().next().value)
       } catch (err) {
         console.error('参加可能日時の保存に失敗しました', err)
         // 権限エラー(チームから退出した・選手が削除された等)は送り直しても通らないので破棄する
