@@ -426,6 +426,7 @@ const dashboard = (await import(`${REPO}/api/admin/dashboard.js`)).default
 const dEx = (await call(dashboard, { method: 'GET', query: {}, headers: { cookie: adminCookie } })).body
 const dIn = (await call(dashboard, { method: 'GET', query: { includeTest: '1' }, headers: { cookie: adminCookie } })).body
 check('概要: テスト専用チームを除外/含めるを切り替えられる', dEx.testFilter?.available && dEx.testFilter.excludedTestTeams === 1 && dEx.usage.totalTeams === dIn.usage.totalTeams - 1 && dEx.content.totalPlayers < dIn.content.totalPlayers, { ex: [dEx.testFilter, dEx.usage?.totalTeams, dEx.content?.totalPlayers], in: [dIn.usage?.totalTeams, dIn.content?.totalPlayers] })
+check('概要: 前月比・前30日比の基準値(MAU・アクティブチーム数)が算出される(032の関数が無い本番と同じ状態でも)', Number.isInteger(dEx.usage.mauPrev) && Number.isInteger(dEx.usage.activeTeams30dPrev) && Number.isInteger(dIn.usage.mauPrev), dEx.usage)
 const series = (await import(`${REPO}/api/admin/series.js`)).default
 const sEx = (await call(series, { method: 'GET', query: { period: '30d' }, headers: { cookie: adminCookie } })).body
 check('推移グラフ: 除外設定で取得できる', sEx.excludeTest === true && Array.isArray(sEx.activeUsers), { ex: sEx.excludeTest })

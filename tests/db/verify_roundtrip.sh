@@ -1,6 +1,6 @@
 #!/bin/bash
 # migration 036・037の連続適用と、037 → 036の順のロールバックを、本番相当の既存データ入りで検証する。
-#   BASE_VARIANT=prod(本番と同じくadmin_daily_games_by_typeが無い)/ full(032〜035をそのまま適用)の両方で実行する。
+#   BASE_VARIANT=prod(本番と同じく032が未適用)/ full(032〜035をそのまま適用)の両方で実行する。
 #   確認すること:
 #   ・事前確認・本体・事後確認のSQLがエラーなく実行できる
 #   ・既存データ(036適用前からあるテーブルの全行・auth.users)が、適用後もロールバック後も変わらない
@@ -56,6 +56,8 @@ SQL
   $P -f supabase/checks/037_postcheck.sql > $WORK/037_post.txt 2>&1 || { echo "[$VARIANT] FAIL 037事後確認"; fail=1; }
   $T -f $WORK/fingerprint.sql > $WORK/data_applied.txt
   fn_applied=$(admin_fn); pc_applied=$(excluded); calls > $WORK/calls_applied.txt
+  prev_applied=$($T -c "select (m->>'mauPrev') is not null and (m->>'activeTeams30dPrev') is not null from public.admin_usage_metrics(true, now() - interval '1 day', now() - interval '7 days', now() - interval '30 days', now() - interval '60 days', date_trunc('month', now()), date_trunc('month', now()) - interval '1 month', date_trunc('month', now())) as m")
+  range_fns=$($T -c "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('admin_distinct_user_count_range', 'admin_distinct_team_count_range', 'admin_daily_games_by_type')")
 
   $P -f supabase/rollbacks/037_paid_features_rollback.sql 2>&1 | grep -v NOTICE
   $P -f supabase/rollbacks/036_practice_schedule_rollback.sql 2>&1 | grep -v NOTICE
@@ -71,6 +73,7 @@ SQL
   check "管理用集計関数: 適用前・適用後・ロールバック後のすべてで実行できる($(wc -l < $WORK/calls_after.txt | tr -d ' ')関数)" $(! grep -q -i "error" $WORK/calls_before.txt $WORK/calls_applied.txt $WORK/calls_after.txt && echo 1) "($WORK)"
   check "予定だけの練習・シューティングは036適用中だけ集計から外れる(練習+シューティング: 適用前$pc_before → 適用中$pc_applied → ロールバック後$pc_after)" $([ "$pc_before" = "4" ] && [ "$pc_applied" = "2" ] && [ "$pc_after" = "4" ] && echo 1)
   check "admin_daily_games_by_typeの有無・定義が変わらない(適用前: ${fn_before:0:8} / 適用中: ${fn_applied:0:8} / ロールバック後: ${fn_after:0:8})" $([ "$fn_before" = "$fn_applied" ] && [ "$fn_before" = "$fn_after" ] && echo 1)
+  check "管理ダッシュボードの前月比・前30日比(MAU・アクティブチーム数)は、037の集計関数で032の関数なしでも算出できる(032の3関数: $range_fns 個)" $([ "$prev_applied" = "t" ] && echo 1)
   check "スキーマ(テーブル・列・関数・RLS・権限・制約・トリガー・publication)がロールバック後に適用前と一致" $(diff -q $WORK/schema_before.sql $WORK/schema_after.sql >/dev/null && echo 1) "($WORK)"
   echo "    構造の内訳(適用前 → ロールバック後): テーブル $(grep -c '^CREATE TABLE' $WORK/schema_before.sql) → $(grep -c '^CREATE TABLE' $WORK/schema_after.sql)、関数 $(grep -c '^CREATE FUNCTION' $WORK/schema_before.sql) → $(grep -c '^CREATE FUNCTION' $WORK/schema_after.sql)、RLSポリシー $(grep -c '^CREATE POLICY' $WORK/schema_before.sql) → $(grep -c '^CREATE POLICY' $WORK/schema_after.sql)、権限 $(grep -c '^GRANT\|^REVOKE' $WORK/schema_before.sql) → $(grep -c '^GRANT\|^REVOKE' $WORK/schema_after.sql)、制約 $(grep -c 'ADD CONSTRAINT' $WORK/schema_before.sql) → $(grep -c 'ADD CONSTRAINT' $WORK/schema_after.sql)、トリガー $(grep -c '^CREATE TRIGGER' $WORK/schema_before.sql) → $(grep -c '^CREATE TRIGGER' $WORK/schema_after.sql)、RLS有効化 $(grep -c 'ENABLE ROW LEVEL SECURITY' $WORK/schema_before.sql) → $(grep -c 'ENABLE ROW LEVEL SECURITY' $WORK/schema_after.sql)"
   echo "    作業ファイル: $WORK"
