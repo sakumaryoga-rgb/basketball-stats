@@ -131,7 +131,7 @@ export function FeaturesTab({ includeTest = false }) {
               <div className="flex flex-wrap items-end gap-2 rounded-lg border p-3">
                 <div className="flex flex-col gap-1">
                   <Label htmlFor={`grace-${f.key}`}>支払い失敗時の猶予日数(現在 {f.past_due_grace_days}日)</Label>
-                  <Input id={`grace-${f.key}`} type="number" min={0} max={30} value={grace} onChange={(e) => setGrace(e.target.value)} className="w-28" />
+                  <Input id={`grace-${f.key}`} type="number" min={0} max={14} value={grace} onChange={(e) => setGrace(e.target.value)} className="w-28" />
                 </div>
                 <Button variant="outline" disabled={grace === ''} onClick={() => setDialog({ title: '猶予日数を変更', action: 'update_feature', payload: { key: f.key, past_due_grace_days: Number(grace) } })}>
                   変更

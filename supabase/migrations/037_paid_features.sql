@@ -57,7 +57,7 @@ create table if not exists paid_features (
   is_public boolean not null default false,                  -- アプリに表示する
   accepting_new boolean not null default false,              -- 新規契約を受け付ける
   service_enabled boolean not null default true,             -- false = メンテナンス等で全チームへの提供を停止
-  past_due_grace_days integer not null default 14 check (past_due_grace_days between 0 and 30),
+  past_due_grace_days integer not null default 14 check (past_due_grace_days between 0 and 14), -- 有料機能利用規約: 最大14日間
   sort_order integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -386,12 +386,12 @@ grant execute on function public.get_team_entitlements(uuid) to authenticated;
 create or replace function public.get_my_billing_contracts()
 returns table (
   subscription_id uuid, team_id uuid, team_name text, feature_key text, feature_name text,
-  status text, unit_amount integer, current_period_end timestamptz, cancel_at_period_end boolean,
+  status text, unit_amount integer, current_period_start timestamptz, current_period_end timestamptz, cancel_at_period_end boolean,
   access_until timestamptz, is_member boolean
 )
 language sql stable security definer set search_path = '' as $$
   select s.id, s.team_id, coalesce(t.name, s.team_name_snapshot), s.feature_key, f.name,
-         s.status, s.unit_amount, s.current_period_end, s.cancel_at_period_end, s.access_until,
+         s.status, s.unit_amount, s.current_period_start, s.current_period_end, s.cancel_at_period_end, s.access_until,
          (s.team_id is not null and public.is_team_member(s.team_id))
     from public.team_subscriptions s
     join public.paid_features f on f.key = s.feature_key

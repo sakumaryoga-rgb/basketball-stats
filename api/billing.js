@@ -69,7 +69,7 @@ async function handleCheckout(req, res) {
   assertBillingWritable()
   const mode = await assertModeMatchesDb()
   const user = await verifyUser(req)
-  const { teamId, featureKey = 'schedule', agreedTermsVersion } = parseBody(req)
+  const { teamId, featureKey = 'schedule', agreedTermsVersion, expectedAmount } = parseBody(req)
   await assertTeamMember(teamId, user.id)
   const email = assertVerifiedEmail(user)
   if (agreedTermsVersion !== PAID_TERMS_VERSION) {
@@ -87,6 +87,10 @@ async function handleCheckout(req, res) {
   )
   const price = prices?.[0]
   if (!price) throw new BillingError(409, 'この機能の料金が設定されていないため、お申し込みを受け付けられません', 'no_price')
+  // 確認画面に表示した料金・機能に登録された料金・実際に適用するStripeの料金が一致しない場合は止める
+  if (Number(expectedAmount) !== price.unit_amount || feature.price_jpy !== price.unit_amount) {
+    throw new BillingError(409, '料金の表示が最新ではありません。画面を再読み込みして、内容をもう一度ご確認ください', 'price_mismatch')
+  }
 
   // 既に利用できるチーム(有料契約中・無料開放中)は申し込めない
   const active = await sbRpc('billing_team_feature_active', { p_team_id: teamId, p_feature: feature.key })
@@ -150,7 +154,7 @@ async function handleCheckout(req, res) {
         client_reference_id: row.id,
         line_items: [{ price: price.stripe_price_id, quantity: 1 }],
         metadata: meta,
-        subscription_data: { metadata: meta },
+        subscription_data: { metadata: meta, description: `${name ?? 'チーム'}「${feature.name}」` },
         locale: 'ja',
         expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_MIN * 60,
         success_url: `${origin}/practice/schedule?billing=success`,
@@ -159,10 +163,15 @@ async function handleCheckout(req, res) {
         // 申し込みが確定する画面(支払いボタンの直前)に、自動更新・解約・返金の条件を表示する
         custom_text: {
           submit: {
-            message: `「${feature.name}」月額${price.unit_amount}円(税込)。毎月自動で更新されます。解約はいつでもでき、解約後も支払い済みの期間の終わりまで利用できます。日割りでの返金はありません。`,
+            message: [
+              `対象チーム: ${name ?? '-'} / 有料機能: ${feature.name}`,
+              `料金: 月額${price.unit_amount.toLocaleString('ja-JP')}円(税込)。初回はお申し込み時に決済し、以後は毎月の更新日に同額を自動で決済します(1年間継続した場合の目安: ${(price.unit_amount * 12).toLocaleString('ja-JP')}円)。`,
+              '契約期間は1か月単位で、解約するまで自動で更新されます。契約者は「TEAM → 契約の管理」からいつでも解約でき、解約後も支払い済みの期間の終わりまで利用できます。次回の請求を希望しない場合は更新日より前に解約してください。',
+              'お客様の都合による返金と日割りでの返金は原則として行いません(誤請求・二重請求などは状況に応じて返金します)。',
+            ].join('\n'),
           },
           terms_of_service_acceptance: {
-            message: `[有料機能利用規約](${origin}/legal/paid-terms)と[特定商取引法に基づく表記](${origin}/legal/tokushoho)に同意します`,
+            message: `[有料機能利用規約](${origin}/legal/paid-terms)、[プライバシーポリシー](${origin}/privacy-policy)、[特定商取引法に基づく表記](${origin}/legal/tokushoho)に同意します`,
           },
         },
       },

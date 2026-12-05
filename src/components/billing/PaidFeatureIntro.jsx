@@ -24,7 +24,7 @@ function formatYen(n) {
 
 // 有料機能(スケジュール調整)の紹介と申し込み。無料チームがSCHEDULEを開いたときに表示する。
 // 申し込みは「最終確認」で料金・自動更新・解約・返金の条件を確認し、規約に同意してからStripeの申し込み画面へ進む
-export function PaidFeatureIntro({ teamId, feature, demo }) {
+export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
   // メールの確認リンクから戻ってきたときは、最終確認の画面を開いた状態にする
   const [confirmOpen, setConfirmOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('email') === 'confirmed')
   const [agreed, setAgreed] = useState(false)
@@ -38,6 +38,14 @@ export function PaidFeatureIntro({ teamId, feature, demo }) {
   const accepting = !!feature?.accepting_new && feature?.service_enabled !== false
   const pending = !!feature?.checkout_pending
   const today = new Date()
+  // 次回の更新日: 申し込み日の1か月後の同じ日(その日がない月は月末日。Stripeの請求周期と同じ考え方)
+  const nextRenewal = (() => {
+    const d = new Date(today.getFullYear(), today.getMonth() + 1, 1)
+    const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+    d.setDate(Math.min(today.getDate(), last))
+    return d
+  })()
+  const nextRenewalLabel = `${nextRenewal.getFullYear()}年${nextRenewal.getMonth() + 1}月${nextRenewal.getDate()}日`
 
   async function handleCheckout(e) {
     e.preventDefault()
@@ -46,7 +54,7 @@ export function PaidFeatureIntro({ teamId, feature, demo }) {
       return
     }
     if (!agreed) {
-      setError('有料機能利用規約と特定商取引法に基づく表記を確認し、同意してください')
+      setError('有料機能利用規約・プライバシーポリシー・特定商取引法に基づく表記を確認し、同意してください')
       return
     }
     if (demo) {
@@ -56,7 +64,7 @@ export function PaidFeatureIntro({ teamId, feature, demo }) {
     setSubmitting(true)
     setError('')
     try {
-      await startCheckout(teamId, feature?.feature_key ?? 'schedule')
+      await startCheckout(teamId, feature?.feature_key ?? 'schedule', price)
     } catch (err) {
       setError(err.message)
       setSubmitting(false)
@@ -108,6 +116,11 @@ export function PaidFeatureIntro({ teamId, feature, demo }) {
           {pending
             ? 'このチームの申し込み手続きが進行中です(最大35分)。完了するとこの画面が切り替わります'
             : '試合・練習・シューティングの記録、PLAYERS・TEAM・LEADERSなどの機能はこれまでどおり無料です'}
+        </p>
+        <p className="flex flex-wrap justify-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+          <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>
+          <Link to="/privacy-policy" className="underline">プライバシーポリシー</Link>
+          <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>
         </p>
       </div>
 
@@ -184,33 +197,51 @@ export function PaidFeatureIntro({ teamId, feature, demo }) {
           )}
         </SetupSection>
         <SetupSection icon={ShieldCheck} title="CONTRACT" sub="スケジュール調整・出欠管理(チーム単位の契約)">
-          <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-2 text-sm">
+          <dl className="grid grid-cols-[7.5rem_1fr] gap-x-3 gap-y-2 text-sm">
+            <dt className="text-muted-foreground">対象チーム</dt>
+            <dd className="font-bold">{teamName || 'このチーム'}</dd>
+            <dt className="text-muted-foreground">有料機能</dt>
+            <dd>{feature?.name ?? 'スケジュール調整・出欠管理'}</dd>
             <dt className="text-muted-foreground">料金</dt>
             <dd className="font-bold">月額{formatYen(price)}(税込)</dd>
-            <dt className="text-muted-foreground">お支払い</dt>
-            <dd>クレジットカード。お申し込み時に初月分、以後毎月{today.getDate()}日ごろに1か月分をお支払い</dd>
+            <dt className="text-muted-foreground">初回のお支払い</dt>
+            <dd>{formatYen(price)}(お申し込み時に決済)</dd>
+            <dt className="text-muted-foreground">2回目以降</dt>
+            <dd>毎月{formatYen(price)}(毎月の更新日に自動で決済)</dd>
+            <dt className="text-muted-foreground">1年間の支払総額</dt>
+            <dd>{formatYen(price * 12)}(1年間継続した場合の目安・12か月分)</dd>
+            <dt className="text-muted-foreground">支払方法</dt>
+            <dd>クレジットカード(決済代行: Stripe)。実際の引き落とし日はカード会社の規定によります</dd>
             <dt className="text-muted-foreground">契約期間</dt>
             <dd className="flex items-start gap-1">
-              <Repeat className="mt-0.5 size-3.5 shrink-0" />1か月ごとに自動で更新されます
+              <Repeat className="mt-0.5 size-3.5 shrink-0" />
+              1か月単位。解約するまで1か月ごとに自動で更新されます(複数か月の継続義務はありません)
             </dd>
+            <dt className="text-muted-foreground">次回の更新日</dt>
+            <dd>{nextRenewalLabel}(以後毎月同じ日。その日がない月は月末日)</dd>
+            <dt className="text-muted-foreground">利用開始</dt>
+            <dd>決済が完了し、お支払いを確認した後、速やかに使えるようになります</dd>
             <dt className="text-muted-foreground">利用できる人</dt>
             <dd>このチームのメンバー全員</dd>
             <dt className="text-muted-foreground">解約</dt>
-            <dd>契約者(申し込んだ方)がいつでも「契約の管理」から解約できます。解約後も、支払い済みの期間の終わりまで使えます</dd>
+            <dd>契約者(申し込んだ方)が「TEAM → 契約の管理」からいつでも解約できます。次回の請求を希望しない場合は、更新日より前に解約してください。解約後も、支払い済みの期間の終わりまで使えます。アプリの削除、端末の変更、チームからの退出だけでは解約されません</dd>
+            <dt className="text-muted-foreground">支払いの失敗</dt>
+            <dd>更新時の決済ができなかった場合、更新日から最大14日間は使えます。その間に決済が完了しないと契約は終了します</dd>
             <dt className="text-muted-foreground">返金</dt>
-            <dd>日割りでの返金はありません。誤請求・二重請求は個別に返金します</dd>
+            <dd>お客様の都合による返金と、日割りでの返金は原則として行いません。誤請求・二重請求などは状況に応じて返金します。法令上の権利を制限するものではありません</dd>
             <dt className="text-muted-foreground">データ</dt>
-            <dd>契約が終わってもスケジュール・出欠のデータはすぐには削除しません。再契約すると続きから使えます</dd>
+            <dd>契約が終わってもスケジュール・出欠のデータは直ちには削除せず、再契約すると続きから使えます。無料の機能はこれまでどおり使えます</dd>
           </dl>
           <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">
-            契約の管理(解約・支払い方法の変更)ができるのは、申し込んだ方だけです。未成年の方は、保護者の同意を得てからお申し込みください。
+            契約の管理(解約・支払い方法の変更)ができるのは、申し込んだ方だけです。18歳未満の方は、親権者その他の法定代理人の同意を得てからお申し込みください。
           </p>
           <label className="flex items-start gap-2 text-sm">
             <Checkbox id="paid-terms-agree" checked={agreed} onCheckedChange={setAgreed} className="mt-0.5" />
             <span>
-              <Link to="/legal/paid-terms" className="font-bold text-primary underline">有料機能利用規約</Link>と
+              <Link to="/legal/paid-terms" className="font-bold text-primary underline">有料機能利用規約</Link>、
+              <Link to="/privacy-policy" className="font-bold text-primary underline">プライバシーポリシー</Link>、
               <Link to="/legal/tokushoho" className="font-bold text-primary underline">特定商取引法に基づく表記</Link>
-              を確認し、同意します
+              の内容を確認し、同意します
             </span>
           </label>
         </SetupSection>

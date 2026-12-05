@@ -51,6 +51,9 @@ const ScoreSheet = lazy(() => import('@/routes/ScoreSheet').then((m) => ({ defau
 export default function App() {
   return (
     <Routes>
+      {/* 有料機能利用規約・特定商取引法に基づく表記は、ログインやチーム参加をしていなくても表示できるよう、アプリ本体(MainApp)の外に置く */}
+      <Route path="/legal/paid-terms" element={<PaidTerms />} />
+      <Route path="/legal/tokushoho" element={<Tokushoho />} />
       <Route
         path="/admin"
         element={
@@ -149,8 +152,6 @@ function MainApp() {
           <Route path="/privacy-policy" element={<PrivacyPolicy />} />
           <Route path="/terms" element={<Terms />} />
           <Route path="/operator" element={<OperatorInfo />} />
-          <Route path="/legal/paid-terms" element={<PaidTerms />} />
-          <Route path="/legal/tokushoho" element={<Tokushoho />} />
           <Route path="/billing" element={<Billing />} />
 
           {activeTeam && (
@@ -163,7 +164,7 @@ function MainApp() {
               />
               <Route path="/games/:id" element={<GameDetail teamId={activeTeam.id} />} />
               <Route path="/practice" element={<Practice teamId={activeTeam.id} />} />
-              <Route path="/practice/schedule" element={<PracticeSchedule teamId={activeTeam.id} />} />
+              <Route path="/practice/schedule" element={<PracticeSchedule teamId={activeTeam.id} teamName={activeTeam.name} />} />
               <Route path="/shooting/:id" element={<ShootingDetail teamId={activeTeam.id} />} />
               <Route
                 path="/players"

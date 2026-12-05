@@ -121,6 +121,7 @@ T['patterns'] = [
  chkB('メンテナンス中: 契約中でも利用不可','false'),
  ('postgres','try','提供再開',"update paid_features set service_enabled = true where key = 'schedule'",'OK(1)'),
  chkB('提供再開後: 利用可','true'),
+ ('postgres','try','猶予日数は15日以上にできない(規約の最大14日)',"update paid_features set past_due_grace_days = 15 where key = 'schedule'",'23514'),
  ('postgres','try','新規受付だけ停止',"update paid_features set accepting_new = false where key = 'schedule'",'OK(1)'),
  chkB('新規受付停止でも既存契約は利用可','true'),
  ('postgres','try','テストモードの契約は本番の権限にならない',f"update team_subscriptions set mode = 'test' where stripe_subscription_id = 'sub_B1'",'OK(1)'),

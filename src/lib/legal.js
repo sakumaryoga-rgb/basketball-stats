@@ -9,3 +9,7 @@ export const PAID_TERMS_VERSION = '2026-12-05'
 // 有料機能利用規約の文面が運営者によって確定したら final を true にする。
 // false の間は、サーバー側で新規契約の受付・申し込みを拒否する(api/_lib/billing-readiness.js)
 export const PAID_TERMS_STATUS = { final: false }
+
+// プライバシーポリシーの有料機能(契約者情報・Stripeでの決済)に関する記載が運営者によって確定したら true にする。
+// false の間は、新規契約の受付・申し込みを拒否する
+export const PRIVACY_PAID_SECTION_STATUS = { final: false }

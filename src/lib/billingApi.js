@@ -22,8 +22,9 @@ async function post(action, body) {
 }
 
 // Stripeの申し込み画面へ移動する
-export async function startCheckout(teamId, featureKey) {
-  const { url } = await post('checkout', { teamId, featureKey, agreedTermsVersion: PAID_TERMS_VERSION })
+// expectedAmount: 確認画面に表示した月額(税込)。サーバー側で実際に適用される料金と一致しなければ申し込みを止める
+export async function startCheckout(teamId, featureKey, expectedAmount) {
+  const { url } = await post('checkout', { teamId, featureKey, expectedAmount, agreedTermsVersion: PAID_TERMS_VERSION })
   window.location.assign(url)
 }
 

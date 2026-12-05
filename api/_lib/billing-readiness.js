@@ -1,10 +1,14 @@
 // 新規の有料契約を受け付けてよい状態か。次のすべてが揃うまでは、管理画面で新規受付をオンにできず、申し込みも拒否する。
-//   ・特定商取引法に基づく表記の事業者情報(src/lib/businessInfo.js)がすべて記入されている
+//   ・特定商取引法に基づく表記の事業者情報(src/lib/businessInfo.js)が確定している
+//   ・所在地・電話番号を「請求があれば開示」とする場合は、開示請求への対応体制が整っている
 //   ・有料機能利用規約の文面が確定している(src/lib/legal.js の PAID_TERMS_STATUS.final)
+//   ・プライバシーポリシーの有料機能に関する記載が確定している(PRIVACY_PAID_SECTION_STATUS.final)
+//   ・契約者向けのメール確認が本番で正常に動作することを確認した(src/lib/billingLaunch.js)
 //   ・Stripeのシークレットキーと Webhook署名シークレットが設定され、キーの種類とDBの設定(テスト/本番)が一致している
 //   ・その機能の料金(Stripe Price)が登録されている
-import { BUSINESS_INFO, isBusinessInfoComplete } from '../../src/lib/businessInfo.js'
-import { PAID_TERMS_STATUS } from '../../src/lib/legal.js'
+import { BUSINESS_INFO, DISCLOSE_ON_REQUEST, businessInfoIssues } from '../../src/lib/businessInfo.js'
+import { PAID_TERMS_STATUS, PRIVACY_PAID_SECTION_STATUS } from '../../src/lib/legal.js'
+import { BILLING_LAUNCH_CHECKS } from '../../src/lib/billingLaunch.js'
 import { billingSettings, sbOrThrow, stripeMode } from './billing-shared.js'
 
 export async function billingReadiness(featureKey) {
@@ -22,12 +26,14 @@ export async function billingReadiness(featureKey) {
     )
     hasPrice = rows.length > 0
   }
-  const missingBusiness = Object.entries(BUSINESS_INFO)
-    .filter(([, v]) => !(typeof v === 'string' && v.trim()))
-    .map(([k]) => k)
+  const issues = businessInfoIssues()
+  const usesDisclosure = BUSINESS_INFO.address === DISCLOSE_ON_REQUEST || BUSINESS_INFO.phone === DISCLOSE_ON_REQUEST
   const checks = [
-    { key: 'business_info', label: '特定商取引法に基づく表記の事業者情報', ok: isBusinessInfoComplete(), detail: missingBusiness.length ? `未記入: ${missingBusiness.join(', ')}` : null },
+    { key: 'business_info', label: '特定商取引法に基づく表記の事業者情報', ok: issues.length === 0, detail: issues.length ? `未確定: ${issues.join('、')}` : null },
+    ...(usesDisclosure ? [{ key: 'disclosure_process', label: '所在地・電話番号の開示請求への対応体制', ok: BUSINESS_INFO.disclosureProcessReady === true }] : []),
     { key: 'paid_terms', label: '有料機能利用規約の確定', ok: PAID_TERMS_STATUS.final === true },
+    { key: 'privacy_policy', label: 'プライバシーポリシー(有料機能に関する記載)の確定', ok: PRIVACY_PAID_SECTION_STATUS.final === true },
+    { key: 'contractor_email', label: '契約者向けメール確認の動作確認(独自SMTP)', ok: BILLING_LAUNCH_CHECKS.contractorEmailVerified === true },
     { key: 'stripe_key', label: 'Stripeのシークレットキー', ok: !!mode, detail: mode ? `${mode}モード` : null },
     { key: 'webhook_secret', label: 'Webhook署名シークレット', ok: !!process.env.STRIPE_WEBHOOK_SECRET },
     { key: 'mode_match', label: 'キーの種類とデータベースの設定(テスト/本番)の一致', ok: !!mode && mode === dbMode, detail: dbMode ? `DB: ${dbMode}` : null },

@@ -452,8 +452,8 @@ async function doAction(action, b, audit) {
           throw new BillingError(409, `新規受付を開始できません。未完了: ${missing.join('、')}`)
         }
       }
-      if (patch.past_due_grace_days !== undefined && !(Number.isInteger(patch.past_due_grace_days) && patch.past_due_grace_days >= 0 && patch.past_due_grace_days <= 30)) {
-        throw new BillingError(400, '猶予日数は0〜30日で指定してください')
+      if (patch.past_due_grace_days !== undefined && !(Number.isInteger(patch.past_due_grace_days) && patch.past_due_grace_days >= 0 && patch.past_due_grace_days <= 14)) {
+        throw new BillingError(400, '猶予日数は0〜14日で指定してください(有料機能利用規約で最大14日間と定めているため)')
       }
       await sbOrThrow(`/rest/v1/paid_features?key=eq.${f.key}`, { method: 'PATCH', headers: { prefer: 'return=minimal' }, body: { ...patch, updated_at: new Date().toISOString() } })
       await audit({ action, feature_key: f.key, before_value: f, after_value: patch })

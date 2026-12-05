@@ -82,6 +82,11 @@ export function Billing() {
         TEAM
       </Link>
       <PageHeader title="BILLING" eyebrow="契約の管理" />
+      <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>
+        <Link to="/privacy-policy" className="underline">プライバシーポリシー</Link>
+        <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>
+      </p>
       <p className="text-xs text-muted-foreground">
         あなたが申し込んだ有料拡張機能の契約です。解約・支払い方法の変更・領収書の確認は、決済サービス(Stripe)の管理画面で行います。
       </p>
@@ -119,7 +124,7 @@ export function Billing() {
                     ? '契約は終了しています'
                     : c.cancel_at_period_end
                       ? `${formatDate(c.current_period_end)}まで利用できます(自動更新は停止済み)`
-                      : `次回更新日: ${formatDate(c.current_period_end)}`}
+                      : `次回更新日: ${formatDate(c.current_period_end)}(現在の契約期間: ${formatDate(c.current_period_start)}〜${formatDate(c.current_period_end)})`}
                   {!c.is_member && '・あなたはこのチームのメンバーではありません'}
                 </p>
                 <Button variant="outline" className="h-10 rounded-xl" disabled={opening === c.subscription_id} onClick={() => handlePortal(c.subscription_id)}>

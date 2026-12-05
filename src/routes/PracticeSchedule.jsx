@@ -93,7 +93,7 @@ function PlayerChips({ players, empty = 'なし' }) {
 // 自分の予定: 選んだメンバーとして参加できる時間帯を週間グリッドに入力する(長押し+なぞるでまとめて選択)。
 // チーム全体: 時間帯ごとの参加可能人数のヒートマップと、選んだ枠の参加可能/参加不可/未入力の内訳。
 // どちらのモードでも、その週の練習予定(スクリメージ・シューティング)を重ねて表示し、予定ごとに出欠を回答できる
-export function PracticeSchedule({ teamId }) {
+export function PracticeSchedule({ teamId, teamName }) {
   const [params, setParams] = useSearchParams()
   const today = todayStr()
   const focusDate = params.get('date') || today
@@ -335,7 +335,7 @@ export function PracticeSchedule({ teamId }) {
           </div>
         ) : (
           scheduleFeature ? (
-            <PaidFeatureIntro teamId={teamId} feature={scheduleFeature} demo={detected === 'demo'} />
+            <PaidFeatureIntro teamId={teamId} teamName={teamName} feature={scheduleFeature} demo={detected === 'demo'} />
           ) : (
             <p className="rounded-2xl bg-muted px-4 py-8 text-center text-sm text-muted-foreground">この機能は現在、一部のチームで先行して提供しています。</p>
           )
