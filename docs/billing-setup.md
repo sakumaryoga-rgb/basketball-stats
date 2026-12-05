@@ -12,7 +12,16 @@
 5. 本番の管理ダッシュボード(/admin)で初期設定(下記「4. 初期設定」)
 6. Stripeの本番モードの設定と、本番用の料金作成・新規受付の開始(承認後)
 
-## 2. Stripe(テストモード)の設定
+## 2. Stripeアカウントの開設とテストモードの設定
+
+アカウントの開設(運営者が行う):
+1. https://dashboard.stripe.com/register でアカウントを作成し、メールアドレスを確認する
+2. 「テスト環境(サンドボックス)」が使えることを確認する(本番の申請をしなくてもテストモードは使える)
+3. 本番で決済を受けるときは「アカウントを有効化」から、事業形態(個人事業主)・本人確認書類・銀行口座・
+   特定商取引法に基づく表記のURL・取扱商品の説明を登録して審査を受ける(承認後に行う)
+4. テストモードの「開発者 → APIキー」でシークレットキー(sk_test_...)を確認する。キーはチャットやリポジトリに貼らない
+
+テストモードで行う設定:
 
 | 項目 | 設定 |
 |---|---|
@@ -33,14 +42,36 @@ Webhookで購読するイベント:
 
 | 変数 | Production | Preview / Development |
 |---|---|---|
-| `STRIPE_SECRET_KEY` | 本番キー(承認後に設定) | テストキー(`sk_test_...`) |
-| `STRIPE_WEBHOOK_SECRET` | 本番のWebhook署名シークレット | テストのWebhook署名シークレット |
+| `STRIPE_SECRET_KEY` | 本番キー(承認後に設定) | 設定不要(Previewは本番DBにつながっており、Stripeに関わる処理はすべて拒否するため) |
+| `STRIPE_WEBHOOK_SECRET` | 本番のWebhook署名シークレット | 設定不要 |
 | `ADMIN_TOTP_SECRET`(任意) | 認証アプリ用のBase32シークレット。設定すると管理画面のログインと重要操作で6桁コードが必要になる | 同左 |
 | `BILLING_PREVIEW_DB` | 設定しない | 設定しない(Previewは本番DBにつながっているため、申し込み・Webhookは拒否される) |
 
 テストと本番の混在防止:
 - キーの種類(`sk_test_` / `sk_live_`)と、DBの `billing_settings.entitlement_mode`(本番DBは `live`)が一致しない場合、申し込み・料金作成・同期などはすべて止まる。
 - テストモードの契約(mode = test)は、本番DBでは利用権限にならない。
+
+テストモードのキーは、ローカルでの結合確認(tests/billing/real-stripe.mjs)にだけ使い、手元の環境変数で渡す。
+Previewにテストキーを設定しても、本番DB(live)とキーの種類(test)が一致しないため、申し込み・料金作成は動かない。
+
+## 3b. 契約者のメール確認(Supabase Auth)の設定
+
+有料機能を申し込む契約者だけ、メールアドレスの確認を必須にしている(無料の利用者・一般メンバー・無料開放チームは不要)。
+匿名ユーザーにメールアドレスを登録すると、確認後も同じユーザーのまま(所属チームは変わらない)。
+
+Supabaseのダッシュボードで設定する:
+- Authentication → Sign In / Providers: Email を有効、「Confirm email」をオン、「Allow anonymous sign-ins」はオンのまま
+- Authentication → URL Configuration: Site URL を `https://basketball-stats-mu.vercel.app`、Redirect URLs に
+  `https://basketball-stats-mu.vercel.app/**` を追加(Previewで確認する場合は `https://basketball-stats-*-sakumaryoga-rgbs-projects.vercel.app/**` も)
+- Authentication → Emails: 「Change Email Address」「Magic Link」のテンプレートを日本語にする(件名・本文)
+- SMTP: Supabase標準のメール送信は送信数の上限が小さく、テスト用の位置づけ。契約者が増える前に独自のSMTP(送信サービス)を設定する
+
+## 3c. 管理画面の二段階認証(任意・推奨)
+
+1. 認証アプリ(Google Authenticator等)に登録するBase32のシークレットを作る(例: `python3 -c "import base64,os;print(base64.b32encode(os.urandom(20)).decode())"`)
+2. Vercelの環境変数 `ADMIN_TOTP_SECRET` に設定して再デプロイ(Production・Previewの両方)
+3. 認証アプリに同じシークレットを手動で登録(アカウント名は任意、種類は時間ベース・6桁・30秒)
+4. 以後、/admin のログインと重要な操作の再認証で6桁のコードが必要になる。シークレットを失った場合は環境変数を変更して再登録する
 
 ## 4. 初期設定(migration適用後、管理ダッシュボードで行う)
 
@@ -71,6 +102,30 @@ Webhookで購読するイベント:
 - Webhookの失敗の確認と再処理・手数料の同期: 「決済連携」
 - 売上・MRR・ARR・解約率など: 「売上」(開発・テスト専用チームの除外/含めるを画面上部で切り替え)
 - すべての更新は理由の入力が必要で、「操作履歴」に残る。料金変更・提供停止・契約者の引き継ぎは直前のパスワード再入力が必要。
+
+## 6b. 本番migration適用前のバックアップ
+
+Supabase Freeプランには自動バックアップがないため、migrationの適用前に運営者が手元へバックアップを取る。
+(036・037はテーブル・関数の追加と、管理用集計関数の置き換えだけで、既存データは書き換えない。それでも念のため取得する)
+
+1. Supabaseのダッシュボード → Project Settings → Database で接続文字列(Session pooler)とDBパスワードを確認する
+   (パスワードが不明な場合は再設定してよい。アプリはDBパスワードを使っていない)
+2. 手元にPostgreSQLのクライアントを入れる: `brew install postgresql@17`
+3. 取得(パスワードはその場で入力。履歴に残さない):
+   ```bash
+   read -s PGPASSWORD && export PGPASSWORD
+   URL='postgresql://postgres.<プロジェクトID>@aws-0-<リージョン>.pooler.supabase.com:5432/postgres'
+   # アプリのデータ(publicスキーマ)
+   pg_dump "$URL" --format=custom --no-owner --no-privileges --schema=public -f basketball-public-$(date +%Y%m%d-%H%M).dump
+   # 匿名ユーザーとチームの所属を復元できるよう、認証ユーザーも保存する
+   pg_dump "$URL" --format=custom --no-owner --no-privileges --data-only --table=auth.users --table=auth.identities -f basketball-auth-$(date +%Y%m%d-%H%M).dump
+   unset PGPASSWORD
+   ```
+4. 取得できたか確認する: `pg_restore --list basketball-public-*.dump | head`(テーブル一覧が表示されればよい)
+5. ファイルはリポジトリに入れず、暗号化したストレージなど安全な場所に保管する(個人情報を含む)
+6. 復元が必要になった場合は、自分で上書きせずに相談する(データの一部だけを戻すことが多いため)
+
+選手の写真・チームのアイコン(Storage)のファイルはDBの外にあり、migrationの影響を受けない。
 
 ## 7. 不整合が起きたときの復旧
 

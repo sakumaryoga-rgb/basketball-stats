@@ -6,6 +6,7 @@ import { useGames } from '@/hooks/useGames'
 import { teamRoster } from '@/lib/roster'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements, writeDemoPlan } from '@/hooks/useEntitlements'
+import { isPreviewDeployment } from '@/lib/deployEnv'
 import { PaidFeatureIntro, EntitlementNote } from '@/components/billing/PaidFeatureIntro'
 import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
@@ -109,6 +110,14 @@ export function PracticeSchedule({ teamId }) {
   const backend = entitled ? detected : null
   const ready = entitled && (detected === 'supabase' || detected === 'demo')
   const billingResult = params.get('billing')
+  // Previewは本番DBにつながっているため、開発・テスト専用チーム以外ではスケジュール・出欠・練習予定を変更しない(閲覧のみ)
+  const previewReadOnly = detected === 'supabase' && isPreviewDeployment() && !scheduleFeature?.is_test_team
+  const [readOnlyNotice, setReadOnlyNotice] = useState('')
+  function blockedInPreview() {
+    if (!previewReadOnly) return false
+    setReadOnlyNotice('Preview版では、開発・テスト専用チーム以外のスケジュールは変更できません(閲覧のみ)')
+    return true
+  }
   const { players, addPlayer } = usePlayers(teamId)
   const roster = useMemo(() => teamRoster(players), [players])
   const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
@@ -215,6 +224,7 @@ export function PracticeSchedule({ teamId }) {
   }, [selectedCell, dates, focusDate, today, countsByDate])
 
   function writeDays(changes) {
+    if (blockedInPreview()) return
     if (!member) {
       setPickerOpen(true)
       return
@@ -328,6 +338,11 @@ export function PracticeSchedule({ teamId }) {
         )
       )}
       {ready && <EntitlementNote feature={scheduleFeature} />}
+      {ready && previewReadOnly && (
+        <p className="rounded-xl border border-dashed border-orange-400 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-300">
+          {readOnlyNotice || 'Preview版のため、このチームのスケジュールは閲覧のみです(変更は開発・テスト専用チームで確認してください)'}
+        </p>
+      )}
 
       {ready && loadFailed && (
         <div className="flex items-center gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs font-bold text-destructive">
@@ -460,6 +475,7 @@ export function PracticeSchedule({ teamId }) {
                 variant="outline"
                 className="h-11 rounded-xl text-xs"
                 onClick={() =>
+                  !blockedInPreview() &&
                   setCreate({
                     type: t.type,
                     defaults: {
@@ -561,8 +577,8 @@ export function PracticeSchedule({ teamId }) {
         responses={attendance.byEvent.get(openEventId) ?? new Map()}
         member={member}
         onPickMember={() => setPickerOpen(true)}
-        onRespond={attendance.respond}
-        onUpdate={(event, patch) => updateEvent(event.id, patch)}
+        onRespond={(...args) => (blockedInPreview() ? false : attendance.respond(...args))}
+        onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event.id, patch))}
         saveError={attendance.saveError}
       />
 

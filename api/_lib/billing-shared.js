@@ -11,8 +11,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
 export const STRIPE_API_VERSION = '2024-06-20'
-// 有料機能の利用規約の版(申し込み時に同意を記録する)。src/lib/legal.js の PAID_TERMS_VERSION と同じ値にする
-export const PAID_TERMS_VERSION = '2026-12-05'
+// 有料機能の利用規約の版(申し込み時に同意を記録する)。画面と同じ定義(src/lib/legal.js)を使う
+export { PAID_TERMS_VERSION } from '../../src/lib/legal.js'
 
 export class BillingError extends Error {
   constructor(status, message, code) {
@@ -139,6 +139,15 @@ export async function verifyUser(req) {
   const user = await response.json()
   if (!user?.id) throw new BillingError(401, 'ログイン情報を確認できませんでした', 'bad_token')
   return user
+}
+
+// 契約者(有料機能を申し込む人)だけはメールアドレスの確認を必須にする。
+// 端末を変えたりアプリを入れ直したりしても、確認済みのメールでログインし直せば契約を管理できるようにするため
+export function assertVerifiedEmail(user) {
+  if (!user?.email || !user?.email_confirmed_at) {
+    throw new BillingError(409, '契約者のメールアドレスの確認が必要です。確認メールのリンクを開いてから、もう一度お試しください', 'email_required')
+  }
+  return user.email
 }
 
 export async function assertTeamMember(teamId, userId) {

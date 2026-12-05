@@ -80,6 +80,21 @@ export function FeaturesTab({ includeTest = false }) {
           return (
             <Panel key={f.key} title={`${f.name}(${f.key})`} right={<span className="text-sm font-bold">月額 {yen(f.price_jpy)}(税込)</span>}>
               <p className="text-sm text-muted-foreground">{f.description}</p>
+              {data.readiness?.[f.key] && (
+                <div className={cn('rounded-lg border p-3 text-sm', data.readiness[f.key].ready ? 'border-emerald-500/40' : 'border-amber-500/50 bg-amber-400/5')}>
+                  <p className="mb-1 font-medium">
+                    {data.readiness[f.key].ready ? '新規契約を受け付ける準備ができています' : '新規契約を受け付ける準備が完了していません(新規受付はオンにできません)'}
+                  </p>
+                  <ul className="flex flex-col gap-0.5 text-xs">
+                    {data.readiness[f.key].checks.map((c) => (
+                      <li key={c.key} className={c.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-800 dark:text-amber-300'}>
+                        {c.ok ? '✓' : '✗'} {c.label}
+                        {c.detail ? `(${c.detail})` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2 md:grid-cols-6">
                 <Stat label="有料契約チーム" value={f.paidTeams} />
                 <Stat label="開発者無料開放" value={f.developerTeams} />

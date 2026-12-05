@@ -6,6 +6,8 @@
 // ・申し込みは「同じチーム・機能で開いている申し込みは1件まで」をDBのunique indexで保証し(複数端末の同時申し込み対策)、
 //   Stripeへの作成要求には申し込みIDを冪等キーとして付ける(タイムアウト後の再試行でも二重に作られない)。
 // ・Stripe Customerは「チーム × 契約者」ごとに作り、メールアドレスで既存の顧客を探して使い回すことはしない。
+// ・申し込みと契約の管理には、契約者のメールアドレスの確認(Supabase Authのメール確認)を必須にする。
+//   無料の利用者・有料チームの一般メンバー・無料開放チームのメンバーにはメール登録を求めない。
 // ・契約の管理画面(Customer Portal)は、その契約を申し込んだ本人(owner_user_id)にだけ発行する。
 //   チームのメンバーであっても契約者でなければ、支払い方法の閲覧・変更や解約はできない。
 import {
@@ -15,6 +17,7 @@ import {
   assertBillingWritable,
   assertModeMatchesDb,
   assertTeamMember,
+  assertVerifiedEmail,
   sb,
   sbOrThrow,
   sbRpc,
@@ -22,6 +25,7 @@ import {
   stripe,
   verifyUser,
 } from './_lib/billing-shared.js'
+import { billingReadiness } from './_lib/billing-readiness.js'
 
 const CHECKOUT_TTL_MIN = 31 // Stripeの申し込み画面の有効期限(Stripeの最短は30分)
 
@@ -39,7 +43,7 @@ async function teamName(teamId) {
   return rows?.[0]?.name ?? null
 }
 
-async function getOrCreateCustomer({ mode, teamId, userId, name }) {
+async function getOrCreateCustomer({ mode, teamId, userId, name, email }) {
   const existing = await sbOrThrow(
     `/rest/v1/billing_customers?select=stripe_customer_id&mode=eq.${mode}&team_id=eq.${teamId}&owner_user_id=eq.${userId}`
   )
@@ -47,7 +51,8 @@ async function getOrCreateCustomer({ mode, teamId, userId, name }) {
   const customer = await stripe(
     'POST',
     '/customers',
-    { name: name ? `${name}(BASKETBALL STATS)` : undefined, metadata: { team_id: teamId, owner_user_id: userId } },
+    // 確認済みの契約者のメールアドレスを顧客に設定する(領収書・支払い失敗の通知の宛先)
+    { name: name ? `${name}(BASKETBALL STATS)` : undefined, email, metadata: { team_id: teamId, owner_user_id: userId } },
     { idempotencyKey: `customer-${mode}-${teamId}-${userId}` }
   )
   const r = await sb('/rest/v1/billing_customers', {
@@ -66,6 +71,7 @@ async function handleCheckout(req, res) {
   const user = await verifyUser(req)
   const { teamId, featureKey = 'schedule', agreedTermsVersion } = parseBody(req)
   await assertTeamMember(teamId, user.id)
+  const email = assertVerifiedEmail(user)
   if (agreedTermsVersion !== PAID_TERMS_VERSION) {
     throw new BillingError(400, '最新の有料機能利用規約への同意が必要です。画面を再読み込みしてください', 'terms_outdated')
   }
@@ -89,6 +95,11 @@ async function handleCheckout(req, res) {
     `/rest/v1/team_subscriptions?select=id&team_id=eq.${teamId}&feature_key=eq.${feature.key}&mode=eq.${mode}&is_duplicate=eq.false&status=in.(incomplete,trialing,active,past_due,unpaid,paused)&limit=1`
   )
   if (live?.length) throw new BillingError(409, 'このチームには手続き中または未払いの契約があります。契約者にご確認ください', 'has_subscription')
+  // 事業者情報・規約・決済連携の準備が整っていなければ受け付けない(管理画面の設定に関わらず)
+  const readiness = await billingReadiness(feature.key)
+  if (!readiness.ready) {
+    throw new BillingError(409, 'この機能は現在、新規のお申し込みを受け付けていません(準備中)', 'not_ready')
+  }
 
   // 期限切れの申し込みを片付けてから、申し込み行を確保する(同じチーム・機能で同時に1件まで)
   const nowIso = new Date().toISOString()
@@ -127,7 +138,7 @@ async function handleCheckout(req, res) {
   }
 
   try {
-    const customerId = await getOrCreateCustomer({ mode, teamId, userId: user.id, name })
+    const customerId = await getOrCreateCustomer({ mode, teamId, userId: user.id, name, email })
     const origin = appOrigin(req)
     const meta = { team_id: teamId, feature_key: feature.key, owner_user_id: user.id, checkout_id: row.id }
     const session = await stripe(
@@ -180,6 +191,7 @@ async function handleCheckout(req, res) {
 async function handlePortal(req, res) {
   const mode = await assertModeMatchesDb()
   const user = await verifyUser(req)
+  assertVerifiedEmail(user)
   const { subscriptionId } = parseBody(req)
   if (!/^[0-9a-f-]{36}$/i.test(subscriptionId || '')) throw new BillingError(400, '契約の指定が正しくありません', 'bad_subscription')
   const rows = await sbOrThrow(

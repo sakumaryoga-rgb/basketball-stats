@@ -34,6 +34,7 @@ import {
   writeAuditLog,
 } from '../_lib/billing-shared.js'
 import { processStripeEvent } from '../stripe-webhook.js'
+import { billingReadiness } from '../_lib/billing-readiness.js'
 
 const WRITE_LIMIT_PER_MIN = 30
 const UUID = /^[0-9a-f-]{36}$/i
@@ -104,9 +105,12 @@ async function viewFeatures(query) {
     sbSelectAll('billing_payments', `select=feature_key,amount_paid,refunded_amount,status&mode=eq.${mode}`),
     testTeamIds(),
   ])
+  const readiness = {}
+  for (const f of features) readiness[f.key] = await billingReadiness(f.key)
   return {
     mode,
     excludeTest,
+    readiness,
     stripeConfigured: !!stripeMode(),
     previewReadonly: isPreviewOnProductionDb(),
     features: features.map((f) => {
@@ -441,9 +445,12 @@ async function doAction(action, b, audit) {
         if (b[k] !== undefined) patch[k] = b[k]
       }
       if (patch.accepting_new === true) {
-        const mode = await assertModeMatchesDb()
-        const prices = await sbOrThrow(`/rest/v1/feature_prices?select=id&feature_key=eq.${f.key}&mode=eq.${mode}&is_current=eq.true`)
-        if (!prices.length) throw new BillingError(409, '料金(Stripe Price)が登録されていないため、新規受付を開始できません')
+        await assertModeMatchesDb()
+        const readiness = await billingReadiness(f.key)
+        if (!readiness.ready) {
+          const missing = readiness.checks.filter((c) => !c.ok).map((c) => c.label)
+          throw new BillingError(409, `新規受付を開始できません。未完了: ${missing.join('、')}`)
+        }
       }
       if (patch.past_due_grace_days !== undefined && !(Number.isInteger(patch.past_due_grace_days) && patch.past_due_grace_days >= 0 && patch.past_due_grace_days <= 30)) {
         throw new BillingError(400, '猶予日数は0〜30日で指定してください')

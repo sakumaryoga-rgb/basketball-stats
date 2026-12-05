@@ -1,0 +1,22 @@
+# ローカルの本番相当環境での検証
+
+本番のSupabaseとは別に、手元のPostgreSQL・PostgRESTでSupabaseと同じ権限構成(anon / authenticated / service_role、
+auth.uid()、publicスキーマの既定権限)を再現し、migrationとサーバーAPIを検証する。本番DB・本番Stripeには接続しない。
+
+必要なもの: PostgreSQL 15以上(`brew install postgresql@17`)、PostgREST(`brew install postgrest`)、Node.js、Python 3。
+
+```bash
+bash tests/db/cluster.sh start                 # ローカルのPostgreSQLを起動(ポート55432)
+
+bash tests/db/run_billing_rls.sh               # migration 036/037 のRLS・権限・期限・集計・ロールバックの検証
+bash tests/billing/setup_stack.sh              # 036/037を適用したDB + PostgREST(ポート3901)
+node tests/billing/e2e.mjs                     # 申し込み・Webhook・管理APIの結合テスト(フェイクのStripe)
+
+bash tests/db/cluster.sh stop
+```
+
+Stripeのテストモードで実際の連携を確認する手順は `tests/billing/real-stripe.mjs` の先頭のコメントを参照
+(Stripe CLI の `stripe listen` でWebhookをローカルへ転送する。本番キーでは実行できない)。
+
+管理画面をローカルで確認する場合は `npm run build` のあと `node tests/billing/devserver.mjs`
+(http://localhost:5300/admin、パスワードは既定で `admin-pass`)。

@@ -327,13 +327,14 @@ language sql immutable set search_path = '' as $$
 $$;
 revoke all on function app_private.subscription_access_until(text, timestamptz, timestamptz, boolean, integer) from public, anon, authenticated;
 
--- 画面表示用: 自分が所属するチームの有料機能の利用状況。支払い方法・顧客IDなどは返さない
+-- 画面表示用: 自分が所属するチームの有料機能の利用状況。支払い方法・顧客IDなどは返さない。
+-- team_attributes を参照するため、この関数はテーブル定義(team_attributes)より後に作る
 create or replace function public.get_team_entitlements(p_team_id uuid)
 returns table (
   feature_key text, name text, description text, price_jpy integer,
   is_public boolean, accepting_new boolean, service_enabled boolean,
   active boolean, source text, access_until timestamptz, cancel_at_period_end boolean,
-  subscription_status text, is_owner boolean, checkout_pending boolean
+  subscription_status text, is_owner boolean, checkout_pending boolean, is_test_team boolean
 )
 language sql stable security definer set search_path = '' as $$
   with me as (select auth.uid() as uid),
@@ -369,7 +370,9 @@ language sql stable security definer set search_path = '' as $$
            select 1 from public.billing_checkout_sessions c, mode
             where c.team_id = p_team_id and c.feature_key = f.key and c.mode = mode.m
               and c.status in ('creating', 'open') and c.expires_at > now()
-         )
+         ),
+         -- 開発・テスト専用チームか(Previewで、テスト専用チーム以外への書き込みを画面側で止めるために使う)
+         coalesce((select a.is_test_team from public.team_attributes a where a.team_id = p_team_id), false)
     from public.paid_features f
     left join sub on sub.feature_key = f.key
     left join grant_ on grant_.feature_key = f.key

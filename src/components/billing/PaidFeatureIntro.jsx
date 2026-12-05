@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CalendarClock, CheckCircle2, Lock, Repeat, ShieldCheck, Users, Vote, Flame } from 'lucide-react'
+import { CalendarClock, CheckCircle2, Lock, Mail, Repeat, ShieldCheck, Users, Vote, Flame } from 'lucide-react'
 import { GameSetupSheet, SetupSection } from '@/components/fun/GameSetupSheet'
 import { CourtLines } from '@/components/fun/CourtLines'
 import { Glow } from '@/components/fun/Glow'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { startCheckout } from '@/lib/billingApi'
+import { Input } from '@/components/ui/input'
+import { useContractorEmail } from '@/hooks/useContractorEmail'
 import { cn } from '@/lib/utils'
 
 const FEATURES = [
@@ -23,10 +25,15 @@ function formatYen(n) {
 // 有料機能(スケジュール調整)の紹介と申し込み。無料チームがSCHEDULEを開いたときに表示する。
 // 申し込みは「最終確認」で料金・自動更新・解約・返金の条件を確認し、規約に同意してからStripeの申し込み画面へ進む
 export function PaidFeatureIntro({ teamId, feature, demo }) {
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  // メールの確認リンクから戻ってきたときは、最終確認の画面を開いた状態にする
+  const [confirmOpen, setConfirmOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('email') === 'confirmed')
   const [agreed, setAgreed] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const contractor = useContractorEmail()
+  const [emailInput, setEmailInput] = useState('')
+  const [emailSending, setEmailSending] = useState(false)
+  const [emailNotice, setEmailNotice] = useState('')
   const price = feature?.price_jpy ?? 200
   const accepting = !!feature?.accepting_new && feature?.service_enabled !== false
   const pending = !!feature?.checkout_pending
@@ -34,6 +41,10 @@ export function PaidFeatureIntro({ teamId, feature, demo }) {
 
   async function handleCheckout(e) {
     e.preventDefault()
+    if (!demo && !contractor.verified) {
+      setError('契約者のメールアドレスを確認してから進んでください')
+      return
+    }
     if (!agreed) {
       setError('有料機能利用規約と特定商取引法に基づく表記を確認し、同意してください')
       return
@@ -110,11 +121,68 @@ export function PaidFeatureIntro({ teamId, feature, demo }) {
         title="お申し込み内容の確認"
         description="内容を確認し、同意のうえで決済画面(Stripe)へ進んでください"
         onSubmit={handleCheckout}
-        submitLabel="同意して決済画面へ進む"
+        submitLabel={!demo && !contractor.verified ? 'メールアドレスの確認が必要です' : '同意して決済画面へ進む'}
+        submitDisabled={!demo && !contractor.verified}
         savingLabel="決済画面を準備中..."
         saving={submitting}
         error={error}
       >
+        <SetupSection icon={Mail} title="CONTRACTOR" sub="契約者のメールアドレス(必須)。チームの他のメンバーは登録不要です">
+          {contractor.verified ? (
+            <p className="flex items-center gap-1.5 rounded-xl bg-emerald-500/10 px-3 py-2 text-sm font-bold text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="size-4 shrink-0" />
+              {contractor.email}(確認済み)
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <p className="text-xs text-muted-foreground">
+                領収書・お支払いに関するお知らせの宛先になり、端末を変えたときも、このメールアドレスでログインし直すと契約を管理できます。
+              </p>
+              <div className="flex gap-2">
+                <Input
+                  id="contractor-email"
+                  type="email"
+                  autoComplete="email"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder={contractor.pendingEmail ?? 'you@example.com'}
+                  className="h-11 rounded-xl text-base"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 shrink-0 rounded-xl"
+                  disabled={emailSending || !/^\S+@\S+\.\S+$/.test(emailInput.trim())}
+                  onClick={async () => {
+                    if (demo) {
+                      setEmailNotice('デモ表示のため、確認メールは送信しません')
+                      return
+                    }
+                    setEmailSending(true)
+                    setEmailNotice('')
+                    try {
+                      await contractor.sendVerification(emailInput, '/practice/schedule?email=confirmed')
+                      setEmailNotice(`${emailInput.trim()} に確認メールを送りました。メールのリンクを開くと確認が完了します。完了したらこの画面に戻ってください`)
+                    } catch (err) {
+                      setEmailNotice(`送信できませんでした: ${err.message}`)
+                    } finally {
+                      setEmailSending(false)
+                    }
+                  }}
+                >
+                  確認メールを送る
+                </Button>
+              </div>
+              {contractor.pendingEmail && !emailNotice && (
+                <p className="text-xs text-muted-foreground">{contractor.pendingEmail} の確認を待っています。メールのリンクを開いてから、この画面に戻ってください</p>
+              )}
+              {emailNotice && <p className="text-xs font-medium text-foreground">{emailNotice}</p>}
+              <Button type="button" variant="ghost" size="sm" className="self-start" onClick={contractor.refresh}>
+                確認状況を更新
+              </Button>
+            </div>
+          )}
+        </SetupSection>
         <SetupSection icon={ShieldCheck} title="CONTRACT" sub="スケジュール調整・出欠管理(チーム単位の契約)">
           <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-2 text-sm">
             <dt className="text-muted-foreground">料金</dt>

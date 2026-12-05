@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { isPreviewDeployment } from '@/lib/deployEnv'
 import { CalendarDays, Users, Trophy, Settings, Dumbbell } from 'lucide-react'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { PullToRefresh } from '@/components/PullToRefresh'
 import { HamburgerMenu } from '@/components/HamburgerMenu'
 import { checkForUpdate } from '@/lib/swUpdate'
 import { measureAppHeight } from '@/lib/appHeight'
+
+const IS_PREVIEW = isPreviewDeployment()
 
 const NAV_ITEMS = [
   { to: '/games', label: 'GAMES', icon: CalendarDays },
@@ -80,6 +83,12 @@ export function Layout({ teamName, teamIconUrl }) {
           {/* pathnameとrefreshNonceをkeyにすることで、タブ切り替え時になめらかにフェードインし、
               pull-to-refresh時は画面を再マウントしてデータを再取得する */}
           <div key={`${location.pathname}-${refreshNonce}`} className="py-4 animate-in fade-in slide-in-from-bottom-1 duration-200">
+            {/* Previewも本番のデータベースにつながっているため、確認用であることを常に表示する(画面の高さ・スクロール構造には影響しない) */}
+            {IS_PREVIEW && (
+              <p className="mb-3 rounded-lg border border-dashed border-orange-400 px-3 py-1.5 text-[11px] font-bold text-orange-700 dark:text-orange-300">
+                Preview版(本番データに接続中)。動作確認は開発・テスト専用チームで行ってください
+              </p>
+            )}
             <Outlet />
           </div>
         </PullToRefresh>

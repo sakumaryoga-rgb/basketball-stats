@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ChevronLeft, CreditCard, Loader2, Mail } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { openBillingPortal } from '@/lib/billingApi'
+import { useContractorEmail } from '@/hooks/useContractorEmail'
 import { PageHeader } from '@/components/fun/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -31,9 +32,10 @@ export function Billing() {
   const [contracts, setContracts] = useState(null)
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(null)
-  const [email, setEmail] = useState('')
-  const [currentEmail, setCurrentEmail] = useState(null)
-  const [emailState, setEmailState] = useState('')
+  const contractor = useContractorEmail()
+  const [loginEmail, setLoginEmail] = useState('')
+  const [switchOk, setSwitchOk] = useState(false)
+  const [loginState, setLoginState] = useState('')
 
   useEffect(() => {
     let cancelled = false
@@ -46,7 +48,6 @@ export function Billing() {
       }
       setContracts(data ?? [])
     })
-    supabase.auth.getUser().then(({ data }) => !cancelled && setCurrentEmail(data.user?.email ?? null))
     return () => {
       cancelled = true
     }
@@ -63,12 +64,15 @@ export function Billing() {
     }
   }
 
-  // 端末を変えたり、アプリを入れ直したりしても契約を管理できるよう、メールアドレスを登録しておく(任意)
-  async function handleEmail(e) {
+  // 別の端末で申し込んだ契約者が、確認済みのメールアドレスでログインし直す(新しいアカウントは作らない)
+  async function handleLoginLink(e) {
     e.preventDefault()
-    setEmailState('saving')
-    const { error: err } = await supabase.auth.updateUser({ email: email.trim() })
-    setEmailState(err ? `error:${err.message}` : 'sent')
+    setLoginState('sending')
+    const { error: err } = await supabase.auth.signInWithOtp({
+      email: loginEmail.trim(),
+      options: { shouldCreateUser: false, emailRedirectTo: `${window.location.origin}/billing` },
+    })
+    setLoginState(err ? `error:${err.message}` : 'sent')
   }
 
   return (
@@ -128,24 +132,34 @@ export function Billing() {
         </ul>
       )}
 
-      {contracts?.length > 0 && (
+      {contractor.verified && (
+        <p className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
+          <Mail className="size-3.5" />
+          契約者のメールアドレス: {contractor.email}(確認済み)
+        </p>
+      )}
+
+      {contracts !== null && contracts.length === 0 && (
         <section className="flex flex-col gap-2 rounded-2xl border bg-card p-3">
           <p className="flex items-center gap-1.5 text-sm font-bold">
             <Mail className="size-4" />
-            契約管理用のメールアドレス(任意)
+            別の端末で申し込んだ契約を管理する
           </p>
           <p className="text-xs text-muted-foreground">
-            この端末のデータが消えた場合でも、登録したメールアドレスでログインし直すと契約を管理できます。
-            {currentEmail ? `現在の登録: ${currentEmail}` : ''}
+            申し込み時に確認したメールアドレスにログイン用のリンクを送ります。リンクを開くと、この端末が契約者のアカウントに切り替わります。
           </p>
-          <form onSubmit={handleEmail} className="flex gap-2">
-            <Input id="billing-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="h-10 rounded-xl" />
-            <Button type="submit" className="h-10 rounded-xl" disabled={emailState === 'saving'}>
-              登録
+          <label className="flex items-start gap-2 text-xs">
+            <input type="checkbox" checked={switchOk} onChange={(e) => setSwitchOk(e.target.checked)} className="mt-0.5" />
+            <span>この端末で今参加しているチームは、契約者のアカウントで参加していない場合は表示されなくなることを理解しました(共有URLから参加し直せます)</span>
+          </label>
+          <form onSubmit={handleLoginLink} className="flex gap-2">
+            <Input id="billing-login-email" type="email" required value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} placeholder="you@example.com" className="h-10 rounded-xl" />
+            <Button type="submit" className="h-10 shrink-0 rounded-xl" disabled={!switchOk || loginState === 'sending'}>
+              リンクを送る
             </Button>
           </form>
-          {emailState === 'sent' && <p className="text-xs text-emerald-700 dark:text-emerald-400">確認メールを送信しました。メール内のリンクを開くと登録が完了します。</p>}
-          {emailState.startsWith('error:') && <p className="text-xs text-destructive">登録できませんでした: {emailState.slice(6)}</p>}
+          {loginState === 'sent' && <p className="text-xs text-emerald-700 dark:text-emerald-400">ログイン用のリンクを送りました。メールのリンクを開いてください。</p>}
+          {loginState.startsWith('error:') && <p className="text-xs text-destructive">送信できませんでした: {loginState.slice(6)}</p>}
         </section>
       )}
     </div>
