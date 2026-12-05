@@ -55,6 +55,38 @@ export function formatHourRange([start, end]) {
   return `${start}:00〜${end}:00`
 }
 
+// --- 2時間ブロック(入力の単位) ---
+// 入力は2時間ごとのブロック(0:00〜2:00、2:00〜4:00 … 22:00〜24:00 の12個)をタップして選択・解除する。
+// データは従来どおり1時間ごとのビット(24bit)で持ち、ブロックの操作ではその2時間分だけをまとめて更新する。
+// 以前の1時間単位の入力で片方の1時間だけ選ばれているブロックは「一部」として表示し、タップするまで変更しない
+export const BLOCK_HOURS = 2
+export const BLOCKS = Array.from({ length: 24 / BLOCK_HOURS }, (_, i) => i)
+
+export function blockMask(block) {
+  return ((1 << BLOCK_HOURS) - 1) << (block * BLOCK_HOURS)
+}
+
+export function formatBlock(block) {
+  const start = block * BLOCK_HOURS
+  return `${String(start).padStart(2, '0')}:00〜${String(start + BLOCK_HOURS).padStart(2, '0')}:00`
+}
+
+// 'full'(2時間とも参加可能)/ 'partial'(1時間だけ。以前の1時間単位の入力)/ 'none'
+export function blockState(mask, block) {
+  if (mask == null) return 'none'
+  const bits = mask & blockMask(block)
+  if (bits === 0) return 'none'
+  return bits === blockMask(block) ? 'full' : 'partial'
+}
+
+// タップしたときの新しい値: 選択済みなら解除、未選択・一部なら2時間とも選択。ほかの時間帯のビットは変えない。
+// すべての時間帯が未選択になったら、もともと「終日参加不可」だった日を除いて未入力に戻す
+export function toggleBlock(mask, block) {
+  const base = mask ?? 0
+  const next = blockState(mask, block) === 'full' ? base & ~blockMask(block) : base | blockMask(block)
+  return normalizeMask(mask, next)
+}
+
 // --- 週・日付 ---
 
 // PRACTICEカレンダーと同じ日曜始まり
@@ -99,6 +131,44 @@ export function eventHourSpan(event) {
   return [Math.floor(start / 60), Math.min(24, Math.ceil(end / 60))]
 }
 
+// 予定の開始・終了(0時からの分)。時刻未定ならnull。終了未定・開始以前の終了は開始の1時間後として扱う
+export function eventMinuteSpan(event) {
+  const start = minutesOf(event.start_time)
+  if (start == null) return null
+  const endRaw = minutesOf(event.end_time)
+  const end = endRaw == null || endRaw <= start ? start + 60 : endRaw
+  return [start, Math.min(24 * 60, end)]
+}
+
+// 同じ日に時間が重なる予定を横に並べるための列の割り当て。戻り値: Map(eventId -> { lane, lanes })
+export function eventLanes(events) {
+  const timed = events
+    .map((e) => ({ e, span: eventMinuteSpan(e) }))
+    .filter((x) => x.span)
+    .sort((a, b) => a.span[0] - b.span[0] || a.span[1] - b.span[1])
+  const result = new Map()
+  let group = []
+  let groupEnd = -1
+  const flush = () => {
+    const laneEnds = []
+    for (const x of group) {
+      let lane = laneEnds.findIndex((end) => end <= x.span[0])
+      if (lane < 0) lane = laneEnds.length
+      laneEnds[lane] = x.span[1]
+      result.set(x.e.id, { lane, lanes: 0 })
+    }
+    for (const x of group) result.get(x.e.id).lanes = laneEnds.length
+    group = []
+  }
+  for (const x of timed) {
+    if (group.length && x.span[0] >= groupEnd) flush()
+    group.push(x)
+    groupEnd = Math.max(groupEnd, x.span[1])
+  }
+  if (group.length) flush()
+  return result
+}
+
 export function formatEventTime(event) {
   if (!event.start_time) return '時間未定'
   return event.end_time ? `${trimTime(event.start_time)}〜${trimTime(event.end_time)}` : `${trimTime(event.start_time)}〜`
@@ -117,6 +187,17 @@ export function validateTimes(startTime, endTime) {
 // 再確認の対象にする(回答自体は消さない)。場所は前後の空白を無視して比べる
 export function scheduleKey(event) {
   return `${event.game_date}|${trimTime(event.start_time)}|${trimTime(event.end_time)}|${(event.location ?? '').trim()}`
+}
+
+// PRACTICEカレンダーの日付をタップしたときの行き先(スケジュール調整を使えるチーム)。
+//   練習予定が1件 → その予定の出欠入力 / 複数 → どの予定かを選ぶ / なし → メンバーを選んでからその日の参加可能時間の入力
+export function practiceDayAction(date, practiceGames) {
+  const events = practiceGames
+    .filter((g) => g.game_date === date && (g.game_type === 'practice' || g.game_type === 'shooting'))
+    .sort((a, b) => (a.start_time ?? '99').localeCompare(b.start_time ?? '99'))
+  if (events.length === 0) return { type: 'input', url: `/practice/schedule?date=${date}&input=day` }
+  if (events.length === 1) return { type: 'event', url: `/practice/schedule?date=${date}&event=${events[0].id}` }
+  return { type: 'choose', events }
 }
 
 export function eventTypeLabel(event) {

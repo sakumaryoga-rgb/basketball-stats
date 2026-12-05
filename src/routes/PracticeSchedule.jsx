@@ -21,14 +21,10 @@ import {
   availableForEvent,
   dayStatus,
   formatEventTime,
-  formatHourRange,
-  hasHour,
   hourCounts,
-  maskRanges,
   maxConcurrent,
-  normalizeMask,
   playersAtHour,
-  setHour,
+  toggleBlock,
   todayStr,
   weekDates,
   weekStartOf,
@@ -38,12 +34,12 @@ import { PageHeader } from '@/components/fun/PageHeader'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { WeekGrid } from '@/components/schedule/WeekGrid'
 import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
+import { DayAvailabilitySheet } from '@/components/schedule/DayAvailabilitySheet'
 import { EventSheet } from '@/components/schedule/EventSheet'
 import { RESPONSES } from '@/components/schedule/responses'
 import { ScheduleDataNotice } from '@/components/schedule/ScheduleDataNotice'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { positionColor } from '@/lib/positionStyle'
 import { cn } from '@/lib/utils'
 
@@ -91,7 +87,7 @@ function PlayerChips({ players, empty = 'なし' }) {
 }
 
 // 練習のスケジュール調整(PRACTICE → SCHEDULE)。
-// 自分の予定: 選んだメンバーとして参加できる時間帯を週間グリッドに入力する(長押し+なぞるでまとめて選択)。
+// 自分の予定: 選んだメンバーとして参加できる時間帯を週間グリッドに入力する(2時間ごとのブロックをタップで選択・解除)。
 // チーム全体: 時間帯ごとの参加可能人数のヒートマップと、選んだ枠の参加可能/参加不可/未入力の内訳。
 // どちらのモードでも、その週の練習予定(スクリメージ・シューティング)を重ねて表示し、予定ごとに出欠を回答できる
 export function PracticeSchedule({ teamId, teamName }) {
@@ -99,7 +95,11 @@ export function PracticeSchedule({ teamId, teamName }) {
   const today = todayStr()
   const focusDate = params.get('date') || today
   const weekStart = params.get('week') || weekStartOf(focusDate)
-  const mode = params.get('mode') === 'team' ? 'team' : 'me'
+  // input=day: PRACTICEカレンダーで練習予定のない日をタップしたとき。メンバーを選んでから、その日の参加可能時間を入力する
+  const dayInputRequested = params.get('input') === 'day'
+  const mode = params.get('mode') === 'team' && !dayInputRequested ? 'team' : 'me'
+  // event: PRACTICEカレンダーで練習予定のある日をタップしたとき。その予定の出欠入力画面を開く
+  const requestedEventId = params.get('event')
   const dates = useMemo(() => weekDates(weekStart), [weekStart])
   const weekEnd = dates[6]
 
@@ -137,7 +137,8 @@ export function PracticeSchedule({ teamId, teamName }) {
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [openEventId, setOpenEventId] = useState(null)
-  const [dayMenu, setDayMenu] = useState(null)
+  const [dayMenu, setDayMenu] = useState(null) // 1日分の入力画面を開いている日付
+  const [pendingDayInput, setPendingDayInput] = useState(null) // メンバーを選んだ後に入力画面を開く日付
   const [selectedCell, setSelectedCell] = useState(null)
   const [create, setCreate] = useState(null) // { type: 'practice'|'shooting', defaults }
 
@@ -184,11 +185,20 @@ export function PracticeSchedule({ teamId, teamName }) {
     [backend, teamId, refreshAttendance, refreshEvents]
   )
 
-  // 初回: メンバー未選択なら選択シートを開く
+  // 初回: メンバー未選択なら選択シートを開く。カレンダーの日付から来た(input=day)ときは、
+  // 選択済みでも必ず最初に入力するメンバーを確かめてから、その日の入力画面を開く
   const [askedMember, setAskedMember] = useState(false)
-  if (!askedMember && ready && mode === 'me' && roster.length > 0 && !member) {
+  if (!askedMember && ready && mode === 'me' && roster.length > 0 && (!member || dayInputRequested)) {
     setAskedMember(true)
     setPickerOpen(true)
+    if (dayInputRequested) setPendingDayInput(focusDate)
+  }
+
+  // カレンダーの日付から来たとき: 指定の練習予定の出欠入力画面を、予定を読み込んだら一度だけ開く
+  const [openedRequestedEvent, setOpenedRequestedEvent] = useState(false)
+  if (!openedRequestedEvent && ready && requestedEventId && events.some((e) => e.id === requestedEventId)) {
+    setOpenedRequestedEvent(true)
+    setOpenEventId(requestedEventId)
   }
 
   function updateParams(patch) {
@@ -209,6 +219,16 @@ export function PracticeSchedule({ teamId, teamName }) {
     }
     return map
   }, [availability.byDate, member, dates])
+
+  // 終日参加可能の人数(チーム全体)。各時間帯の人数にも含まれる
+  const allDayCountByDate = useMemo(() => {
+    const map = new Map()
+    for (const date of dates) {
+      const masks = availability.byDate.get(date) ?? new Map()
+      map.set(date, rosterIds.filter((id) => masks.get(id) === FULL_MASK).length)
+    }
+    return map
+  }, [availability.byDate, dates, rosterIds])
 
   const countsByDate = useMemo(() => {
     const map = new Map()
@@ -233,20 +253,8 @@ export function PracticeSchedule({ teamId, teamName }) {
     availability.setDays(member.id, changes)
   }
 
-  function toggleCell(date, hour) {
-    const prev = memberMasks.get(date) ?? null
-    writeDays({ [date]: normalizeMask(prev, setHour(prev, hour, !hasHour(prev, hour))) })
-  }
-
-  function paint(days, from, to, on) {
-    const changes = {}
-    for (const date of days) {
-      const prev = memberMasks.get(date) ?? null
-      let mask = prev ?? 0
-      for (let h = from; h <= to; h++) mask = setHour(mask, h, on)
-      changes[date] = normalizeMask(prev, mask)
-    }
-    writeDays(changes)
+  function toggleDayBlock(date, block) {
+    writeDays({ [date]: toggleBlock(memberMasks.get(date) ?? null, block) })
   }
 
   function toggleAllDay(date) {
@@ -427,13 +435,14 @@ export function PracticeSchedule({ teamId, teamName }) {
         focusDate={params.get('date')}
         memberMasks={memberMasks}
         countsByDate={countsByDate}
+        allDayCountByDate={allDayCountByDate}
         rosterSize={roster.length}
         events={events}
         selected={activeCell}
-        onToggleCell={toggleCell}
-        onPaint={paint}
+        onToggleBlock={toggleDayBlock}
         onSelectCell={(date, hour) => setSelectedCell({ date, hour })}
         onDayAllDay={toggleAllDay}
+        onEventClick={(id) => setOpenEventId(id)}
         onDayHeader={(date) => {
           if (mode === 'me') setDayMenu(date)
           else setSelectedCell({ date, hour: maxConcurrent(countsByDate.get(date)).hour ?? 18 })
@@ -443,7 +452,8 @@ export function PracticeSchedule({ teamId, teamName }) {
       {mode === 'me' ? (
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           <span className="mr-1 inline-block size-2.5 rounded-sm bg-emerald-500 align-middle" />
-          参加できる時間。タップで1時間ずつ、<b>長押ししてなぞる</b>とまとめて選択・解除できます。日付をタップすると「参加不可」や入力のクリアができます
+          参加できる時間。<b>2時間ごとのブロックをタップ</b>で選択、もう一度タップで解除します。「一部」は以前の1時間単位の入力です。
+          日付をタップすると、その日の入力画面(終日OK・終日NG・クリア)を開きます。練習予定のブロックをタップすると出欠を入力できます
         </p>
       ) : (
         <section className="flex flex-col gap-3 rounded-2xl border bg-card p-3 shadow-xs">
@@ -572,64 +582,57 @@ export function PracticeSchedule({ teamId, teamName }) {
       </>
       )}
 
-      <MemberPickerSheet open={pickerOpen} onOpenChange={setPickerOpen} roster={roster} selectedId={member?.id} onSelect={selectMember} />
+      <MemberPickerSheet
+        open={pickerOpen}
+        onOpenChange={(next) => {
+          setPickerOpen(next)
+          if (!next) setPendingDayInput(null)
+        }}
+        roster={roster}
+        selectedId={member?.id}
+        onSelect={(id) => {
+          selectMember(id)
+          if (pendingDayInput) {
+            setDayMenu(pendingDayInput)
+            setPendingDayInput(null)
+          }
+        }}
+      />
 
       <EventSheet
         key={openEventId ?? 'none'}
         event={openEvent}
-        onOpenChange={(next) => !next && setOpenEventId(null)}
+        onOpenChange={(next) => {
+          if (next) return
+          setOpenEventId(null)
+          if (requestedEventId) updateParams({ event: null })
+        }}
         roster={roster}
         masksByPlayer={availability.byDate.get(openEvent?.game_date) ?? new Map()}
         responses={attendance.byEvent.get(openEventId) ?? new Map()}
         member={member}
-        onPickMember={() => setPickerOpen(true)}
         onRespond={(...args) => (blockedInPreview() ? false : attendance.respond(...args))}
         onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event.id, patch))}
         saveError={attendance.saveError}
       />
 
-      <Dialog open={!!dayMenu} onOpenChange={(next) => !next && setDayMenu(null)}>
-        <DialogContent>
-          {dayMenu && (
-            <>
-              <DialogHeader>
-                <DialogTitle>{dayLabel(dayMenu)} の予定</DialogTitle>
-                <DialogDescription>
-                  {member ? `${member.name}: ` : ''}
-                  {(() => {
-                    const mask = memberMasks.get(dayMenu)
-                    const st = dayStatus(mask)
-                    if (st === DAY_STATUS.unset) return '未入力'
-                    if (st === DAY_STATUS.unavailable) return '終日参加不可'
-                    if (st === DAY_STATUS.allDay) return '終日参加可能'
-                    return maskRanges(mask).map(formatHourRange).join('、')
-                  })()}
-                </DialogDescription>
-              </DialogHeader>
-              <div className="grid gap-2">
-                {[
-                  { label: '終日参加できる', sub: '24時間すべて', mask: FULL_MASK, cls: 'bg-emerald-500 text-white' },
-                  { label: 'この日は参加できない', sub: '終日NG', mask: 0, cls: 'bg-destructive text-white' },
-                  { label: '入力をクリア', sub: '未入力に戻す', mask: null, cls: 'border bg-background' },
-                ].map((o) => (
-                  <button
-                    key={o.label}
-                    type="button"
-                    onClick={() => {
-                      writeDays({ [dayMenu]: o.mask })
-                      setDayMenu(null)
-                    }}
-                    className={cn('press flex h-12 items-center justify-between rounded-xl px-4 text-sm font-bold', o.cls)}
-                  >
-                    {o.label}
-                    <span className="text-xs font-medium opacity-80">{o.sub}</span>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      <DayAvailabilitySheet
+        date={dayMenu}
+        member={member}
+        mask={dayMenu ? (availability.byDate.get(dayMenu)?.get(member?.id) ?? null) : null}
+        onOpenChange={(next) => {
+          if (next) return
+          setDayMenu(null)
+          if (dayInputRequested) updateParams({ input: null })
+        }}
+        onChange={(mask) => writeDays({ [dayMenu]: mask })}
+        onPickMember={() => {
+          setPendingDayInput(dayMenu)
+          setDayMenu(null)
+          setPickerOpen(true)
+        }}
+        saveIndicator={<SaveIndicator state={availability.saveState} message={availability.saveError} onRetry={availability.retry} />}
+      />
 
       {create?.type === 'practice' && (
         <CreateScrimmageDialog

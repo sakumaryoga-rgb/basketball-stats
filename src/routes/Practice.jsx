@@ -15,10 +15,12 @@ import { teamRoster } from '@/lib/roster'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
-import { formatEventTime, todayStr } from '@/lib/schedule'
+import { formatEventTime, practiceDayAction, todayStr } from '@/lib/schedule'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 // 一覧の行に重ねて表示する参加選手アイコンの最大数。これを超える分は「+N」で示す
@@ -111,6 +113,20 @@ export function Practice({ teamId }) {
   const playersById = new Map(players.map((p) => [p.id, p]))
   // シューティング画面で「ワークアウトを完了する」を押した直後だけ表示する完了メッセージ
   const [flashMessage, setFlashMessage] = useState(location.state?.flashMessage ?? null)
+  // 同じ日に練習予定が複数あるとき、どの予定の出欠を入力するかを選ぶ
+  const [eventChoice, setEventChoice] = useState(null) // { date, events }
+
+  // カレンダーの日付をタップしたとき(スケジュール調整を使えるチーム):
+  // 練習予定がある日 → その予定の出欠入力画面(複数あれば先に選ぶ)/ ない日 → メンバーを選んでからその日の参加可能時間の入力
+  function handleDayClick(date) {
+    if (!scheduleEntitled) {
+      navigate(`/practice/schedule?date=${date}`)
+      return
+    }
+    const action = practiceDayAction(date, [...scrimmages, ...shootingSessions])
+    if (action.type === 'choose') setEventChoice({ date, events: action.events })
+    else navigate(action.url)
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -135,8 +151,42 @@ export function Practice({ teamId }) {
         teamId={teamId}
         roster={players}
         availabilityBackend={scheduleEntitled ? scheduleBackend : null}
-        onDayClick={(date) => navigate(`/practice/schedule?date=${date}`)}
+        onDayClick={handleDayClick}
       />
+
+      <Dialog open={!!eventChoice} onOpenChange={(next) => !next && setEventChoice(null)}>
+        <DialogContent>
+          {eventChoice && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{formatDate(eventChoice.date)} の練習予定</DialogTitle>
+                <DialogDescription>出欠を入力する予定を選んでください</DialogDescription>
+              </DialogHeader>
+              <ul className="flex flex-col gap-2">
+                {eventChoice.events.map((e) => (
+                  <li key={e.id}>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/practice/schedule?date=${eventChoice.date}&event=${e.id}`)}
+                      className="press flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-left hover:bg-muted"
+                    >
+                      <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg text-white', e.game_type === 'shooting' ? 'bg-[oklch(0.5_0.11_75)]' : 'bg-primary')}>
+                        {e.game_type === 'shooting' ? <Target className="size-4" /> : <Swords className="size-4" />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">{e.game_type === 'shooting' ? 'SHOOTING' : 'SCRIMMAGE'}</span>
+                        <span className="block truncate font-bold tabular-nums">{formatEventTime(e)}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{e.location || e.opponent_name || '場所未定'}</span>
+                      </span>
+                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* 非公開(限定公開中)の有料機能は、利用できるチーム以外には導線を出さない */}
       {(scheduleFeature || scheduleBackend === 'demo') && (
