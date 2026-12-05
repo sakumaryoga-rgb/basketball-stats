@@ -1,4 +1,6 @@
 -- 036_practice_schedule.sql 実行前の確認(読み取りのみ。何も変更しない)
+--
+-- 実行順: このファイル → 036_practice_schedule.sql → 036_postcheck.sql → 037_precheck.sql → 037_paid_features.sql → 037_postcheck.sql
 -- 各クエリの「期待」と結果が違う場合は、036を実行せずに相談してください。
 
 -- 1. 名前の衝突がないこと(期待: すべて null / false)

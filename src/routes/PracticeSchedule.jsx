@@ -334,7 +334,11 @@ export function PracticeSchedule({ teamId }) {
             </Button>
           </div>
         ) : (
-          <PaidFeatureIntro teamId={teamId} feature={scheduleFeature} demo={detected === 'demo'} />
+          scheduleFeature ? (
+            <PaidFeatureIntro teamId={teamId} feature={scheduleFeature} demo={detected === 'demo'} />
+          ) : (
+            <p className="rounded-2xl bg-muted px-4 py-8 text-center text-sm text-muted-foreground">この機能は現在、一部のチームで先行して提供しています。</p>
+          )
         )
       )}
       {ready && <EntitlementNote feature={scheduleFeature} />}

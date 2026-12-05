@@ -1,4 +1,7 @@
 -- 037_paid_features.sql 実行前の確認(読み取りのみ。何も変更しない)
+--
+-- 実行順: 036_precheck.sql → 036_practice_schedule.sql → 036_postcheck.sql → このファイル → 037_paid_features.sql → 037_postcheck.sql
+-- このファイルは 036 を適用した「後」に実行する(036が未適用だと 1. の has_036 が false になる)
 
 -- 1. 036が適用済みで、037のオブジェクトがまだ無いこと(期待: has_036 = true、それ以外は null / false)
 select

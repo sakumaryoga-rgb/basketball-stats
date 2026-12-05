@@ -642,7 +642,9 @@ create trigger trg_prevent_team_delete_with_billing before delete on teams
 
 -- ---------------------------------------------------------------------------
 -- 初期データ: スケジュール調整・出欠管理(税込200円/月)。
--- Stripeの料金(Price)が登録されるまでは新規契約を受け付けない(accepting_new = false)。
+-- 第1段階(限定先行リリース)に合わせ、非公開(is_public = false: 無料開放チーム以外には表示しない)・
+-- 新規契約の受付停止(accepting_new = false)で作成する。正式リリース時に管理ダッシュボードで公開・受付を開始する
+-- (受付の開始は、事業者情報・規約の確定・Stripeの設定・料金の登録がすべて揃うまでサーバー側で拒否される)。
 -- 開発者チームなどの無料開放は、適用後に管理ダッシュボードから付与する(このファイルにチームIDは書かない)
 -- ---------------------------------------------------------------------------
 insert into paid_features (key, name, description, price_jpy, is_public, accepting_new, service_enabled, sort_order)
@@ -650,7 +652,7 @@ values (
   'schedule',
   'スケジュール調整・出欠管理',
   'メンバーの参加できる日時の入力、参加可能人数の見える化、練習予定への出欠回答',
-  200, true, false, true, 10
+  200, false, false, true, 10
 )
 on conflict (key) do nothing;
 

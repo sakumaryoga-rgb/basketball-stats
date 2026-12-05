@@ -1,138 +1,191 @@
-# 有料拡張機能(Stripe)の準備と運用手順
+# 有料拡張機能(スケジュール調整・出欠管理)のリリースと運用手順
 
-スケジュール調整・出欠管理(月額200円・税込・チーム単位)を提供するための準備と、日常の運用手順。
-チームのUUID・APIキー・シークレットはこのファイルに書かない(公開リポジトリのため)。
+月額200円(税込)・チーム単位の有料拡張機能を、2段階でリリースするための手順書。
+チームのUUID・APIキー・シークレット・パスワードはこのファイルにもチャットにも書かない(公開リポジトリのため)。
 
-## 1. 全体の流れ
+## 0. 前提(環境)
 
-1. Stripe(テストモード)の設定とVercelの環境変数(Preview・Development)
-2. 運営者が本番DBへ migration 036 → 037 を適用(SQL Editor。各実行前/実行後の確認SQLを使う)
-3. Previewで確認(Tokyo Cometsで実DBとの連携確認。申し込み・決済はPreviewでは行えない)
-4. 承認後に main へマージ → Production
-5. 本番の管理ダッシュボード(/admin)で初期設定(下記「4. 初期設定」)
-6. Stripeの本番モードの設定と、本番用の料金作成・新規受付の開始(承認後)
+- Supabaseは本番プロジェクトのみ。Vercel Previewも本番DBにつながっている。
+- PreviewとDevelopmentには、Stripeのキーを設定しない。
+  Previewからの申し込み・Webhook・Stripeに関わる操作は、サーバー側で拒否される(本番DBを守るため)。
+- Stripeのテストモードは、手元のローカルDB(tests/)と Stripe CLI での結合確認にだけ使う。
+- Tokyo Cometsは開発・テスト専用チーム(本番DB内の擬似的な開発環境)。WEST PALACEは実運用チーム。
 
-## 2. Stripeアカウントの開設とテストモードの設定
+## 1. リリースの全体像
 
-アカウントの開設(運営者が行う):
-1. https://dashboard.stripe.com/register でアカウントを作成し、メールアドレスを確認する
-2. 「テスト環境(サンドボックス)」が使えることを確認する(本番の申請をしなくてもテストモードは使える)
-3. 本番で決済を受けるときは「アカウントを有効化」から、事業形態(個人事業主)・本人確認書類・銀行口座・
-   特定商取引法に基づく表記のURL・取扱商品の説明を登録して審査を受ける(承認後に行う)
-4. テストモードの「開発者 → APIキー」でシークレットキー(sk_test_...)を確認する。キーはチャットやリポジトリに貼らない
+### 第1段階: 限定先行リリース(Stripe・事業者情報・規約は未設定のまま)
 
-テストモードで行う設定:
-
-| 項目 | 設定 |
+| 項目 | 状態 |
 |---|---|
-| 顧客ポータル(Customer Portal) | 解約: 期間の終わりに解約 / 支払い方法の更新: 許可 / プラン変更: 無効 / 請求履歴: 表示 |
-| Checkoutの利用規約URL | `https://<ドメイン>/legal/paid-terms`(申し込み時に同意を必須にしているため、未設定だとCheckoutの作成がエラーになる) |
-| 支払いの再試行(Smart Retries) | 2週間以内に再試行し、すべて失敗したら「サブスクリプションをキャンセル」 |
-| メール | 支払い失敗・カードの期限切れ・領収書のメールを有効にする |
-| Webhook | URL `https://<ドメイン>/api/stripe-webhook`、イベントは下記 |
+| Tokyo Comets | 開発・テスト専用、無期限の無料開放 |
+| WEST PALACE | 実運用、無期限の無料開放 |
+| 一般チーム | 機能は非公開(表示されない)。新規契約の受付は停止 |
+| Stripe | 本番・テストとも、Vercelには設定しない |
 
-Webhookで購読するイベント:
+この状態で、無料開放チームだけが利用でき、一般チームはRLSにより参加可能日時・出欠を読み書きできず、
+申し込みAPIも拒否されることを、ローカルの本番相当環境で確認している(`node tests/billing/phase1.mjs`)。
 
-- checkout.session.completed / checkout.session.expired
-- customer.subscription.created / updated / deleted / paused / resumed
-- invoice.paid / invoice.payment_succeeded / invoice.payment_failed / invoice.voided / invoice.marked_uncollectible
-- charge.refunded / charge.refund.updated
+### 第2段階: 正式有料リリース
 
-## 3. Vercelの環境変数
+事業者情報・有料機能利用規約の確定、独自SMTP、Stripe本番の有効化と設定が揃ってから、
+管理ダッシュボードで料金を作成し、公開・新規受付をオンにする。
+すべて揃うまでは、新規受付をオンにする操作も申し込みも、サーバー側で拒否される。
 
-| 変数 | Production | Preview / Development |
+## 2. 第1段階の手順
+
+### 2-1. 管理画面の二段階認証(本番で管理操作を始める前に有効化)
+
+1. 認証アプリに登録するシークレットを作る:
+   `python3 -c "import base64,os;print(base64.b32encode(os.urandom(20)).decode())"`
+2. Vercelの環境変数 `ADMIN_TOTP_SECRET` に設定する(Production・Preview の両方)
+3. 認証アプリ(Google Authenticator等)に同じシークレットを手動で登録する(時間ベース・6桁・30秒)
+4. 再デプロイ後、/admin のログインと重要な操作の再認証で6桁のコードが必要になる
+   (シークレットを失った場合は、環境変数を変更して再登録する)
+
+### 2-2. 本番migration適用前のバックアップ
+
+Supabase Freeプランには自動バックアップがないため、適用前に手元へバックアップを取る。
+036・037はテーブル・関数の追加と管理用集計関数の置き換えだけで、既存データは書き換えないが、念のため取得する。
+
+1. Supabaseのダッシュボード → Project Settings → Database で接続文字列(Session pooler)とDBパスワードを確認する
+   (不明な場合は再設定してよい。アプリはDBパスワードを使っていない)
+2. 手元にPostgreSQLのクライアントを入れる: `brew install postgresql@17`
+3. 取得(パスワードはその場で入力し、コマンド履歴に残さない):
+   ```bash
+   read -s PGPASSWORD && export PGPASSWORD
+   URL='postgresql://postgres.<プロジェクトID>@aws-0-<リージョン>.pooler.supabase.com:5432/postgres'
+   pg_dump "$URL" --format=custom --no-owner --no-privileges --schema=public -f basketball-public-$(date +%Y%m%d-%H%M).dump
+   pg_dump "$URL" --format=custom --no-owner --no-privileges --data-only --table=auth.users --table=auth.identities -f basketball-auth-$(date +%Y%m%d-%H%M).dump
+   unset PGPASSWORD
+   ```
+4. 確認: `pg_restore --list basketball-public-*.dump | head`(テーブル一覧が表示されればよい)
+5. ファイルはリポジトリに入れず、安全な場所に保管する(個人情報を含む)
+6. 復元が必要になったら、自分で上書きせずに相談する(多くの場合、一部のデータだけを戻す)
+
+選手の写真・チームのアイコン(Storage)のファイルはDBの外にあり、migrationの影響を受けない。
+
+### 2-3. migrationの適用(SQL Editor。必ずこの順番で)
+
+| 順番 | ファイル | 内容 |
 |---|---|---|
-| `STRIPE_SECRET_KEY` | 本番キー(承認後に設定) | 設定不要(Previewは本番DBにつながっており、Stripeに関わる処理はすべて拒否するため) |
-| `STRIPE_WEBHOOK_SECRET` | 本番のWebhook署名シークレット | 設定不要 |
-| `ADMIN_TOTP_SECRET`(任意) | 認証アプリ用のBase32シークレット。設定すると管理画面のログインと重要操作で6桁コードが必要になる | 同左 |
-| `BILLING_PREVIEW_DB` | 設定しない | 設定しない(Previewは本番DBにつながっているため、申し込み・Webhookは拒否される) |
+| 1 | `supabase/checks/036_precheck.sql` | 036適用前の確認 |
+| 2 | `supabase/migrations/036_practice_schedule.sql` | スケジュール機能(この時点では誰も利用できない) |
+| 3 | `supabase/checks/036_postcheck.sql` | 036適用後の確認 |
+| 4 | `supabase/checks/037_precheck.sql` | **036を適用した後に**実行する037の事前確認 |
+| 5 | `supabase/migrations/037_paid_features.sql` | 有料機能の基盤(機能は非公開・新規受付停止で作成) |
+| 6 | `supabase/checks/037_postcheck.sql` | 037適用後の確認 |
 
-テストと本番の混在防止:
-- キーの種類(`sk_test_` / `sk_live_`)と、DBの `billing_settings.entitlement_mode`(本番DBは `live`)が一致しない場合、申し込み・料金作成・同期などはすべて止まる。
-- テストモードの契約(mode = test)は、本番DBでは利用権限にならない。
+各ファイルは1つのトランザクションで、途中で失敗した場合は何も変更されない(5秒でロックを取れない場合も失敗させる)。
+問題があったときのロールバックは `supabase/rollbacks/` の037 → 036の順。登録済みのデータを消すため、まずアプリ側の切り戻しを優先する。
 
-テストモードのキーは、ローカルでの結合確認(tests/billing/real-stripe.mjs)にだけ使い、手元の環境変数で渡す。
-Previewにテストキーを設定しても、本番DB(live)とキーの種類(test)が一致しないため、申し込み・料金作成は動かない。
+### 2-4. アプリの公開と初期設定
 
-## 3b. 契約者のメール確認(Supabase Auth)の設定
-
-有料機能を申し込む契約者だけ、メールアドレスの確認を必須にしている(無料の利用者・一般メンバー・無料開放チームは不要)。
-匿名ユーザーにメールアドレスを登録すると、確認後も同じユーザーのまま(所属チームは変わらない)。
-
-Supabaseのダッシュボードで設定する:
-- Authentication → Sign In / Providers: Email を有効、「Confirm email」をオン、「Allow anonymous sign-ins」はオンのまま
-- Authentication → URL Configuration: Site URL を `https://basketball-stats-mu.vercel.app`、Redirect URLs に
-  `https://basketball-stats-mu.vercel.app/**` を追加(Previewで確認する場合は `https://basketball-stats-*-sakumaryoga-rgbs-projects.vercel.app/**` も)
-- Authentication → Emails: 「Change Email Address」「Magic Link」のテンプレートを日本語にする(件名・本文)
-- SMTP: Supabase標準のメール送信は送信数の上限が小さく、テスト用の位置づけ。契約者が増える前に独自のSMTP(送信サービス)を設定する
-
-## 3c. 管理画面の二段階認証(任意・推奨)
-
-1. 認証アプリ(Google Authenticator等)に登録するBase32のシークレットを作る(例: `python3 -c "import base64,os;print(base64.b32encode(os.urandom(20)).decode())"`)
-2. Vercelの環境変数 `ADMIN_TOTP_SECRET` に設定して再デプロイ(Production・Previewの両方)
-3. 認証アプリに同じシークレットを手動で登録(アカウント名は任意、種類は時間ベース・6桁・30秒)
-4. 以後、/admin のログインと重要な操作の再認証で6桁のコードが必要になる。シークレットを失った場合は環境変数を変更して再登録する
-
-## 4. 初期設定(migration適用後、管理ダッシュボードで行う)
-
-/admin の「チーム権限」タブでチーム名または team ID を検索し、アイコン・作成日・team IDで対象を確かめてから操作する。
+承認後に main へマージしてProductionに反映し、本番の /admin で次を行う
+(「チーム権限」タブでチーム名またはteam IDを検索し、アイコン・作成日・team IDで対象を確かめてから操作する)。
 
 | チーム | 区分 | 無料開放 |
 |---|---|---|
 | Tokyo Comets | 「開発・テスト専用に指定」 | 開発者チーム・無期限 |
 | WEST PALACE | 通常チーム(実運用)のまま | 開発者チーム・無期限 |
 
-「有料機能」タブで料金(月額200円)を作成し、準備が整ったら「新規契約の受付」をオンにする。
-特定商取引法に基づく表記(`src/lib/businessInfo.js`)と有料機能利用規約の文面が確定するまでは、新規受付をオンにしない。
+「有料機能」タブの公開・新規受付はオフのまま。料金も作らない。
+リリース後、Tokyo Cometsで動作を確認する(Previewで確認する場合も、変更はTokyo Cometsに限る。
+Previewでは開発・テスト専用チーム以外のスケジュールは閲覧のみ)。
 
-## 5. 決済のテスト
+## 3. 第2段階(正式有料リリース)の準備
 
-- 本番Stripeで架空の決済はしない。テストモードのテストカードだけを使う。
-- Previewは本番DBにつながっているため、申し込み・Webhookの処理は行われない。決済まで含めた確認は次のどちらかで行う。
-  - ローカルの検証環境(PostgreSQL + PostgREST + 実際のAPIハンドラー)に Stripe CLI で Webhook を転送する
-    (`stripe listen --forward-to http://localhost:<port>/api/stripe-webhook` で表示される署名シークレットを `STRIPE_WEBHOOK_SECRET` に使う)
-  - 将来、開発用のSupabaseプロジェクトを用意した場合は、PreviewをそちらにつないでBILLING_PREVIEW_DB=devを設定する
-- 自動更新・期限切れ・支払い失敗は、Stripeのテストクロック(Test clocks)で時間を進めて確認する。
+### 3-1. 独自SMTP(契約者のメール確認・アカウント復旧に必要)
 
-## 6. 日常の運用(管理ダッシュボード)
+Supabase標準のメール送信は、プロジェクトのチームメンバー以外のアドレスに送れず、送信数の上限もごく小さい。
+契約者のメール確認(必須)と、別端末からの契約管理のログインに使うため、一般の新規受付を始める前に独自SMTPを設定する。
+無料の利用者・一般メンバー・無料開放チームには、引き続きメール登録を求めない。
+
+| 候補 | 費用 | 条件・特徴 |
+|---|---|---|
+| Gmail(既存の問い合わせ用アドレス)のSMTP | 0円 | 独自ドメイン不要。Googleアカウントの2段階認証とアプリパスワードが必要。送信元は Gmail アドレスになる。1日あたりの送信上限あり(個人アカウント向けの用途) |
+| Resend | 無料枠: 月3,000通・1日100通 | 送信元に独自ドメインの認証(DNS設定)が必要。到達率・管理画面がよい |
+| Brevo | 無料枠: 1日300通 | 送信元ドメインの認証が基本。マーケティングメールと送信枠を共有 |
+
+推奨: 独自ドメインがない現状では、まず Gmail のSMTPで始め、独自ドメインを用意したら Resend に切り替える
+(どちらも月額固定費0円。サービスの登録は承認後に行う)。
+
+設定手順(Gmailの場合):
+1. 問い合わせ用のGoogleアカウントで2段階認証を有効にし、「アプリパスワード」を作成する
+2. Supabase → Authentication → Emails → SMTP Settings で「Enable custom SMTP」をオンにし、
+   ホスト `smtp.gmail.com`・ポート `465`・ユーザー名(Gmailアドレス)・パスワード(アプリパスワード)・送信者名「BASKETBALL STATS」を入力する
+3. Authentication → Rate Limits で、メール送信の上限を運用に合う値(例: 1時間あたり30通程度)にする
+4. Authentication → Sign In / Providers: Email を有効、「Confirm email」をオン、「Allow anonymous sign-ins」はオンのまま
+5. Authentication → URL Configuration: Site URL を `https://basketball-stats-mu.vercel.app`、
+   Redirect URLs に `https://basketball-stats-mu.vercel.app/**` を追加
+6. Authentication → Emails のテンプレート「Change Email Address」「Magic Link」を日本語にする
+7. 確認: Tokyo Cometsのメンバーとして、最終確認画面から自分のメールアドレスに確認メールを送り、
+   リンクを開いて「確認済み」になることを確かめる(この時点では申し込みはできない)
+
+Resendに切り替える場合は、Resendで独自ドメインを認証したうえで、ホスト `smtp.resend.com`・ポート `465`・
+ユーザー名 `resend`・パスワード(ResendのAPIキー)に置き換える。
+
+### 3-2. Stripeアカウントとテストモード
+
+1. https://dashboard.stripe.com/register でアカウントを作成し、メールアドレスを確認する
+2. テスト環境(サンドボックス)を開く(本番の審査を受けなくても使える)
+3. テストモードで次を設定する:
+   - 顧客ポータル: 解約は「期間の終わりに解約」、支払い方法の更新は許可、プラン変更は無効、請求履歴は表示
+   - Checkoutの利用規約URL: `https://basketball-stats-mu.vercel.app/legal/paid-terms`(申し込み時の同意を必須にしているため必要)
+   - 支払いの再試行(Smart Retries): 2週間以内に再試行し、すべて失敗したら「サブスクリプションをキャンセル」
+   - メール: 支払い失敗・カードの期限切れ・領収書のメールを有効にする
+4. テストモードの「開発者 → APIキー」でシークレットキー(sk_test_...)を確認する(チャット・リポジトリには貼らない。Vercelにも設定しない)
+5. Stripe CLI を入れてログインする: `brew install stripe/stripe-cli/stripe` → `stripe login`
+6. ローカルでの結合確認(本番DB・Vercelは使わない)。手順は `tests/billing/real-stripe.mjs` の先頭のコメント:
+   - `stripe listen --forward-to http://localhost:5300/api/stripe-webhook` が表示する whsec_... を使う
+   - 料金の作成 → 契約と決済 → 解約予定 → 返金 → テストクロックでの支払い失敗 を確認する
+   - テストモードではStripeのダッシュボードにWebhookのエンドポイントを登録する必要はない(Stripe CLIが転送する)
+
+### 3-3. Stripe本番の有効化と設定(承認後)
+
+1. 「アカウントを有効化」から、事業形態・本人確認書類・入金先口座・特定商取引法に基づく表記のURL・商品の説明を登録して審査を受ける
+2. 本番モードでも 3-2 の 3. と同じ設定を行う
+3. 本番モードでWebhookのエンドポイントを登録する: URL `https://basketball-stats-mu.vercel.app/api/stripe-webhook`、イベントは下記
+4. Vercelの Production 環境だけに `STRIPE_SECRET_KEY`(sk_live_...)と `STRIPE_WEBHOOK_SECRET`(本番エンドポイントの署名シークレット)を設定して再デプロイ
+
+Webhookで購読するイベント:
+- checkout.session.completed / checkout.session.expired
+- customer.subscription.created / updated / deleted / paused / resumed
+- invoice.paid / invoice.payment_succeeded / invoice.payment_failed / invoice.voided / invoice.marked_uncollectible
+- charge.refunded / charge.refund.updated
+
+テストと本番の混在防止: キーの種類(sk_test_ / sk_live_)と本番DBの設定(billing_settings.entitlement_mode = live)が一致しないと、
+申し込み・料金作成・同期はすべて止まる。テストモードの契約は本番DBでは利用権限にならない。
+
+### 3-4. Vercelの商用利用条件
+
+VercelのHobbyプランは利用規約で個人・非商用の利用に限られる。有料機能の提供(第2段階)の前に、
+Proプラン(1ユーザー月20ドル)へ移行する(第1段階は無料開放のみで課金しないが、扱いに迷う場合は早めの移行を検討する)。
+
+### 3-5. 公開・新規受付の開始
+
+1. 特定商取引法に基づく表記の事業者情報を `src/lib/businessInfo.js` に記入し、有料機能利用規約の文面を確定して
+   `src/lib/legal.js` の `PAID_TERMS_STATUS.final` を true にする(コード変更→承認→リリース)
+2. プライバシーポリシーへの決済代行(Stripe)の記載方法を決めて反映する
+3. 本番の /admin「有料機能」タブで料金(月額200円)を作成し、準備状況がすべて「✓」になったことを確認する
+4. 「公開」をオン → 「新規契約の受付」をオン
+
+## 4. 日常の運用(管理ダッシュボード /admin)
 
 - 無料開放の付与・期限変更・解除、開発・テスト専用の指定・解除: 「チーム権限」
-- 公開・新規受付・提供停止(メンテナンス)・猶予日数・料金: 「有料機能」
+- 公開・新規受付・提供停止(メンテナンス)・猶予日数・料金、新規受付の準備状況: 「有料機能」
 - 契約の確認・Stripeとの再同期・契約者の引き継ぎ: 「契約」(返金はStripeの管理画面で行う)
 - Webhookの失敗の確認と再処理・手数料の同期: 「決済連携」
 - 売上・MRR・ARR・解約率など: 「売上」(開発・テスト専用チームの除外/含めるを画面上部で切り替え)
-- すべての更新は理由の入力が必要で、「操作履歴」に残る。料金変更・提供停止・契約者の引き継ぎは直前のパスワード再入力が必要。
+- すべての更新は理由の入力が必要で「操作履歴」に残る。料金変更・提供停止・契約者の引き継ぎは直前の再認証が必要。
+  Previewから行った操作は「admin(preview)」と記録される。
 
-## 6b. 本番migration適用前のバックアップ
-
-Supabase Freeプランには自動バックアップがないため、migrationの適用前に運営者が手元へバックアップを取る。
-(036・037はテーブル・関数の追加と、管理用集計関数の置き換えだけで、既存データは書き換えない。それでも念のため取得する)
-
-1. Supabaseのダッシュボード → Project Settings → Database で接続文字列(Session pooler)とDBパスワードを確認する
-   (パスワードが不明な場合は再設定してよい。アプリはDBパスワードを使っていない)
-2. 手元にPostgreSQLのクライアントを入れる: `brew install postgresql@17`
-3. 取得(パスワードはその場で入力。履歴に残さない):
-   ```bash
-   read -s PGPASSWORD && export PGPASSWORD
-   URL='postgresql://postgres.<プロジェクトID>@aws-0-<リージョン>.pooler.supabase.com:5432/postgres'
-   # アプリのデータ(publicスキーマ)
-   pg_dump "$URL" --format=custom --no-owner --no-privileges --schema=public -f basketball-public-$(date +%Y%m%d-%H%M).dump
-   # 匿名ユーザーとチームの所属を復元できるよう、認証ユーザーも保存する
-   pg_dump "$URL" --format=custom --no-owner --no-privileges --data-only --table=auth.users --table=auth.identities -f basketball-auth-$(date +%Y%m%d-%H%M).dump
-   unset PGPASSWORD
-   ```
-4. 取得できたか確認する: `pg_restore --list basketball-public-*.dump | head`(テーブル一覧が表示されればよい)
-5. ファイルはリポジトリに入れず、暗号化したストレージなど安全な場所に保管する(個人情報を含む)
-6. 復元が必要になった場合は、自分で上書きせずに相談する(データの一部だけを戻すことが多いため)
-
-選手の写真・チームのアイコン(Storage)のファイルはDBの外にあり、migrationの影響を受けない。
-
-## 7. 不整合が起きたときの復旧
+## 5. 不整合・障害時の対応
 
 | 状況 | 対応 |
 |---|---|
-| Webhookの処理に失敗した | 「決済連携」で失敗したイベントを再処理。Stripe側も自動で再送する |
+| Webhookの処理に失敗した | 「決済連携」で失敗したイベントを再処理(Stripeも自動で再送する) |
 | 契約の状態がStripeと違う | 「契約」の詳細から「Stripeと再同期」 |
 | Stripeで料金を作ったのにDBに無い | 「有料機能」の「Stripeの料金を取り込む」 |
 | 二重契約 | 後の契約は自動で即時解約される。返金はStripeの管理画面で個別に行う |
 | アプリの不具合 | まずアプリ(main)を一つ前のタグへ戻す。DBのロールバックSQLは登録済みデータを消すため、必要な場合だけ使う |
+| DBのデータを失った | 2-2のバックアップから、相談のうえ必要な範囲を復元する |

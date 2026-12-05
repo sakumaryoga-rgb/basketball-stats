@@ -29,7 +29,8 @@ select n.nspname || '.' || p.proname as function, p.prosecdef as security_define
         'admin_usage_metrics', 'admin_usage_series')
  order by 1;
 
--- 5. 初期データ(期待: schedule / 200円 / 公開 true / 新規受付 false / 提供 true / 猶予14日、entitlement_mode = live)
+-- 5. 初期データ(期待: schedule / 200円 / 公開 false / 新規受付 false / 提供 true / 猶予14日、entitlement_mode = live)
+--    第1段階は非公開・受付停止のまま。正式リリース時に管理ダッシュボードで変更する
 select key, name, price_jpy, is_public, accepting_new, service_enabled, past_due_grace_days from public.paid_features;
 select entitlement_mode from public.billing_settings;
 

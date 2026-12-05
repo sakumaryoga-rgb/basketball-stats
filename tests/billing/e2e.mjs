@@ -161,6 +161,9 @@ function check(label, cond, detail) {
 await rest('/team_members', SERVICE, { method: 'POST', body: JSON.stringify([{ team_id: B, user_id: U.U4 }]) })
 await realFetch(REST + '/rpc/x', {}).catch(() => {})
 
+// 初期値は非公開(第1段階)。正式リリース相当として公開にしてから確認する
+await rest('/paid_features?key=eq.schedule', SERVICE, { method: 'PATCH', body: JSON.stringify({ is_public: true }) })
+
 // ===== 1. 管理: CSRF・再認証・料金作成・受付開始 =====
 let r = await call(admin, { query: { action: 'create_price' }, headers: { cookie: adminCookie, origin: 'https://app.test' }, body: { key: 'schedule', unit_amount: 200, reason: 'test', requestId: randomUUID() } })
 check('管理: 独自ヘッダーなしの更新はCSRF対策で拒否', r.statusCode === 403, r.body)

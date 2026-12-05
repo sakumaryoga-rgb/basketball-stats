@@ -11,6 +11,7 @@ bash tests/db/cluster.sh start                 # ローカルのPostgreSQLを起
 bash tests/db/run_billing_rls.sh               # migration 036/037 のRLS・権限・期限・集計・ロールバックの検証
 bash tests/billing/setup_stack.sh              # 036/037を適用したDB + PostgREST(ポート3901)
 node tests/billing/e2e.mjs                     # 申し込み・Webhook・管理APIの結合テスト(フェイクのStripe)
+bash tests/billing/setup_stack.sh && node tests/billing/phase1.mjs   # 第1段階(Stripe・事業者情報・規約が未設定)の確認
 
 bash tests/db/cluster.sh stop
 ```

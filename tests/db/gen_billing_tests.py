@@ -32,7 +32,9 @@ T['036'] = [
 T['037_nogrant'] = [
  ('U1','try','037後・権限なし: 登録', av(A,PA1,'2026-12-03',1),'42501'),
  ('U1','val','037後・権限なし: 参照件数','select count(*)::text from player_availability','0'),
- ('U1','val','037後・権限なし: get_team_entitlements(A)',f"select active::text || ',' || coalesce(source,'none') from get_team_entitlements('{A}')",'false,none'),
+ ('U1','val','037後・権限なし: 非公開の機能は一覧に出ない(初期値は非公開)',f"select count(*)::text from get_team_entitlements('{A}')",'0'),
+ ('postgres','try','公開にする(正式リリース相当)',"update paid_features set is_public = true where key = 'schedule'",'OK(1)'),
+ ('U1','val','037後・権限なし: 公開後は「利用不可」として一覧に出る',f"select active::text || ',' || coalesce(source,'none') from get_team_entitlements('{A}')",'false,none'),
  ('U3','val','037後: 未所属のget_team_entitlements(A)は0行',f"select count(*)::text from get_team_entitlements('{A}')",'0'),
  ('anon','try','037後: anonはget_team_entitlementsを実行できない',f"select * from get_team_entitlements('{A}')",'42501'),
  # 課金テーブルへの直接アクセス

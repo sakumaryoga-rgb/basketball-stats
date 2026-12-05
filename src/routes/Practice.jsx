@@ -138,6 +138,8 @@ export function Practice({ teamId }) {
         onDayClick={(date) => navigate(`/practice/schedule?date=${date}`)}
       />
 
+      {/* 非公開(限定公開中)の有料機能は、利用できるチーム以外には導線を出さない */}
+      {(scheduleFeature || scheduleBackend === 'demo') && (
       <Link
         to="/practice/schedule"
         className="press -mt-3 flex items-center gap-3 rounded-2xl border bg-card px-3 py-3 shadow-xs hover:shadow-md"
@@ -163,6 +165,7 @@ export function Practice({ teamId }) {
         </span>
         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </Link>
+      )}
 
       <div className="flex flex-col gap-3">
         <SectionHeader icon={Swords} title="SCRIMMAGE" sub="スクリメージ">

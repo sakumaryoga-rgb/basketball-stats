@@ -33,6 +33,7 @@ Service Worker関連コード(`src/main.jsx`, `src/lib/swUpdate.js`) / 更新モ
 - Vercel Preview: 新機能の実装確認・リリース前の検証。Previewも本番DBにつながっていることを常に前提にする。
 - Vercel Production: 正式リリース。
 - Stripe: テストモードと本番モードを必ず分離する(テスト決済を本番の売上・有料契約・利用権限にしない。本番Stripeで架空の決済をしない)。
+  PreviewとDevelopmentにはStripeのキーを設定しない。テストモードは手元のローカルDBとStripe CLIでの結合確認にだけ使う。
 - 自動テストは、ローカルのPostgreSQL/PostgREST・モック環境・フェイクのStripe(必要に応じてStripe CLI)で行う。
 - 新しいインフラや有料サービスは、必要性が生じるまで追加しない。
 
