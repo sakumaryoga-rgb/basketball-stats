@@ -449,13 +449,7 @@ export function PracticeSchedule({ teamId, teamName }) {
         }}
       />
 
-      {mode === 'me' ? (
-        <p className="text-[11px] leading-relaxed text-muted-foreground">
-          <span className="mr-1 inline-block size-2.5 rounded-sm bg-emerald-500 align-middle" />
-          参加できる時間。<b>2時間ごとのブロックをタップ</b>で選択、もう一度タップで解除します。「一部」は以前の1時間単位の入力です。
-          日付をタップすると、その日の入力画面(終日OK・終日NG・クリア)を開きます。練習予定のブロックをタップすると出欠を入力できます
-        </p>
-      ) : (
+      {mode === 'team' && (
         <section className="flex flex-col gap-3 rounded-2xl border bg-card p-3 shadow-xs">
           <div className="flex items-baseline justify-between gap-2">
             <p className="font-bold tabular-nums">
@@ -514,7 +508,7 @@ export function PracticeSchedule({ teamId, teamName }) {
         <h2 className="font-heading text-lg tracking-wide">この週の練習予定</h2>
         {events.length === 0 ? (
           <p className="rounded-xl bg-muted px-3 py-4 text-center text-xs text-muted-foreground">
-            この週の練習予定はまだありません。{mode === 'team' ? '上の枠を選んで作成できます' : '「チーム全体」から人数を見て作成できます'}
+            この週の練習予定はありません
           </p>
         ) : (
           <ul className="flex flex-col gap-2">

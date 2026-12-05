@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Info, X } from 'lucide-react'
 
-const KEY = 'scheduleDataNoticeSeen:v1'
+const KEY = 'scheduleDataNoticeSeen:v2' // 内容を変えたら番号を上げて、閉じた人にも再表示する
 
 function readSeen() {
   try {
@@ -33,6 +33,7 @@ export function ScheduleDataNotice() {
         <li>保存する情報: 選手ごとの参加できる日時、練習予定(日時・場所)、出欠の回答と、その登録・更新の日時</li>
         <li>利用目的: 練習日程の調整と出欠の集計のため</li>
         <li>共有される範囲: このチームのメンバー全員(共有URLでチームに参加している方)が閲覧・編集できます</li>
+        <li>保存期間: 参加できる日時・出欠は対象日から1年(過ぎたものは自動で削除)</li>
       </ul>
       <p className="mt-1">
         詳しくは<Link to="/privacy-policy" className="font-bold underline">プライバシーポリシー</Link>をご確認ください。

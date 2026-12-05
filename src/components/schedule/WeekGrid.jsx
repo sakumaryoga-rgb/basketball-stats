@@ -12,6 +12,21 @@ const EVENT_STYLE = {
 }
 const eventStyle = (e) => EVENT_STYLE[e.game_type === 'shooting' ? 'shooting' : 'practice']
 
+// 練習予定ブロックの位置と大きさ(自分の予定・チーム全体で共通)。縦は開始〜終了の時刻、横は列の全幅を
+// 重なる予定の数で等分する。時刻未定の予定はnull(日付の下に表示する)
+function eventBox(event, lanes) {
+  const span = eventMinuteSpan(event)
+  if (!span) return null
+  const { lane, lanes: n } = lanes.get(event.id) ?? { lane: 0, lanes: 1 }
+  const width = 100 / n
+  return {
+    top: (span[0] / 60) * ROW_H + 1,
+    height: Math.max(((span[1] - span[0]) / 60) * ROW_H - 2, 18),
+    left: `calc(${lane * width}% + 1px)`,
+    width: `calc(${width}% - 2px)`,
+  }
+}
+
 // チーム表示のヒートマップの濃さ(参加可能人数 / チームの人数)。色の段階には上限があるが、人数はそのまま表示する
 function heatClass(count, total) {
   if (!count) return ''
@@ -25,7 +40,8 @@ function heatClass(count, total) {
 // 週間スケジュールのグリッド(横=7日、縦=0〜24時)。ページ全体と一緒に縦スクロールする(グリッドだけの内部スクロールは持たない)。
 // mode='me': 選択中のメンバーの参加可能時間帯を、2時間ごとのブロックをタップして選択・解除する(長押し・ドラッグは不要)。
 // mode='team': 1時間ごとの参加可能人数をヒートマップで表示し、タップした枠の内訳を下に表示する。
-// 練習予定は開始〜終了の時間帯を塗りつぶしたブロックで重ね、タップすると出欠を入力する画面を開く。
+// 練習予定は開始〜終了の時間帯を塗りつぶしたブロックで重ね(自分の予定・チーム全体で同じ表示)、タップすると出欠を入力する画面を開く。
+// 予定と重なる時間帯の参加可能時間は、日付をタップして開く1日分の入力画面で入力する。
 // 時刻未定の予定は日付の下に表示する
 export function WeekGrid({
   dates,
@@ -208,13 +224,10 @@ export function WeekGrid({
                     )
                   })}
 
-              {/* 練習予定(開始〜終了を塗りつぶし)。自分の予定の入力中は、左側(4割)のブロックをタップできるよう右寄せで表示する */}
+              {/* 練習予定(開始〜終了を塗りつぶし)。自分の予定・チーム全体で同じ位置・大きさで表示する(eventBoxで計算) */}
               {dayEvents.map((e) => {
-                const span = eventMinuteSpan(e)
-                if (!span) return null
-                const { lane, lanes: n } = lanes.get(e.id) ?? { lane: 0, lanes: 1 }
-                const areaLeft = isMe ? 40 : 0
-                const width = (100 - areaLeft) / n
+                const box = eventBox(e, lanes)
+                if (!box) return null
                 return (
                   <button
                     key={e.id}
@@ -225,12 +238,7 @@ export function WeekGrid({
                       'press absolute z-10 flex flex-col items-center overflow-hidden rounded-md px-px pt-0.5 text-center shadow-md ring-1 ring-white/70',
                       eventStyle(e).block
                     )}
-                    style={{
-                      top: (span[0] / 60) * ROW_H + 1,
-                      height: Math.max(((span[1] - span[0]) / 60) * ROW_H - 2, 18),
-                      left: `calc(${areaLeft + lane * width}% + 1px)`,
-                      width: `calc(${width}% - 2px)`,
-                    }}
+                    style={box}
                   >
                     <span className="max-w-full truncate font-heading text-[8px] leading-tight tracking-wider">{eventStyle(e).label}</span>
                     <span className="max-w-full truncate text-[8px] font-bold leading-tight tabular-nums">{formatEventTime(e).replace('〜', '-')}</span>

@@ -1,5 +1,5 @@
 #!/bin/bash
-# migration 036・037の連続適用と、037 → 036の順のロールバックを、本番相当の既存データ入りで検証する。
+# migration 036・037・038の連続適用と、038 → 037 → 036の順のロールバックを、本番相当の既存データ入りで検証する。
 #   BASE_VARIANT=prod(本番と同じく032が未適用)/ full(032〜035をそのまま適用)の両方で実行する。
 #   確認すること:
 #   ・事前確認・本体・事後確認のSQLがエラーなく実行できる
@@ -54,11 +54,15 @@ SQL
   $P -f supabase/checks/037_precheck.sql > $WORK/037_pre.txt 2>&1 || { echo "[$VARIANT] FAIL 037事前確認"; fail=1; }
   $P -f supabase/migrations/037_paid_features.sql 2>&1 | grep -v NOTICE
   $P -f supabase/checks/037_postcheck.sql > $WORK/037_post.txt 2>&1 || { echo "[$VARIANT] FAIL 037事後確認"; fail=1; }
+  $P -f supabase/checks/038_precheck.sql > $WORK/038_pre.txt 2>&1 || { echo "[$VARIANT] FAIL 038事前確認"; fail=1; }
+  $P -f supabase/migrations/038_schedule_retention.sql 2>&1 | grep -v NOTICE
+  $P -f supabase/checks/038_postcheck.sql > $WORK/038_post.txt 2>&1 || { echo "[$VARIANT] FAIL 038事後確認"; fail=1; }
   $T -f $WORK/fingerprint.sql > $WORK/data_applied.txt
   fn_applied=$(admin_fn); pc_applied=$(excluded); calls > $WORK/calls_applied.txt
   prev_applied=$($T -c "select (m->>'mauPrev') is not null and (m->>'activeTeams30dPrev') is not null from public.admin_usage_metrics(true, now() - interval '1 day', now() - interval '7 days', now() - interval '30 days', now() - interval '60 days', date_trunc('month', now()), date_trunc('month', now()) - interval '1 month', date_trunc('month', now())) as m")
   range_fns=$($T -c "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('admin_distinct_user_count_range', 'admin_distinct_team_count_range', 'admin_daily_games_by_type')")
 
+  $P -f supabase/rollbacks/038_schedule_retention_rollback.sql 2>&1 | grep -v NOTICE
   $P -f supabase/rollbacks/037_paid_features_rollback.sql 2>&1 | grep -v NOTICE
   $P -f supabase/rollbacks/036_practice_schedule_rollback.sql 2>&1 | grep -v NOTICE
   $T -f $WORK/fingerprint.sql > $WORK/data_after.txt
@@ -66,7 +70,7 @@ SQL
   fn_after=$(admin_fn); pc_after=$(excluded); calls > $WORK/calls_after.txt
 
   check() { if [ "$2" = "1" ]; then echo "PASS | [$VARIANT] $1"; else echo "FAIL | [$VARIANT] $1 $3"; fail=1; fi; }
-  check "事前確認・本体・事後確認のSQLがエラーなく実行できる(036・037)" $([ -s $WORK/036_post.txt ] && [ -s $WORK/037_post.txt ] && ! grep -q ERROR $WORK/03*_*.txt && echo 1)
+  check "事前確認・本体・事後確認のSQLがエラーなく実行できる(036・037・038)" $([ -s $WORK/036_post.txt ] && [ -s $WORK/037_post.txt ] && [ -s $WORK/038_post.txt ] && ! grep -q ERROR $WORK/03*_*.txt && echo 1)
   check "036事前確認: 名前の衝突なし(すべてnull/false)・前提オブジェクトがすべて存在(すべてtrue)" $([ "$(grep -A2 '^ availability_table' $WORK/036_pre.txt | tail -1 | tr -d ' |')" = "fff" ] && [ "$(grep -A2 '^ is_team_member' $WORK/036_pre.txt | tail -1 | tr -d ' |')" = "ttttt" ] && echo 1)
   check "既存データ: 適用後も変わらない($(wc -l < $WORK/data_before.txt | tr -d ' ')テーブル)" $(diff -q $WORK/data_before.txt $WORK/data_applied.txt >/dev/null && echo 1) "($WORK)"
   check "既存データ: ロールバック後も変わらない" $(diff -q $WORK/data_before.txt $WORK/data_after.txt >/dev/null && echo 1) "($WORK)"

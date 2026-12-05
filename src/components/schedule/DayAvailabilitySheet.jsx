@@ -25,10 +25,9 @@ export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChang
       onOpenChange={onOpenChange}
       eyebrow="AVAILABILITY"
       title={formatDate(date)}
-      description="参加できる時間帯をタップして選んでください(もう一度タップで解除)。入力はすぐに保存されます"
       onSubmit={(e) => e.preventDefault()}
     >
-      <SetupSection icon={UserRound} title="MEMBER" sub="このメンバーの参加できる時間を入力します">
+      <SetupSection icon={UserRound} title="MEMBER">
         <div className="flex items-center gap-3 rounded-2xl border-2 border-secondary bg-secondary/5 px-3 py-2">
           {member ? (
             <PlayerIcon player={member} color={positionColor(member.position)} className="size-10" />
@@ -95,7 +94,6 @@ export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChang
               </button>
             ))}
           </div>
-          <p className="text-[11px] text-muted-foreground">「一部」は以前の1時間単位の入力です。タップすると2時間とも選択されます</p>
         </SetupSection>
       )}
     </GameSetupSheet>

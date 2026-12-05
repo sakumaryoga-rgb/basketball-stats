@@ -11,10 +11,9 @@ export function MemberPickerSheet({ open, onOpenChange, roster, selectedId, onSe
       onOpenChange={onOpenChange}
       eyebrow="WHO ARE YOU?"
       title="入力するメンバー"
-      description="選んだ選手として参加できる日時・出欠を入力します。この端末に記憶され、あとから変更できます"
       onSubmit={(e) => e.preventDefault()}
     >
-      <SetupSection icon={UserRound} title="PLAYERS" sub="PLAYERSタブに登録されている選手(ゲストは除く)">
+      <SetupSection icon={UserRound} title="PLAYERS">
         {roster.length === 0 ? (
           <p className="text-sm text-muted-foreground">先にPLAYERSタブで選手を登録してください</p>
         ) : (

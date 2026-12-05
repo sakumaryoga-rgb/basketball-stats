@@ -92,6 +92,32 @@ Supabase Freeプランには自動バックアップがないため、適用前�
 各ファイルは1つのトランザクションで、途中で失敗した場合は何も変更されない(5秒でロックを取れない場合も失敗させる)。
 問題があったときのロールバックは `supabase/rollbacks/` の037 → 036の順。登録済みのデータを消すため、まずアプリ側の切り戻しを優先する。
 
+### 2-3b. スケジュールデータの保存期間(migration 038)
+
+参加できる日時(player_availability)と出欠(practice_attendance)を、対象日(出欠は練習予定の開催日)から1年を経過したら
+毎日自動で削除する。それ以外のデータ(練習・試合の記録、スタッツ、選手、チームなど)は削除しない。
+自動実行には Supabase の pg_cron(全プランで利用可・追加費用なし)を使う。Vercel のCronや外部サービスは使わない。
+
+1. **038の適用**(SQL Editor。036・037の後): `supabase/checks/038_precheck.sql` → `supabase/migrations/038_schedule_retention.sql` → `supabase/checks/038_postcheck.sql`。
+   この時点では関数と実行記録のテーブルができるだけで、削除はまだ始まらない
+2. **削除対象の件数を確認**(読み取りのみ): `select * from app_private.count_expired_schedule_data();`
+3. **バックアップ**(自動削除で消えたデータは、migrationのロールバックでは戻らないため):
+   ```bash
+   read -s PGPASSWORD && export PGPASSWORD
+   URL='postgresql://postgres.<プロジェクトID>@aws-0-<リージョン>.pooler.supabase.com:5432/postgres'
+   pg_dump "$URL" --format=custom --data-only --no-owner --table=public.player_availability --table=public.practice_attendance -f schedule-$(date +%Y%m%d).dump
+   unset PGPASSWORD
+   ```
+   (2-2のpublicスキーマ全体のバックアップにも含まれる。ファイルは個人情報を含むためリポジトリに入れない)
+4. **自動削除の開始**(承認後): `supabase/ops/038_enable_retention_job.sql` を実行(毎日 03:30 日本時間)
+5. **実行状況の確認**: `supabase/ops/038_retention_status.sql`(削除件数・失敗時のエラーコードとメッセージ・次回の対象件数)
+6. **停止**: `supabase/ops/038_disable_retention_job.sql`(関数・記録は残す)。038ごと戻す場合は `supabase/rollbacks/038_schedule_retention_rollback.sql`
+
+**削除したデータを戻す必要がある場合**
+1. 先に 6 で自動削除を止める(止めないと、戻した1年より前のデータが翌日また削除される)
+2. 3 のバックアップから、必要な範囲を一時テーブルに戻してから本テーブルへ入れる(自分で上書きせず相談する)。
+   選手・練習予定が既に削除されている行は、外部キーの制約で戻せない
+
 ### 2-4. アプリの公開と初期設定
 
 承認後に main へマージしてProductionに反映し、本番の /admin で次を行う

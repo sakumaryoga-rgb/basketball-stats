@@ -91,7 +91,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
       description={`${formatDate(event.game_date)} ・ ${formatEventTime(event)}${event.location ? ` ・ ${event.location}` : ''}`}
       onSubmit={(e) => e.preventDefault()}
     >
-      <SetupSection icon={Vote} title="ATTENDANCE" sub="入力するメンバーを確かめてから回答してください">
+      <SetupSection icon={Vote} title="ATTENDANCE">
         <div className="flex flex-col gap-2">
           <button
             type="button"
@@ -178,19 +178,15 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
                 )
               })}
             </div>
-            <p className="text-[11px] text-muted-foreground">
-              {mineStale
-                ? '開催日時・場所が変わる前の回答です(人数には数えていません)。今の予定で回答し直してください'
-                : mine?.response
-                  ? `${member.name}さんの回答: ${RESPONSES.find((r) => r.key === mine.response)?.label}。同じボタンをもう一度押すと取り消せます`
-                  : `${member.name}さんはまだ回答していません。参加できる時間に含まれていても、自動では回答されません`}
-            </p>
+            {mineStale && (
+              <p className="rounded-lg bg-amber-100 px-2 py-1.5 text-[11px] font-bold text-amber-900">開催日時・場所の変更前の回答です。回答し直してください</p>
+            )}
             {saveError && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive">{saveError}</p>}
           </>
         )}
       </SetupSection>
 
-      <SetupSection icon={Users} title="RESPONSES" sub={`参加できる時間帯に入力している人: ${available.length}人`}>
+      <SetupSection icon={Users} title="RESPONSES" sub={`参加可能 ${available.length}人`}>
         <div className={cn('grid gap-1.5 text-center', groups.stale.length > 0 ? 'grid-cols-5' : 'grid-cols-4')}>
           {[
             ...RESPONSES.map((r) => ({ key: r.key, label: `${r.mark} ${r.label}` })),
@@ -223,7 +219,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         )}
       </SetupSection>
 
-      <SetupSection icon={CalendarClock} title="DATE & PLACE" sub="日時・場所を変えると、それまでの回答は「再確認待ち」になります">
+      <SetupSection icon={CalendarClock} title="DATE & PLACE" sub="変更すると、それまでの回答は再確認待ちになります">
         {editing ? (
           <div className="flex flex-col gap-3">
             <SetupField id="event-date" label="開催日">
