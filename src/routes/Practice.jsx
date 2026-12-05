@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { CalendarDays, ChevronRight, Plus, Shirt, Swords, Target, X } from 'lucide-react'
+import { CalendarClock, ChevronRight, Swords, Target, X } from 'lucide-react'
 import { useGames } from '@/hooks/useGames'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { PageHeader } from '@/components/fun/PageHeader'
@@ -12,211 +12,11 @@ import { WinRing } from '@/components/fun/WinRing'
 import { DateTile } from '@/components/fun/DateTile'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
-import { useGameSetupDraft } from '@/hooks/useGameSetupDraft'
-import { finishGameSetup } from '@/lib/gameSetup'
-import { GameSetupSheet, OpponentField, PlayerToggleList, SetupField, SetupSection } from '@/components/fun/GameSetupSheet'
-import { PlayerIcon } from '@/components/fun/PlayerIcon'
-import { positionColor } from '@/lib/positionStyle'
-import { saveShootingParticipants } from '@/lib/shootingParticipants'
-import { LineupEditor } from '@/components/fun/LineupEditor'
-import { GuestDraftField } from '@/components/fun/GuestDraftField'
+import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
+import { formatEventTime } from '@/lib/schedule'
 import { cn } from '@/lib/utils'
-
-function todayStr() {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
-function CreateScrimmageDialog({ createGame, players, addPlayer, onLineupWarning }) {
-  const [open, setOpen] = useState(false)
-  const [opponentName, setOpponentName] = useState('')
-  const [gameDate, setGameDate] = useState(todayStr())
-  const [location, setLocation] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const roster = useMemo(() => teamRoster(players), [players])
-  const draft = useGameSetupDraft(roster)
-  const bodyRef = useRef(null)
-
-  function handleOpenChange(next) {
-    if (next) {
-      draft.reset()
-      setError('')
-      onLineupWarning('')
-    }
-    setOpen(next)
-  }
-
-  async function handleCreate(e) {
-    e.preventDefault()
-    if (draft.startersError) {
-      setError(draft.startersError)
-      return
-    }
-    setSaving(true)
-    setError('')
-    try {
-      const game = await createGame({ opponentName, gameDate, location })
-      // 作成画面で追加したゲストの登録と、変更したSTARTING FIVEの反映
-      const warning = await finishGameSetup({
-        gameId: game.id,
-        roster,
-        lineup: draft.lineup,
-        draftGuests: draft.draftGuests,
-        addPlayer,
-      })
-      if (warning) onLineupWarning(`スクリメージは作成しました。${warning}`)
-      setOpponentName('')
-      setLocation('')
-      setOpen(false)
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <>
-      <Button size="sm" onClick={() => handleOpenChange(true)}>
-        <Plus className="size-4" />
-        スクリメージを追加
-      </Button>
-      <GameSetupSheet
-        open={open}
-        onOpenChange={handleOpenChange}
-        eyebrow="NEW SCRIMMAGE"
-        title="スクリメージを追加"
-        description="GAME同様に記録できますが、公式スタッツ(TEAM/個人記録)には反映されません"
-        onSubmit={handleCreate}
-        submitLabel="スクリメージを作成"
-        savingLabel="作成中..."
-        saving={saving}
-        error={error}
-        bodyRef={bodyRef}
-      >
-        <SetupSection icon={Swords} title="MATCHUP">
-          <OpponentField
-            id="scrimmage-opponent"
-            label="対戦相手 (任意)"
-            value={opponentName}
-            onChange={setOpponentName}
-            placeholder="例: 紅白戦"
-          />
-        </SetupSection>
-        <SetupSection icon={CalendarDays} title="DATE & PLACE">
-          <div className="flex flex-col gap-3">
-            <SetupField id="scrimmage-date" label="日付">
-              <Input id="scrimmage-date" type="date" required value={gameDate} onChange={(e) => setGameDate(e.target.value)} className="h-11 rounded-xl text-base" />
-            </SetupField>
-            <SetupField id="scrimmage-location" label="会場">
-              <Input id="scrimmage-location" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="任意" className="h-11 rounded-xl text-base" />
-            </SetupField>
-          </div>
-        </SetupSection>
-        <SetupSection icon={Shirt} title="LINEUP" sub="このスクリメージのSTARTING FIVE(PLAYERSタブの設定が初期値)とゲスト">
-          <LineupEditor players={draft.editorPlayers} value={draft.lineup} onChange={draft.setLineupDraft} scrollRef={bodyRef} />
-          <GuestDraftField guests={draft.draftGuests} onAdd={draft.addGuest} onRemove={draft.removeGuest} />
-        </SetupSection>
-      </GameSetupSheet>
-    </>
-  )
-}
-
-function CreateShootingDialog({ createGame, players }) {
-  const navigate = useNavigate()
-  const [open, setOpen] = useState(false)
-  const [memo, setMemo] = useState('')
-  const [gameDate, setGameDate] = useState(todayStr())
-  const [selectedPlayerIds, setSelectedPlayerIds] = useState([])
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-
-  function handleOpenChange(next) {
-    if (next) {
-      setMemo('')
-      setGameDate(todayStr())
-      setSelectedPlayerIds([])
-      setError('')
-    }
-    setOpen(next)
-  }
-
-  function togglePlayer(playerId) {
-    setSelectedPlayerIds((prev) =>
-      prev.includes(playerId) ? prev.filter((id) => id !== playerId) : [...prev, playerId]
-    )
-  }
-
-  async function handleCreate(e) {
-    e.preventDefault()
-    if (selectedPlayerIds.length === 0) {
-      setError('シューティングを行う選手を選択してください')
-      return
-    }
-    setSaving(true)
-    setError('')
-    try {
-      const game = await createGame({ opponentName: memo, gameDate })
-      // 参加メンバーを保存しておき、記録画面を開き直してもこのメンバーだけを表示する
-      saveShootingParticipants(game.id, selectedPlayerIds)
-      setOpen(false)
-      navigate(`/shooting/${game.id}`, { state: { playerIds: selectedPlayerIds } })
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <>
-      <Button size="sm" variant="outline" onClick={() => handleOpenChange(true)}>
-        <Plus className="size-4" />
-        シューティングを追加
-      </Button>
-      <GameSetupSheet
-        open={open}
-        onOpenChange={handleOpenChange}
-        eyebrow="NEW SHOOTING"
-        title="シューティングを追加"
-        description="コートをタップしてゾーンごとの試投数・成功数をまとめて記録します(公式スタッツには反映されません)"
-        onSubmit={handleCreate}
-        submitLabel={selectedPlayerIds.length > 0 ? `${selectedPlayerIds.length}人で作成する` : '作成する'}
-        savingLabel="作成中..."
-        saving={saving}
-        error={error}
-      >
-        <SetupSection icon={CalendarDays} title="DATE & MEMO">
-          <div className="flex flex-col gap-3">
-            <SetupField id="shooting-date" label="日付">
-              <Input id="shooting-date" type="date" required value={gameDate} onChange={(e) => setGameDate(e.target.value)} className="h-11 rounded-xl text-base" />
-            </SetupField>
-            <SetupField id="shooting-memo" label="メモ (任意)">
-              <Input id="shooting-memo" value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="例: 朝練シュート" className="h-11 rounded-xl text-base" />
-            </SetupField>
-          </div>
-        </SetupSection>
-        <SetupSection icon={Target} title="PLAYERS" sub="シューティングを行う選手(複数選択可)。あとから記録画面で追加もできます">
-          {players.length === 0 ? (
-            <p className="text-sm text-muted-foreground">先に選手を登録してください</p>
-          ) : (
-            <PlayerToggleList
-              players={players}
-              selectedIds={selectedPlayerIds}
-              onToggle={togglePlayer}
-              renderJersey={(p) => <PlayerIcon player={p} color={positionColor(p.position)} className="size-8 shrink-0" />}
-            />
-          )}
-        </SetupSection>
-      </GameSetupSheet>
-    </>
-  )
-}
 
 // 一覧の行に重ねて表示する参加選手アイコンの最大数。これを超える分は「+N」で示す
 const MAX_VISIBLE_AVATARS = 3
@@ -279,6 +79,7 @@ function ringColor(rate) {
 
 export function Practice({ teamId }) {
   const location = useLocation()
+  const navigate = useNavigate()
   const { games: scrimmages, loading: scrimmagesLoading, createGame: createScrimmage } = useGames(teamId, 'practice')
   const { games: shootingSessions, loading: shootingLoading, createGame: createShooting } = useGames(teamId, 'shooting')
   const { players: allPlayers, addPlayer } = usePlayers(teamId)
@@ -316,11 +117,30 @@ export function Practice({ teamId }) {
         </p>
       </div>
 
-      <PracticeHeatmap sessions={[...scrimmages, ...shootingSessions]} />
+      <PracticeHeatmap
+        sessions={[...scrimmages, ...shootingSessions]}
+        teamId={teamId}
+        roster={players}
+        onDayClick={(date) => navigate(`/practice/schedule?date=${date}`)}
+      />
+
+      <Link
+        to="/practice/schedule"
+        className="press -mt-3 flex items-center gap-3 rounded-2xl border bg-card px-3 py-3 shadow-xs hover:shadow-md"
+      >
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
+          <CalendarClock className="size-5" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-heading text-lg leading-none tracking-wide">SCHEDULE</span>
+          <span className="mt-1 block text-xs text-muted-foreground">参加できる日時の入力・練習の日程調整と出欠</span>
+        </span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+      </Link>
 
       <div className="flex flex-col gap-3">
         <SectionHeader icon={Swords} title="SCRIMMAGE" sub="スクリメージ">
-          <CreateScrimmageDialog createGame={createScrimmage} players={players} addPlayer={addPlayer} onLineupWarning={setScrimmageLineupWarning} />
+          <CreateScrimmageDialog teamId={teamId} createGame={createScrimmage} players={players} addPlayer={addPlayer} onLineupWarning={setScrimmageLineupWarning} />
         </SectionHeader>
         {scrimmageLineupWarning && (
           <p className="rounded-xl bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive">{scrimmageLineupWarning}</p>
@@ -348,7 +168,7 @@ export function Practice({ teamId }) {
 
       <div className="flex flex-col gap-3">
         <SectionHeader icon={Target} title="SHOOTING" sub="シューティング(直近5件)">
-          <CreateShootingDialog createGame={createShooting} players={players} />
+          <CreateShootingDialog teamId={teamId} createGame={createShooting} players={players} />
         </SectionHeader>
         {recentShootingSessions.length === 0 && shootingLoading ? (
           <LoadingState />
@@ -370,6 +190,13 @@ export function Practice({ teamId }) {
                     <DateTile date={session.game_date} />
                     <div className="flex-1 min-w-0">
                       <p className="font-medium truncate">{session.opponent_name || 'シューティング'}</p>
+                      {(session.start_time || session.location) && (
+                        <p className="truncate text-[11px] text-muted-foreground tabular-nums">
+                          {session.start_time ? formatEventTime(session) : ''}
+                          {session.start_time && session.location ? ' ・ ' : ''}
+                          {session.location ?? ''}
+                        </p>
+                      )}
                       <p className="text-xs text-muted-foreground tabular-nums">
                         {summary?.attempts ? (
                           <>

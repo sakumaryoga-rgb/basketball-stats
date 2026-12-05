@@ -1,0 +1,504 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, CloudOff, Loader2, MapPin, Plus, Users, UserRound } from 'lucide-react'
+import { usePlayers } from '@/hooks/usePlayers'
+import { useGames } from '@/hooks/useGames'
+import { teamRoster } from '@/lib/roster'
+import { useScheduleBackend } from '@/hooks/useScheduleBackend'
+import { useAvailability } from '@/hooks/useAvailability'
+import { usePracticeEvents } from '@/hooks/usePracticeEvents'
+import { useAttendance } from '@/hooks/useAttendance'
+import { useScheduleMember } from '@/hooks/useScheduleMember'
+import { subscribeSchedule } from '@/lib/scheduleApi'
+import {
+  DAY_STATUS,
+  FULL_MASK,
+  addDays,
+  attendanceSummary,
+  availableForEvent,
+  dayStatus,
+  formatEventTime,
+  formatHourRange,
+  hasHour,
+  hourCounts,
+  maskRanges,
+  maxConcurrent,
+  normalizeMask,
+  playersAtHour,
+  setHour,
+  todayStr,
+  weekDates,
+  weekStartOf,
+} from '@/lib/schedule'
+import { parseLocalDate } from '@/lib/dates'
+import { PageHeader } from '@/components/fun/PageHeader'
+import { PlayerIcon } from '@/components/fun/PlayerIcon'
+import { WeekGrid } from '@/components/schedule/WeekGrid'
+import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
+import { EventSheet } from '@/components/schedule/EventSheet'
+import { RESPONSES } from '@/components/schedule/responses'
+import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { positionColor } from '@/lib/positionStyle'
+import { cn } from '@/lib/utils'
+
+const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
+
+function dayLabel(date) {
+  const d = parseLocalDate(date)
+  return `${d.getMonth() + 1}/${d.getDate()}(${DAY_LABELS[d.getDay()]})`
+}
+
+function SaveIndicator({ state, onRetry }) {
+  if (state === 'error') {
+    return (
+      <button type="button" onClick={onRetry} className="press flex items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-1 text-[11px] font-bold text-destructive">
+        <CloudOff className="size-3.5" />
+        保存失敗・再試行
+      </button>
+    )
+  }
+  const saving = state === 'saving' || state === 'dirty'
+  return (
+    <span className={cn('flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold', saving ? 'bg-muted text-muted-foreground' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400')}>
+      {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+      {saving ? '保存中...' : '保存済み'}
+    </span>
+  )
+}
+
+function PlayerChips({ players, empty = 'なし' }) {
+  if (players.length === 0) return <p className="text-xs text-muted-foreground">{empty}</p>
+  return (
+    <ul className="flex flex-wrap gap-1.5">
+      {players.map((p) => (
+        <li key={p.id} className="flex items-center gap-1.5 rounded-full border bg-background py-0.5 pr-2.5 pl-0.5">
+          <PlayerIcon player={p} color={positionColor(p.position)} className="size-6" />
+          <span className="max-w-[7rem] truncate text-xs font-bold">{p.name}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+// 練習のスケジュール調整(PRACTICE → SCHEDULE)。
+// 自分の予定: 選んだメンバーとして参加できる時間帯を週間グリッドに入力する(長押し+なぞるでまとめて選択)。
+// チーム全体: 時間帯ごとの参加可能人数のヒートマップと、選んだ枠の参加可能/参加不可/未入力の内訳。
+// どちらのモードでも、その週の練習予定(スクリメージ・シューティング)を重ねて表示し、予定ごとに出欠を回答できる
+export function PracticeSchedule({ teamId }) {
+  const [params, setParams] = useSearchParams()
+  const today = todayStr()
+  const focusDate = params.get('date') || today
+  const weekStart = params.get('week') || weekStartOf(focusDate)
+  const mode = params.get('mode') === 'team' ? 'team' : 'me'
+  const dates = useMemo(() => weekDates(weekStart), [weekStart])
+  const weekEnd = dates[6]
+
+  const backend = useScheduleBackend()
+  const { players, addPlayer } = usePlayers(teamId)
+  const roster = useMemo(() => teamRoster(players), [players])
+  const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
+  const { member, select: selectMember } = useScheduleMember(teamId, roster)
+  const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
+  const { events, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
+  const attendance = useAttendance(backend, teamId, events, roster)
+  const { createGame: createScrimmage } = useGames(teamId, 'practice')
+  const { createGame: createShooting } = useGames(teamId, 'shooting')
+
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [openEventId, setOpenEventId] = useState(null)
+  const [dayMenu, setDayMenu] = useState(null)
+  const [selectedCell, setSelectedCell] = useState(null)
+  const [create, setCreate] = useState(null) // { type: 'practice'|'shooting', defaults }
+
+  // 複数端末での入力を反映する(本番DBのときだけ。画面を開いている間だけ購読)
+  const { refresh: refreshAvailability } = availability
+  const { refresh: refreshAttendance } = attendance
+  useEffect(
+    () =>
+      subscribeSchedule(backend, teamId, (what) => {
+        if (what === 'availability') refreshAvailability()
+        else if (what === 'attendance') refreshAttendance()
+        else refreshEvents()
+      }),
+    [backend, teamId, refreshAvailability, refreshAttendance, refreshEvents]
+  )
+
+  // 初回: メンバー未選択なら選択シートを開く
+  const [askedMember, setAskedMember] = useState(false)
+  if (!askedMember && mode === 'me' && roster.length > 0 && !member) {
+    setAskedMember(true)
+    setPickerOpen(true)
+  }
+
+  function updateParams(patch) {
+    const next = new URLSearchParams(params)
+    for (const [k, v] of Object.entries(patch)) {
+      if (v == null) next.delete(k)
+      else next.set(k, v)
+    }
+    setParams(next, { replace: true })
+  }
+
+  const memberMasks = useMemo(() => {
+    const map = new Map()
+    if (!member) return map
+    for (const date of dates) {
+      const mask = availability.byDate.get(date)?.get(member.id)
+      if (mask != null) map.set(date, mask)
+    }
+    return map
+  }, [availability.byDate, member, dates])
+
+  const countsByDate = useMemo(() => {
+    const map = new Map()
+    for (const date of dates) map.set(date, hourCounts(availability.byDate.get(date) ?? new Map(), rosterIds))
+    return map
+  }, [availability.byDate, dates, rosterIds])
+
+  // チーム表示で選んでいる枠。未選択なら、注目している日(なければ週の最初)の一番人数が多い時間帯
+  const activeCell = useMemo(() => {
+    if (selectedCell && dates.includes(selectedCell.date)) return selectedCell
+    const date = dates.includes(focusDate) ? focusDate : dates.includes(today) ? today : dates[0]
+    const { hour } = maxConcurrent(countsByDate.get(date))
+    return { date, hour: hour ?? 18 }
+  }, [selectedCell, dates, focusDate, today, countsByDate])
+
+  function writeDays(changes) {
+    if (!member) {
+      setPickerOpen(true)
+      return
+    }
+    availability.setDays(member.id, changes)
+  }
+
+  function toggleCell(date, hour) {
+    const prev = memberMasks.get(date) ?? null
+    writeDays({ [date]: normalizeMask(prev, setHour(prev, hour, !hasHour(prev, hour))) })
+  }
+
+  function paint(days, from, to, on) {
+    const changes = {}
+    for (const date of days) {
+      const prev = memberMasks.get(date) ?? null
+      let mask = prev ?? 0
+      for (let h = from; h <= to; h++) mask = setHour(mask, h, on)
+      changes[date] = normalizeMask(prev, mask)
+    }
+    writeDays(changes)
+  }
+
+  function toggleAllDay(date) {
+    writeDays({ [date]: dayStatus(memberMasks.get(date)) === DAY_STATUS.allDay ? null : FULL_MASK })
+  }
+
+  const openEvent = events.find((e) => e.id === openEventId) ?? null
+  const weekLabel = `${dayLabel(dates[0])} 〜 ${dayLabel(dates[6])}`
+  const isThisWeek = weekStart === weekStartOf(today)
+  const atHour = playersAtHour(roster, availability.byDate.get(activeCell.date) ?? new Map(), activeCell.hour)
+  const activeDayMax = maxConcurrent(countsByDate.get(activeCell.date))
+
+  return (
+    <div className="flex flex-col gap-3">
+      <Link to="/practice" className="flex items-center gap-1 text-sm text-muted-foreground">
+        <ChevronLeft className="size-4" />
+        PRACTICE
+      </Link>
+      <PageHeader title="SCHEDULE" eyebrow="PLAN THE RUN" />
+
+      {backend === 'demo' && (
+        <p className="flex items-start gap-2 rounded-xl bg-amber-100 px-3 py-2 text-xs font-medium text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+          デモ表示中: 参加可能日時・出欠・予定はダミーデータで、入力内容はこの端末にだけ保存されます(他のメンバーとは共有されません)
+        </p>
+      )}
+
+      <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1" role="tablist" aria-label="表示の切り替え">
+        {[
+          { key: 'me', label: '自分の予定', icon: UserRound },
+          { key: 'team', label: 'チーム全体', icon: Users },
+        ].map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            role="tab"
+            aria-selected={mode === m.key}
+            onClick={() => updateParams({ mode: m.key === 'team' ? 'team' : null })}
+            className={cn(
+              'press flex h-10 items-center justify-center gap-1.5 rounded-xl text-sm font-bold transition-colors',
+              mode === m.key ? 'bg-secondary text-secondary-foreground shadow-sm' : 'text-muted-foreground'
+            )}
+          >
+            <m.icon className="size-4" />
+            {m.label}
+          </button>
+        ))}
+      </div>
+
+      {mode === 'me' && (
+        <div className="flex items-center gap-2 rounded-2xl border bg-card px-3 py-2 shadow-xs">
+          <button type="button" onClick={() => setPickerOpen(true)} className="press flex min-w-0 flex-1 items-center gap-3 text-left">
+            {member ? (
+              <PlayerIcon player={member} color={positionColor(member.position)} className="size-9" />
+            ) : (
+              <span className="flex size-9 items-center justify-center rounded-full bg-muted">
+                <UserRound className="size-4 text-muted-foreground" />
+              </span>
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10px] font-bold text-muted-foreground">
+                入力するメンバー <span className="text-primary">変更</span>
+              </span>
+              <span className="block truncate font-bold">
+                {member ? `${member.number != null ? `#${member.number} ` : ''}${member.name}` : 'タップして選択'}
+              </span>
+            </span>
+          </button>
+          {member && <SaveIndicator state={availability.saveState} onRetry={availability.retry} />}
+        </div>
+      )}
+
+      <div className="flex items-center gap-1">
+        <Button variant="outline" size="icon-sm" aria-label="前の週" onClick={() => updateParams({ week: addDays(weekStart, -7), date: null })}>
+          <ChevronLeft className="size-4" />
+        </Button>
+        <p className="min-w-0 flex-1 truncate text-center text-sm font-bold tabular-nums">{weekLabel}</p>
+        <Button variant="outline" size="icon-sm" aria-label="次の週" onClick={() => updateParams({ week: addDays(weekStart, 7), date: null })}>
+          <ChevronRight className="size-4" />
+        </Button>
+        <Button variant="ghost" size="sm" disabled={isThisWeek} onClick={() => updateParams({ week: null, date: null })} className="px-2 text-xs">
+          今週
+        </Button>
+      </div>
+
+      <WeekGrid
+        dates={dates}
+        mode={mode}
+        today={today}
+        focusDate={params.get('date')}
+        memberMasks={memberMasks}
+        countsByDate={countsByDate}
+        rosterSize={roster.length}
+        events={events}
+        selected={activeCell}
+        onToggleCell={toggleCell}
+        onPaint={paint}
+        onSelectCell={(date, hour) => setSelectedCell({ date, hour })}
+        onDayAllDay={toggleAllDay}
+        onDayHeader={(date) => {
+          if (mode === 'me') setDayMenu(date)
+          else setSelectedCell({ date, hour: maxConcurrent(countsByDate.get(date)).hour ?? 18 })
+        }}
+      />
+
+      {mode === 'me' ? (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          <span className="mr-1 inline-block size-2.5 rounded-sm bg-emerald-500 align-middle" />
+          参加できる時間。タップで1時間ずつ、<b>長押ししてなぞる</b>とまとめて選択・解除できます。日付をタップすると「参加不可」や入力のクリアができます
+        </p>
+      ) : (
+        <section className="flex flex-col gap-3 rounded-2xl border bg-card p-3 shadow-xs">
+          <div className="flex items-baseline justify-between gap-2">
+            <p className="font-bold tabular-nums">
+              {dayLabel(activeCell.date)} {activeCell.hour}:00〜{activeCell.hour + 1}:00
+            </p>
+            <p className="text-xs text-muted-foreground">
+              参加可能 <span className="font-heading text-lg text-emerald-700 dark:text-emerald-400">{atHour.available.length}</span> / {roster.length}人
+            </p>
+          </div>
+          <p className="-mt-2 text-[11px] text-muted-foreground">
+            この日に同じ時間帯で集まれる最大人数: {activeDayMax.max}人
+            {activeDayMax.hour != null && `(${activeDayMax.hour}:00〜 が最多)`}
+          </p>
+          <div className="flex flex-col gap-1">
+            <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">参加可能</p>
+            <PlayerChips players={atHour.available} />
+          </div>
+          <div className="flex flex-col gap-1">
+            <p className="text-xs font-bold text-destructive">参加不可</p>
+            <PlayerChips players={atHour.unavailable} />
+          </div>
+          <div className="flex flex-col gap-1">
+            <p className="text-xs font-bold text-muted-foreground">未入力</p>
+            <PlayerChips players={atHour.unset} />
+          </div>
+          <div className="grid grid-cols-2 gap-2 border-t pt-3">
+            {[
+              { type: 'practice', label: 'スクリメージ' },
+              { type: 'shooting', label: 'シューティング' },
+            ].map((t) => (
+              <Button
+                key={t.type}
+                variant="outline"
+                className="h-11 rounded-xl text-xs"
+                onClick={() =>
+                  setCreate({
+                    type: t.type,
+                    defaults: {
+                      date: activeCell.date,
+                      start: `${String(activeCell.hour).padStart(2, '0')}:00`,
+                      end: activeCell.hour < 22 ? `${String(activeCell.hour + 2).padStart(2, '0')}:00` : '23:45',
+                    },
+                  })
+                }
+              >
+                <Plus className="size-4" />
+                この時間に{t.label}
+              </Button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section className="flex flex-col gap-2">
+        <h2 className="font-heading text-lg tracking-wide">この週の練習予定</h2>
+        {events.length === 0 ? (
+          <p className="rounded-xl bg-muted px-3 py-4 text-center text-xs text-muted-foreground">
+            この週の練習予定はまだありません。{mode === 'team' ? '上の枠を選んで作成できます' : '「チーム全体」から人数を見て作成できます'}
+          </p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {events.map((e) => {
+              const responses = attendance.byEvent.get(e.id) ?? new Map()
+              const { groups } = attendanceSummary(roster, responses, e)
+              const available = availableForEvent(roster, availability.byDate.get(e.game_date) ?? new Map(), e)
+              const mine = member ? responses.get(member.id)?.response : null
+              const mineDef = RESPONSES.find((r) => r.key === mine)
+              return (
+                <li key={e.id}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenEventId(e.id)}
+                    className="press flex w-full items-center gap-3 rounded-2xl border bg-card p-3 text-left shadow-xs hover:shadow-md"
+                  >
+                    <span
+                      className={cn(
+                        'flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5 text-white',
+                        e.game_type === 'shooting' ? 'bg-[oklch(0.5_0.11_75)]' : 'bg-primary'
+                      )}
+                    >
+                      <span className="text-[10px] font-bold leading-none">{DAY_LABELS[parseLocalDate(e.game_date).getDay()]}</span>
+                      <span className="font-heading text-lg leading-none tabular-nums">{parseLocalDate(e.game_date).getDate()}</span>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
+                        {e.game_type === 'shooting' ? 'SHOOTING' : 'SCRIMMAGE'}
+                      </span>
+                      <span className="block truncate font-bold tabular-nums">{formatEventTime(e)}</span>
+                      <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+                        <MapPin className="size-3 shrink-0" />
+                        {e.location || '場所未定'}
+                      </span>
+                      <span className="mt-1 flex flex-wrap gap-x-2 text-[11px] font-bold tabular-nums">
+                        <span className="text-emerald-700 dark:text-emerald-400">○{groups.yes.length}</span>
+                        <span className="text-amber-700 dark:text-amber-400">△{groups.maybe.length}</span>
+                        <span className="text-destructive">×{groups.no.length}</span>
+                        <span className="text-muted-foreground">未{groups.none.length}</span>
+                        <span className="text-muted-foreground">・参加可能 {available.length}人</span>
+                      </span>
+                    </span>
+                    {member && (
+                      <span
+                        className={cn(
+                          'flex size-11 shrink-0 flex-col items-center justify-center rounded-full border-2 text-lg font-bold leading-none',
+                          mineDef ? mineDef.on : 'border-dashed text-muted-foreground'
+                        )}
+                        aria-label={mineDef ? `自分の回答: ${mineDef.label}` : '未回答'}
+                      >
+                        {mineDef ? mineDef.mark : '?'}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
+
+      <MemberPickerSheet open={pickerOpen} onOpenChange={setPickerOpen} roster={roster} selectedId={member?.id} onSelect={selectMember} />
+
+      <EventSheet
+        key={openEventId ?? 'none'}
+        event={openEvent}
+        onOpenChange={(next) => !next && setOpenEventId(null)}
+        roster={roster}
+        masksByPlayer={availability.byDate.get(openEvent?.game_date) ?? new Map()}
+        responses={attendance.byEvent.get(openEventId) ?? new Map()}
+        member={member}
+        onPickMember={() => setPickerOpen(true)}
+        onRespond={attendance.respond}
+        onUpdate={(event, patch) => updateEvent(event.id, patch)}
+      />
+
+      <Dialog open={!!dayMenu} onOpenChange={(next) => !next && setDayMenu(null)}>
+        <DialogContent>
+          {dayMenu && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{dayLabel(dayMenu)} の予定</DialogTitle>
+                <DialogDescription>
+                  {member ? `${member.name}: ` : ''}
+                  {(() => {
+                    const mask = memberMasks.get(dayMenu)
+                    const st = dayStatus(mask)
+                    if (st === DAY_STATUS.unset) return '未入力'
+                    if (st === DAY_STATUS.unavailable) return '終日参加不可'
+                    if (st === DAY_STATUS.allDay) return '終日参加可能'
+                    return maskRanges(mask).map(formatHourRange).join('、')
+                  })()}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="grid gap-2">
+                {[
+                  { label: '終日参加できる', sub: '24時間すべて', mask: FULL_MASK, cls: 'bg-emerald-500 text-white' },
+                  { label: 'この日は参加できない', sub: '終日NG', mask: 0, cls: 'bg-destructive text-white' },
+                  { label: '入力をクリア', sub: '未入力に戻す', mask: null, cls: 'border bg-background' },
+                ].map((o) => (
+                  <button
+                    key={o.label}
+                    type="button"
+                    onClick={() => {
+                      writeDays({ [dayMenu]: o.mask })
+                      setDayMenu(null)
+                    }}
+                    className={cn('press flex h-12 items-center justify-between rounded-xl px-4 text-sm font-bold', o.cls)}
+                  >
+                    {o.label}
+                    <span className="text-xs font-medium opacity-80">{o.sub}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {create?.type === 'practice' && (
+        <CreateScrimmageDialog
+          teamId={teamId}
+          createGame={createScrimmage}
+          players={roster}
+          addPlayer={addPlayer}
+          open
+          onOpenChange={(next) => !next && setCreate(null)}
+          defaults={create.defaults}
+          onCreated={() => refreshEvents()}
+        />
+      )}
+      {create?.type === 'shooting' && (
+        <CreateShootingDialog
+          teamId={teamId}
+          createGame={createShooting}
+          players={roster}
+          open
+          planned
+          onOpenChange={(next) => !next && setCreate(null)}
+          defaults={create.defaults}
+          onCreated={() => refreshEvents()}
+        />
+      )}
+    </div>
+  )
+}

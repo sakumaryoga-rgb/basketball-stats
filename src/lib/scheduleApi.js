@@ -1,0 +1,232 @@
+// スケジュール調整のデータ取得・保存。
+// 本番DBにmigration 036(player_availability / practice_attendance / games.start_time・end_time)が
+// まだ無い間は、自動でデモモード(ダミーデータ・この端末だけに保存)に切り替える。
+// URLに ?scheduleDemo=1 を付けると、migration適用後でもデモモードで確認できる。
+import { supabase } from '@/supabaseClient'
+import { FULL_MASK, addDays, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
+
+const DEMO_FORCE_KEY = 'scheduleDemoForced'
+let backendPromise = null
+
+function demoForced() {
+  try {
+    if (new URLSearchParams(window.location.search).get('scheduleDemo') === '1') sessionStorage.setItem(DEMO_FORCE_KEY, '1')
+    return sessionStorage.getItem(DEMO_FORCE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function isMissingRelation(error) {
+  if (!error) return false
+  return ['PGRST205', '42P01', 'PGRST204', '42703'].includes(error.code) || /does not exist|schema cache/i.test(error.message ?? '')
+}
+
+// 'supabase' | 'demo'
+export function detectScheduleBackend() {
+  if (!backendPromise) {
+    backendPromise = (async () => {
+      if (demoForced()) return 'demo'
+      const [a, g] = await Promise.all([
+        supabase.from('player_availability').select('player_id').limit(1),
+        supabase.from('games').select('start_time').limit(1),
+      ])
+      if (isMissingRelation(a.error) || isMissingRelation(g.error)) return 'demo'
+      return 'supabase'
+    })().catch(() => 'demo')
+  }
+  return backendPromise
+}
+
+// --- デモ用の端末内ストア ---
+
+const demoKey = (teamId) => `scheduleDemo:v1:${teamId}`
+
+function loadDemo(teamId) {
+  try {
+    const v = JSON.parse(localStorage.getItem(demoKey(teamId)) || 'null')
+    if (v && typeof v === 'object') return { availability: {}, attendance: {}, events: {}, ...v }
+  } catch {
+    // 読めない場合は初期状態から
+  }
+  return { availability: {}, attendance: {}, events: {} }
+}
+
+function saveDemo(teamId, data) {
+  try {
+    localStorage.setItem(demoKey(teamId), JSON.stringify(data))
+  } catch {
+    // 保存できない環境では、画面を開いている間だけ反映される
+  }
+}
+
+// 同じ選手・日付なら毎回同じダミー値になるよう、文字列から疑似乱数を作る
+function hash(str) {
+  let h = 2166136261
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return (h >>> 0) / 4294967296
+}
+
+function rangeMask(from, to) {
+  let m = 0
+  for (let h = from; h < to; h++) m |= 1 << h
+  return m
+}
+
+function seededMask(playerId, date) {
+  const r = hash(`${playerId}|${date}`)
+  const weekday = new Date(`${date}T00:00:00`).getDay()
+  const weekend = weekday === 0 || weekday === 6
+  if (r < 0.35) return null
+  if (r < 0.47) return 0
+  if (r < (weekend ? 0.57 : 0.52)) return FULL_MASK
+  const r2 = hash(`${date}|${playerId}`)
+  if (weekend) return r2 < 0.5 ? rangeMask(9, 13) : rangeMask(13, 18)
+  return r2 < 0.6 ? rangeMask(18, 22) : r2 < 0.85 ? rangeMask(17, 21) : rangeMask(7, 9)
+}
+
+function demoEvents(teamId) {
+  const week = weekStartOf(todayStr())
+  const base = [
+    { id: 'demo-1', game_type: 'practice', opponent_name: '紅白戦', game_date: addDays(week, 3), start_time: '19:00', end_time: '21:00', location: '区民体育館' },
+    { id: 'demo-2', game_type: 'shooting', opponent_name: '朝練シュート', game_date: addDays(week, 6), start_time: '09:00', end_time: '11:00', location: '第二小学校 体育館' },
+    { id: 'demo-3', game_type: 'practice', opponent_name: '練習試合', game_date: addDays(week, 9), start_time: '18:00', end_time: '20:30', location: '総合体育館 サブアリーナ' },
+    { id: 'demo-4', game_type: 'shooting', opponent_name: null, game_date: addDays(week, 12), start_time: null, end_time: null, location: null },
+  ]
+  const overrides = loadDemo(teamId).events
+  return base.map((e) => ({ ...e, team_id: teamId, demo: true, status: 'scheduled', ...(overrides[e.id] ?? {}) }))
+}
+
+// --- 参加可能日時 ---
+
+// 戻り値: [{ player_id, date, hour_mask }]
+export async function fetchAvailability(backend, teamId, from, to, rosterIds) {
+  if (backend === 'demo') {
+    const stored = loadDemo(teamId).availability
+    const rows = []
+    for (const playerId of rosterIds) {
+      for (let date = from; date <= to; date = addDays(date, 1)) {
+        const key = `${playerId}|${date}`
+        const mask = key in stored ? stored[key] : seededMask(playerId, date)
+        if (mask != null) rows.push({ player_id: playerId, date, hour_mask: mask })
+      }
+    }
+    return rows
+  }
+  const { data, error } = await supabase
+    .from('player_availability')
+    .select('player_id, date, hour_mask')
+    .eq('team_id', teamId)
+    .gte('date', from)
+    .lte('date', to)
+  if (error) throw error
+  return (data ?? []).filter((r) => r.hour_mask != null)
+}
+
+// changes: [{ player_id, date, hour_mask(null=未入力) }]。変更した日の分だけを1回で保存する
+export async function saveAvailability(backend, teamId, changes) {
+  if (changes.length === 0) return
+  if (backend === 'demo') {
+    const data = loadDemo(teamId)
+    for (const c of changes) data.availability[`${c.player_id}|${c.date}`] = c.hour_mask
+    saveDemo(teamId, data)
+    return
+  }
+  const { error } = await supabase
+    .from('player_availability')
+    .upsert(changes.map((c) => ({ team_id: teamId, ...c })), { onConflict: 'player_id,date' })
+  if (error) throw error
+}
+
+// --- 練習予定(スクリメージ・シューティング) ---
+
+export async function fetchPracticeEvents(backend, teamId, from, to) {
+  const { data, error } = await supabase
+    .from('games')
+    .select('*')
+    .eq('team_id', teamId)
+    .in('game_type', ['practice', 'shooting'])
+    .gte('game_date', from)
+    .lte('game_date', to)
+  if (error) throw error
+  let events = data ?? []
+  if (backend === 'demo') {
+    const overrides = loadDemo(teamId).events
+    events = events.map((e) => ({ ...e, ...(overrides[e.id] ?? {}) }))
+    events = [...events, ...demoEvents(teamId)].filter((e) => e.game_date >= from && e.game_date <= to)
+  }
+  return events
+}
+
+// 開催日・時刻・場所の変更。デモモードでは本番の試合データを書き換えず、この端末にだけ保存する
+export async function updatePracticeEvent(backend, teamId, eventId, patch) {
+  if (backend === 'demo') {
+    const data = loadDemo(teamId)
+    data.events[eventId] = { ...(data.events[eventId] ?? {}), ...patch }
+    saveDemo(teamId, data)
+    return
+  }
+  const { error } = await supabase.from('games').update(patch).eq('id', eventId).eq('team_id', teamId)
+  if (error) throw error
+}
+
+// --- 出欠 ---
+
+// 戻り値: [{ game_id, player_id, response, schedule_key }]
+export async function fetchAttendance(backend, teamId, events, rosterIds) {
+  const ids = events.map((e) => e.id)
+  if (ids.length === 0) return []
+  if (backend === 'demo') {
+    const stored = loadDemo(teamId).attendance
+    const rows = []
+    for (const e of events) {
+      for (const playerId of rosterIds) {
+        const key = `${e.id}|${playerId}`
+        let row = stored[key]
+        if (!(key in stored) && e.demo) {
+          const r = hash(key)
+          row = r < 0.35 ? null : { response: r < 0.7 ? 'yes' : r < 0.85 ? 'maybe' : 'no', schedule_key: scheduleKey(e) }
+        }
+        if (row?.response) rows.push({ game_id: e.id, player_id: playerId, ...row })
+      }
+    }
+    return rows
+  }
+  const { data, error } = await supabase
+    .from('practice_attendance')
+    .select('game_id, player_id, response, schedule_key')
+    .eq('team_id', teamId)
+    .in('game_id', ids)
+  if (error) throw error
+  return (data ?? []).filter((r) => r.response)
+}
+
+export async function saveAttendance(backend, teamId, event, playerId, response) {
+  const row = { response, schedule_key: response ? scheduleKey(event) : null }
+  if (backend === 'demo') {
+    const data = loadDemo(teamId)
+    data.attendance[`${event.id}|${playerId}`] = row
+    saveDemo(teamId, data)
+    return
+  }
+  const { error } = await supabase
+    .from('practice_attendance')
+    .upsert({ team_id: teamId, game_id: event.id, player_id: playerId, ...row }, { onConflict: 'game_id,player_id' })
+  if (error) throw error
+}
+
+// --- Realtime(本番DBのときだけ。スケジュール画面を開いている間だけ購読する) ---
+
+export function subscribeSchedule(backend, teamId, onChange) {
+  if (backend !== 'supabase' || !teamId) return () => {}
+  const channel = supabase
+    .channel(`schedule-${teamId}-${Math.random().toString(36).slice(2)}`)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'player_availability', filter: `team_id=eq.${teamId}` }, () => onChange('availability'))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'practice_attendance', filter: `team_id=eq.${teamId}` }, () => onChange('attendance'))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'games', filter: `team_id=eq.${teamId}` }, () => onChange('events'))
+    .subscribe()
+  return () => supabase.removeChannel(channel)
+}

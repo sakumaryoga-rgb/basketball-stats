@@ -41,7 +41,9 @@ export function useGames(teamId, gameType = null, tournamentId = null) {
     return () => supabase.removeChannel(channel)
   }, [teamId, gameType, tournamentId, refresh])
 
-  async function createGame({ opponentName, gameDate, location, periodSystem }) {
+  // startTime/endTime: 練習(practice/shooting)の開始・終了時刻('HH:MM')。未入力なら送らない
+  // (migration 036の適用前のDBでも、時刻を入れなければ従来どおり作成できる)
+  async function createGame({ opponentName, gameDate, location, periodSystem, startTime, endTime }) {
     const { data, error } = await supabase
       .from('games')
       .insert({
@@ -52,6 +54,8 @@ export function useGames(teamId, gameType = null, tournamentId = null) {
         game_type: gameType || 'official',
         tournament_id: tournamentId || null,
         ...(periodSystem ? { period_system: periodSystem } : {}),
+        ...(startTime ? { start_time: startTime } : {}),
+        ...(endTime ? { end_time: endTime } : {}),
       })
       .select()
       .single()

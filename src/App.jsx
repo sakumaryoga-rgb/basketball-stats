@@ -11,6 +11,7 @@ import { Tournaments } from '@/routes/Tournaments'
 import { TournamentGames } from '@/routes/TournamentGames'
 import { GameDetail } from '@/routes/GameDetail'
 import { Practice } from '@/routes/Practice'
+import { PracticeSchedule } from '@/routes/PracticeSchedule'
 import { ShootingDetail } from '@/routes/ShootingDetail'
 import { Players } from '@/routes/Players'
 import { PlayerDetail } from '@/routes/PlayerDetail'
@@ -156,6 +157,7 @@ function MainApp() {
               />
               <Route path="/games/:id" element={<GameDetail teamId={activeTeam.id} />} />
               <Route path="/practice" element={<Practice teamId={activeTeam.id} />} />
+              <Route path="/practice/schedule" element={<PracticeSchedule teamId={activeTeam.id} />} />
               <Route path="/shooting/:id" element={<ShootingDetail teamId={activeTeam.id} />} />
               <Route
                 path="/players"
