@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Flame } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { parseLocalDate, toDateStr } from '@/lib/dates'
-import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useAvailability } from '@/hooks/useAvailability'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { hourCounts, maxConcurrent } from '@/lib/schedule'
@@ -21,14 +20,15 @@ function sundayOf(d) {
 // 実際のカレンダーと対応が取れず分かりにくかった。体育館の床(ウッド)をイメージした背景。
 // 各日付には、メンバーが入力した参加可能日時から「同じ時間帯に参加できる最大人数」を重ねて表示し
 // (時間帯の違う人を足し合わせない)、日付をタップするとその週のスケジュール画面を開く
-export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
+// availabilityBackend: 参加可能人数を表示するときのデータ取得先('supabase' | 'demo')。
+// 有料機能を利用できないチームでは null を渡し、人数は表示しない(カレンダー自体は無料)
+export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick, availabilityBackend = null }) {
   // 表示中の月(0 = 今月、-1 = 先月、1 = 来月 ...)。練習の予定を立てるため未来の月にも進める
   const [monthOffset, setMonthOffset] = useState(0)
-  const { backend } = useScheduleBackend()
   const monthFirst = new Date(new Date().getFullYear(), new Date().getMonth() + monthOffset, 1)
   const monthFrom = toDateStr(monthFirst)
   const monthTo = toDateStr(new Date(monthFirst.getFullYear(), monthFirst.getMonth() + 1, 0))
-  const { byDate: availabilityByDate } = useAvailability(backend, teamId, monthFrom, monthTo, roster)
+  const { byDate: availabilityByDate } = useAvailability(availabilityBackend, teamId, monthFrom, monthTo, roster)
   // 日付ごとの { max: 同じ時間帯に参加できる最大人数, entered: その日を入力済みの人数 }。
   // max=0でも、入力済みの人がいれば「全員参加不可」(0人)、誰もいなければ「未入力」として区別する
   const maxByDate = useMemo(() => {

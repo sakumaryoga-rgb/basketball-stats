@@ -18,6 +18,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { HotZoneSection } from '@/components/HotZoneSection'
+import { useScheduleBackend } from '@/hooks/useScheduleBackend'
+import { useEntitlements } from '@/hooks/useEntitlements'
 import {
   Dialog,
   DialogTrigger,
@@ -54,6 +56,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [deleteBlocked, setDeleteBlocked] = useState('')
 
   function handleOpenChange(next) {
     if (next) {
@@ -97,6 +100,24 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
 
   async function handleDeleteTeam() {
     setDeleting(true)
+    setDeleteBlocked('')
+    // 終了していない有料契約・申し込み手続き中のチームは削除できない(DBのトリガーでも拒否される)。
+    // 画面を移動する前に確認し、理由を表示する。利用状況の関数がまだ無い環境(有料機能の導入前)では従来どおり進める
+    const { data: features, error: entitlementError } = await supabase.rpc('get_team_entitlements', { p_team_id: team.id })
+    if (!entitlementError) {
+      const live = (features ?? []).find(
+        (f) => ['incomplete', 'trialing', 'active', 'past_due', 'unpaid', 'paused'].includes(f.subscription_status) || f.checkout_pending
+      )
+      if (live) {
+        setDeleting(false)
+        setDeleteBlocked(
+          live.checkout_pending
+            ? '有料機能の申し込み手続き中のため、このチームは削除できません。しばらくしてからお試しください'
+            : `有料機能「${live.name}」の契約が終了していないため、このチームは削除できません。契約者が解約し、利用期間が終わってから削除してください`
+        )
+        return
+      }
+    }
     // 削除によりactiveTeamが一時的にnullになる前に、まずURLから共有URLのトークンを外しておく。
     // そうしないと、キャッチオールのリダイレクトがトークン付きのまま/onboardingへ遷移させてしまい、
     // (このチーム自体は消えているため実害はないが)不要な「このリンクは無効です」表示が出てしまう。
@@ -105,6 +126,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
     setDeleting(false)
     if (deleteError) {
       console.error('チームの削除に失敗しました', deleteError)
+      navigate('/team', { replace: true })
       return
     }
     setConfirmDelete(false)
@@ -170,6 +192,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
             <AlertDialogDescription>
               「{team.name}」を削除します。選手・試合・スタッツの記録もすべて削除され、元に戻せません。
             </AlertDialogDescription>
+            {deleteBlocked && <p className="text-sm font-medium text-destructive">{deleteBlocked}</p>}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" />}>キャンセル</AlertDialogClose>
@@ -180,6 +203,42 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
         </AlertDialogContent>
       </AlertDialog>
     </Dialog>
+  )
+}
+
+// 有料拡張機能の利用状況(チームのメンバー全員が見られる)と、契約者向けの「契約の管理」への導線
+function PaidFeaturesSection({ teamId }) {
+  const { backend } = useScheduleBackend()
+  const { feature, loaded } = useEntitlements(teamId, backend)
+  const f = feature('schedule')
+  if (!loaded || (backend !== 'supabase' && backend !== 'demo') || !f) return null
+  const until = f.access_until ? new Date(f.access_until) : null
+  const date = until ? `${until.getMonth() + 1}月${until.getDate()}日` : ''
+  const status = !f.active
+    ? '未契約'
+    : f.source === 'developer'
+      ? '開発者チーム(無料)'
+      : f.source === 'complimentary'
+        ? `特別無料開放${date ? `(${date}まで)` : ''}`
+        : f.cancel_at_period_end
+          ? `解約予定(${date}まで利用可)`
+          : '契約中'
+  return (
+    <section className="flex flex-col gap-2">
+      <SectionLabel>PAID EXTENSIONS</SectionLabel>
+      <div className="flex items-center gap-3 rounded-2xl border bg-card px-3 py-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-bold">{f.name}</p>
+          <p className="text-xs text-muted-foreground">{status}・月額{f.price_jpy}円(税込)</p>
+        </div>
+        <Link to="/practice/schedule" className="shrink-0 text-xs font-bold text-primary">
+          {f.active ? '開く' : '詳しく'}
+        </Link>
+      </div>
+      <Link to="/billing" className="px-1 text-xs text-muted-foreground underline">
+        契約の管理(契約者の方)
+      </Link>
+    </section>
   )
 }
 
@@ -529,6 +588,8 @@ export function TeamSettings({ team, teams = [], onTeamUpdated, onSwitchTeam }) 
       )}
 
       <ShareUrlSection key={team.id} team={team} onTeamUpdated={onTeamUpdated} />
+
+      <PaidFeaturesSection key={`paid-${team.id}`} teamId={team.id} />
 
       {/* 退出は誤タップを避けるため、切り替えとは離れた最下部に折りたたんで置く */}
       <section className="mt-2 rounded-2xl border border-destructive/25">

@@ -12,6 +12,9 @@ import { TournamentGames } from '@/routes/TournamentGames'
 import { GameDetail } from '@/routes/GameDetail'
 import { Practice } from '@/routes/Practice'
 import { PracticeSchedule } from '@/routes/PracticeSchedule'
+import { Billing } from '@/routes/Billing'
+import { PaidTerms } from '@/routes/legal/PaidTerms'
+import { Tokushoho } from '@/routes/legal/Tokushoho'
 import { ShootingDetail } from '@/routes/ShootingDetail'
 import { Players } from '@/routes/Players'
 import { PlayerDetail } from '@/routes/PlayerDetail'
@@ -146,6 +149,9 @@ function MainApp() {
           <Route path="/privacy-policy" element={<PrivacyPolicy />} />
           <Route path="/terms" element={<Terms />} />
           <Route path="/operator" element={<OperatorInfo />} />
+          <Route path="/legal/paid-terms" element={<PaidTerms />} />
+          <Route path="/legal/tokushoho" element={<Tokushoho />} />
+          <Route path="/billing" element={<Billing />} />
 
           {activeTeam && (
             <>

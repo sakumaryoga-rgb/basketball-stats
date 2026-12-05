@@ -8,13 +8,18 @@ select conname, convalidated from pg_constraint where conname = 'games_practice_
 -- 2. 新しいテーブルとRLS(期待: 2行とも rowsecurity = true)
 select tablename, rowsecurity from pg_tables where schemaname = 'public' and tablename in ('player_availability', 'practice_attendance') order by 1;
 
--- 3. ポリシー(期待: 各テーブルに SELECT / INSERT / UPDATE / DELETE の4つ、計8行)
-select tablename, cmd, policyname from pg_policies where tablename in ('player_availability', 'practice_attendance') order by 1, 2;
+-- 3. ポリシー(期待: 各テーブルに SELECT / INSERT / UPDATE / DELETE の4つ(PERMISSIVE) と
+--    「schedule feature required」(RESTRICTIVE・ALL) の1つ、計10行)
+select tablename, cmd, permissive, policyname from pg_policies where tablename in ('player_availability', 'practice_attendance') order by 1, 3, 2;
+
+-- 3b. 036だけを適用した時点では誰も利用できない(期待: false)
+select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'app_private' and p.proname = 'team_has_feature';
 
 -- 4. テーブルの権限(期待: authenticated=arwd のみ。anon と PUBLIC が無いこと)
 select relname, relacl from pg_class where relnamespace = 'public'::regnamespace and relname in ('player_availability', 'practice_attendance') order by 1;
 
--- 5. 判定関数(期待: app_privateにあり、security_definer=true、search_path=""、実行権限は authenticated のみ)
+-- 5. 判定関数(期待: app_privateにあり、security_definer=true、search_path=""、実行権限は authenticated のみ。
+--    schedule_touch_updated_at は誰にも実行権限なし)
 select n.nspname || '.' || p.proname as function, p.prosecdef as security_definer, p.proconfig, p.proacl
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
  where n.nspname = 'app_private' order by 1;

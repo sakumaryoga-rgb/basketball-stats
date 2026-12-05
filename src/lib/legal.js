@@ -2,3 +2,7 @@
 // 既に同意済みの利用者にも同意ポップアップを再表示できる。
 export const TERMS_VERSION = '2026-09-08-2'
 export const PRIVACY_VERSION = '2026-09-08-2'
+
+// 有料機能利用規約の版数(有料機能の申し込み時にだけ同意を求める。無料機能の利用者には再同意を求めない)。
+// api/_lib/billing-shared.js の PAID_TERMS_VERSION と同じ値にする
+export const PAID_TERMS_VERSION = '2026-12-05'

@@ -5,6 +5,8 @@ import { usePlayers } from '@/hooks/usePlayers'
 import { useGames } from '@/hooks/useGames'
 import { teamRoster } from '@/lib/roster'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
+import { useEntitlements, writeDemoPlan } from '@/hooks/useEntitlements'
+import { PaidFeatureIntro, EntitlementNote } from '@/components/billing/PaidFeatureIntro'
 import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { useAttendance } from '@/hooks/useAttendance'
@@ -99,8 +101,14 @@ export function PracticeSchedule({ teamId }) {
   const dates = useMemo(() => weekDates(weekStart), [weekStart])
   const weekEnd = dates[6]
 
-  const { backend, retry: retryBackend } = useScheduleBackend()
-  const ready = backend === 'supabase' || backend === 'demo'
+  const { backend: detected, retry: retryBackend } = useScheduleBackend()
+  // 有料機能の利用権限(DBで判定)。利用できないチームではデータを読み書きしない(RLSでも拒否される)
+  const entitlements = useEntitlements(teamId, detected)
+  const scheduleFeature = entitlements.feature('schedule')
+  const entitled = !!scheduleFeature?.active
+  const backend = entitled ? detected : null
+  const ready = entitled && (detected === 'supabase' || detected === 'demo')
+  const billingResult = params.get('billing')
   const { players, addPlayer } = usePlayers(teamId)
   const roster = useMemo(() => teamRoster(players), [players])
   const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
@@ -122,6 +130,19 @@ export function PracticeSchedule({ teamId }) {
   const [dayMenu, setDayMenu] = useState(null)
   const [selectedCell, setSelectedCell] = useState(null)
   const [create, setCreate] = useState(null) // { type: 'practice'|'shooting', defaults }
+
+  // 決済から戻った直後は、Webhookの反映まで利用状況を取り直す(最大約1分)
+  const { refresh: refreshEntitlements } = entitlements
+  useEffect(() => {
+    if (billingResult !== 'success' || entitled) return
+    let n = 0
+    const timer = setInterval(() => {
+      n += 1
+      refreshEntitlements()
+      if (n >= 24) clearInterval(timer)
+    }, 2500)
+    return () => clearInterval(timer)
+  }, [billingResult, entitled, refreshEntitlements])
 
   const { refresh: refreshAvailability } = availability
   const { refresh: refreshAttendance } = attendance
@@ -235,21 +256,41 @@ export function PracticeSchedule({ teamId }) {
       </Link>
       <PageHeader title="SCHEDULE" eyebrow="PLAN THE RUN" />
 
-      {backend === 'demo' && (
+      {detected === 'demo' && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-dashed px-3 py-2 text-xs">
+          <span className="font-bold text-muted-foreground">デモで確認する契約状態:</span>
+          {[
+            { key: 'subscription', label: '契約済み' },
+            { key: 'developer', label: '開発者チーム' },
+            { key: 'free', label: '無料チーム' },
+          ].map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              onClick={() => writeDemoPlan(p.key)}
+              className={cn('press rounded-full border px-2.5 py-1 font-bold', entitlements.demoPlan === p.key ? 'border-secondary bg-secondary text-secondary-foreground' : 'bg-background')}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {detected === 'demo' && (
         <p className="flex items-start gap-2 rounded-xl bg-amber-100 px-3 py-2 text-xs font-medium text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           デモ表示中: 参加可能日時・出欠・予定はダミーデータで、入力内容はこの端末にだけ保存されます(他のメンバーとは共有されません)
         </p>
       )}
 
-      {(backend === 'missing' || backend === 'error') && (
+      {(detected === 'missing' || detected === 'error') && (
         <div className="flex flex-col items-center gap-3 rounded-2xl border bg-card px-4 py-8 text-center">
           <CloudOff className="size-8 text-muted-foreground" />
           <p className="text-sm font-bold">
-            {backend === 'missing' ? 'スケジュール機能は準備中です' : 'スケジュールを読み込めませんでした'}
+            {detected === 'missing' ? 'スケジュール機能は準備中です' : 'スケジュールを読み込めませんでした'}
           </p>
           <p className="text-xs text-muted-foreground">
-            {backend === 'missing'
+            {detected === 'missing'
               ? 'データベースの更新が完了すると使えるようになります。'
               : '通信状況を確認して、もう一度お試しください。'}
           </p>
@@ -258,6 +299,35 @@ export function PracticeSchedule({ teamId }) {
           </Button>
         </div>
       )}
+
+      {billingResult === 'success' && !entitled && (detected === 'supabase' || detected === 'demo') && (
+        <p className="flex items-center gap-2 rounded-xl bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+          <Loader2 className="size-4 shrink-0 animate-spin" />
+          お支払いを確認しています。反映まで少しお待ちください(数十秒かかることがあります)
+        </p>
+      )}
+      {billingResult === 'canceled' && !entitled && (
+        <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">お申し込みは完了していません。料金は発生していません。</p>
+      )}
+
+      {(detected === 'supabase' || detected === 'demo') && !entitlements.loaded && (
+        <p className="py-10 text-center text-sm text-muted-foreground">読み込み中...</p>
+      )}
+      {(detected === 'supabase' || detected === 'demo') && entitlements.loaded && !entitled && (
+        entitlements.error ? (
+          <div className="flex flex-col items-center gap-3 rounded-2xl border bg-card px-4 py-8 text-center">
+            <CloudOff className="size-8 text-muted-foreground" />
+            <p className="text-sm font-bold">利用状況を確認できませんでした</p>
+            <p className="text-xs text-muted-foreground">通信状況を確認して、もう一度お試しください。</p>
+            <Button variant="outline" onClick={entitlements.refresh}>
+              再試行
+            </Button>
+          </div>
+        ) : (
+          <PaidFeatureIntro teamId={teamId} feature={scheduleFeature} demo={detected === 'demo'} />
+        )
+      )}
+      {ready && <EntitlementNote feature={scheduleFeature} />}
 
       {ready && loadFailed && (
         <div className="flex items-center gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs font-bold text-destructive">

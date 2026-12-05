@@ -16,10 +16,24 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
+import { AuditTab, ContractsTab, FeaturesTab, RevenueTab, TeamsTab, WebhooksTab } from '@/components/admin/BillingTabs'
+import { cn } from '@/lib/utils'
 
-// 運営者専用のRead Only管理ダッシュボード。一般ユーザーの匿名認証・チームセッションとは
+// 運営者専用の管理ダッシュボード。一般ユーザーの匿名認証・チームセッションとは
 // 完全に分離しており、認証は/api/admin/loginが発行する署名付きセッションCookieのみで行う。
-// 削除・Ban・権限変更等の操作機能は無い(閲覧専用)。グラフはRechartsを本画面でのみ使用する。
+// 「概要」タブ(アクセス分析・利用状況・問い合わせ等)は閲覧専用。有料機能・契約・売上・チーム権限・
+// 決済連携・操作履歴のタブは src/components/admin/ にあり、更新操作は理由の入力・確認ダイアログ・
+// (重要な操作は)再認証を経てサーバー側で処理する。グラフはRechartsを本画面でのみ使用する。
+
+const TABS = [
+  { key: 'overview', label: '概要' },
+  { key: 'features', label: '有料機能' },
+  { key: 'contracts', label: '契約' },
+  { key: 'revenue', label: '売上' },
+  { key: 'teams', label: 'チーム権限' },
+  { key: 'webhooks', label: '決済連携' },
+  { key: 'audit', label: '操作履歴' },
+]
 
 const CHART_HEIGHT = 220
 const CHART_COLORS = {
@@ -225,6 +239,8 @@ function TopPagesBarChart({ rows }) {
 
 function LoginForm({ onSuccess }) {
   const [password, setPassword] = useState('')
+  const [totp, setTotp] = useState('')
+  const [needsTotp, setNeedsTotp] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
@@ -236,9 +252,17 @@ function LoginForm({ onSuccess }) {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password }),
+        headers: { 'content-type': 'application/json', 'x-admin-request': '1' },
+        body: JSON.stringify({ password, totp: totp || undefined }),
       })
+      if (res.status === 401) {
+        const json = await res.json().catch(() => ({}))
+        if (json.totpRequired) {
+          setNeedsTotp(true)
+          setError(totp ? '認証アプリのコードが正しくありません。' : '認証アプリに表示される6桁のコードを入力してください。')
+          return
+        }
+      }
       if (res.status === 429) {
         setError('試行回数が上限に達しました。しばらく時間を置いてから再度お試しください。')
         return
@@ -273,6 +297,12 @@ function LoginForm({ onSuccess }) {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
+            {needsTotp && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="admin-totp">認証アプリのコード</Label>
+                <Input id="admin-totp" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={(e) => setTotp(e.target.value)} />
+              </div>
+            )}
             {error && <p className="text-sm text-destructive">{error}</p>}
             <Button type="submit" disabled={submitting || !password}>
               {submitting ? 'ログイン中...' : 'ログイン'}
@@ -286,6 +316,7 @@ function LoginForm({ onSuccess }) {
 
 export function AdminDashboard() {
   const [status, setStatus] = useState('loading') // loading | needs-login | ready | error
+  const [tab, setTab] = useState(() => (typeof window !== 'undefined' && TABS.some((t) => `#${t.key}` === window.location.hash) ? window.location.hash.slice(1) : 'overview'))
   const [data, setData] = useState(null)
   const [period, setPeriod] = useState('30d')
   const [series, setSeries] = useState(null)
@@ -346,15 +377,9 @@ export function AdminDashboard() {
   if (status === 'needs-login') {
     return <LoginForm onSuccess={loadDashboard} />
   }
-  if (status === 'error' || !data) {
-    return (
-      <div className="min-h-svh flex items-center justify-center text-destructive">
-        ダッシュボードの取得に失敗しました
-      </div>
-    )
-  }
-
-  const { usage, content, contact, ops } = data
+  // 「概要」の取得に失敗しても、有料機能などの他のタブは使えるようにする
+  const overviewFailed = status === 'error' || !data
+  const { usage, content, contact, ops } = data ?? {}
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6 p-6">
@@ -365,6 +390,37 @@ export function AdminDashboard() {
         </Button>
       </div>
 
+      <nav className="-mx-1 flex gap-1 overflow-x-auto px-1" aria-label="管理メニュー">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => {
+              setTab(t.key)
+              history.replaceState(null, '', `#${t.key}`)
+            }}
+            className={cn(
+              'shrink-0 rounded-full border px-3 py-1.5 text-sm transition-colors',
+              tab === t.key ? 'border-foreground bg-foreground text-background' : 'hover:bg-muted'
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      {tab === 'features' && <FeaturesTab />}
+      {tab === 'contracts' && <ContractsTab />}
+      {tab === 'revenue' && <RevenueTab />}
+      {tab === 'teams' && <TeamsTab />}
+      {tab === 'webhooks' && <WebhooksTab />}
+      {tab === 'audit' && <AuditTab />}
+
+      {tab === 'overview' && overviewFailed && (
+        <p className="rounded-lg border border-destructive/30 p-4 text-sm text-destructive">ダッシュボードの取得に失敗しました</p>
+      )}
+      {tab === 'overview' && !overviewFailed && (
+      <>
       {/* 上段: 主要KPI(広告・スポンサー提案用) */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         <KpiCard
@@ -545,6 +601,8 @@ export function AdminDashboard() {
       </div>
 
       <p className="text-xs text-muted-foreground">最終更新: {new Date(data.generatedAt).toLocaleString('ja-JP')}</p>
+      </>
+      )}
     </div>
   )
 }

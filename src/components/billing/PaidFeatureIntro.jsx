@@ -1,0 +1,181 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { CalendarClock, CheckCircle2, Lock, Repeat, ShieldCheck, Users, Vote, Flame } from 'lucide-react'
+import { GameSetupSheet, SetupSection } from '@/components/fun/GameSetupSheet'
+import { CourtLines } from '@/components/fun/CourtLines'
+import { Glow } from '@/components/fun/Glow'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { startCheckout } from '@/lib/billingApi'
+import { cn } from '@/lib/utils'
+
+const FEATURES = [
+  { icon: Flame, title: '参加できる人数が一目で分かる', body: 'PRACTICEカレンダーに、同じ時間帯に集まれる最大人数を表示' },
+  { icon: CalendarClock, title: '週間スケジュールを長押しでまとめて入力', body: '1時間単位。終日OK・参加不可もワンタップ' },
+  { icon: Users, title: 'チーム全体の参加状況', body: '時間帯ごとの人数のヒートマップと、参加できるメンバーの一覧' },
+  { icon: Vote, title: '練習予定への出欠回答', body: '○△×で回答し、予定ごとの集計をすぐ確認' },
+]
+
+function formatYen(n) {
+  return `${Number(n).toLocaleString('ja-JP')}円`
+}
+
+// 有料機能(スケジュール調整)の紹介と申し込み。無料チームがSCHEDULEを開いたときに表示する。
+// 申し込みは「最終確認」で料金・自動更新・解約・返金の条件を確認し、規約に同意してからStripeの申し込み画面へ進む
+export function PaidFeatureIntro({ teamId, feature, demo }) {
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [agreed, setAgreed] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const price = feature?.price_jpy ?? 200
+  const accepting = !!feature?.accepting_new && feature?.service_enabled !== false
+  const pending = !!feature?.checkout_pending
+  const today = new Date()
+
+  async function handleCheckout(e) {
+    e.preventDefault()
+    if (!agreed) {
+      setError('有料機能利用規約と特定商取引法に基づく表記を確認し、同意してください')
+      return
+    }
+    if (demo) {
+      setError('デモ表示のため、申し込み画面には進みません')
+      return
+    }
+    setSubmitting(true)
+    setError('')
+    try {
+      await startCheckout(teamId, feature?.feature_key ?? 'schedule')
+    } catch (err) {
+      setError(err.message)
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section className="relative overflow-hidden rounded-3xl bg-secondary px-5 pt-5 pb-6 text-secondary-foreground shadow-md">
+        <CourtLines className="text-white/10" />
+        <Glow className="-right-20 -top-24 size-60" opacity={0.4} />
+        <div className="relative flex items-center gap-2">
+          <span className="flex size-8 items-center justify-center rounded-full bg-chart-3 text-secondary">
+            <Lock className="size-4" />
+          </span>
+          <span className="font-heading text-xs tracking-[0.25em] text-chart-3">PAID EXTENSION</span>
+        </div>
+        <h2 className="relative mt-2 font-heading text-3xl leading-tight tracking-wide">スケジュール調整・出欠管理</h2>
+        <p className="relative mt-1 text-sm text-white/75">練習日程の調整と出欠を、チームのみんなでまとめて管理できます</p>
+        <div className="relative mt-4 flex items-end gap-2">
+          <span className="font-heading text-5xl leading-none tabular-nums">{formatYen(price)}</span>
+          <span className="pb-1 text-sm text-white/80">/ 月(税込)・1チームあたり</span>
+        </div>
+        <p className="relative mt-2 flex items-center gap-1.5 text-xs font-bold text-white/90">
+          <Users className="size-3.5" />
+          1チームが契約すれば、メンバー全員が使えます
+        </p>
+      </section>
+
+      <ul className="grid gap-2 sm:grid-cols-2">
+        {FEATURES.map((f) => (
+          <li key={f.title} className="flex gap-3 rounded-2xl border bg-card p-3 shadow-xs">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <f.icon className="size-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-bold">{f.title}</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">{f.body}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+
+      <div className="flex flex-col gap-2">
+        <Button className="h-12 rounded-xl font-heading text-base tracking-wider" disabled={!accepting || pending} onClick={() => setConfirmOpen(true)}>
+          {pending ? '申し込み手続き中です' : accepting ? `月額${formatYen(price)}で申し込む` : '現在お申し込みを受け付けていません'}
+        </Button>
+        <p className="text-center text-[11px] text-muted-foreground">
+          {pending
+            ? 'このチームの申し込み手続きが進行中です(最大35分)。完了するとこの画面が切り替わります'
+            : '試合・練習・シューティングの記録、PLAYERS・TEAM・LEADERSなどの機能はこれまでどおり無料です'}
+        </p>
+      </div>
+
+      <GameSetupSheet
+        open={confirmOpen}
+        onOpenChange={(next) => {
+          setConfirmOpen(next)
+          if (!next) setError('')
+        }}
+        eyebrow="CONFIRM"
+        title="お申し込み内容の確認"
+        description="内容を確認し、同意のうえで決済画面(Stripe)へ進んでください"
+        onSubmit={handleCheckout}
+        submitLabel="同意して決済画面へ進む"
+        savingLabel="決済画面を準備中..."
+        saving={submitting}
+        error={error}
+      >
+        <SetupSection icon={ShieldCheck} title="CONTRACT" sub="スケジュール調整・出欠管理(チーム単位の契約)">
+          <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-2 text-sm">
+            <dt className="text-muted-foreground">料金</dt>
+            <dd className="font-bold">月額{formatYen(price)}(税込)</dd>
+            <dt className="text-muted-foreground">お支払い</dt>
+            <dd>クレジットカード。お申し込み時に初月分、以後毎月{today.getDate()}日ごろに1か月分をお支払い</dd>
+            <dt className="text-muted-foreground">契約期間</dt>
+            <dd className="flex items-start gap-1">
+              <Repeat className="mt-0.5 size-3.5 shrink-0" />1か月ごとに自動で更新されます
+            </dd>
+            <dt className="text-muted-foreground">利用できる人</dt>
+            <dd>このチームのメンバー全員</dd>
+            <dt className="text-muted-foreground">解約</dt>
+            <dd>契約者(申し込んだ方)がいつでも「契約の管理」から解約できます。解約後も、支払い済みの期間の終わりまで使えます</dd>
+            <dt className="text-muted-foreground">返金</dt>
+            <dd>日割りでの返金はありません。誤請求・二重請求は個別に返金します</dd>
+            <dt className="text-muted-foreground">データ</dt>
+            <dd>契約が終わってもスケジュール・出欠のデータはすぐには削除しません。再契約すると続きから使えます</dd>
+          </dl>
+          <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">
+            契約の管理(解約・支払い方法の変更)ができるのは、申し込んだ方だけです。未成年の方は、保護者の同意を得てからお申し込みください。
+          </p>
+          <label className="flex items-start gap-2 text-sm">
+            <Checkbox id="paid-terms-agree" checked={agreed} onCheckedChange={setAgreed} className="mt-0.5" />
+            <span>
+              <Link to="/legal/paid-terms" className="font-bold text-primary underline">有料機能利用規約</Link>と
+              <Link to="/legal/tokushoho" className="font-bold text-primary underline">特定商取引法に基づく表記</Link>
+              を確認し、同意します
+            </span>
+          </label>
+        </SetupSection>
+      </GameSetupSheet>
+    </div>
+  )
+}
+
+// 契約中・無料開放中のチームに出す、利用状況の一行表示
+export function EntitlementNote({ feature }) {
+  if (!feature?.active) return null
+  const until = feature.access_until ? new Date(feature.access_until) : null
+  const date = until ? `${until.getMonth() + 1}月${until.getDate()}日` : null
+  let text
+  if (feature.source === 'developer') text = '開発者チームとして無料で利用中'
+  else if (feature.source === 'complimentary') text = date ? `特別無料開放中(${date}まで)` : '特別無料開放中'
+  else if (feature.cancel_at_period_end) text = `解約済み・${date}まで利用できます`
+  else if (feature.subscription_status === 'past_due') text = 'お支払いを確認できていません。契約者の方はお支払い方法をご確認ください'
+  else text = '有料拡張(月額)を契約中'
+  return (
+    <p
+      className={cn(
+        'flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold',
+        feature.subscription_status === 'past_due' ? 'bg-destructive/10 text-destructive' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+      )}
+    >
+      <CheckCircle2 className="size-4 shrink-0" />
+      {text}
+      {feature.source === 'subscription' && feature.is_owner && (
+        <Link to="/billing" className="ml-auto shrink-0 underline">
+          契約の管理
+        </Link>
+      )}
+    </p>
+  )
+}

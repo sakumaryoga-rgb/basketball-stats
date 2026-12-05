@@ -19,6 +19,12 @@
 -- アクセスモデルは既存のまま(匿名認証+共有URLで参加したチームのメンバーは、チームの誰の分でも入力できる)。
 -- DBで防ぐのは、所属していないチームの読み書き、別チームの選手・ゲスト選手の登録、公式試合への出欠登録。
 --
+-- 有料機能(スケジュール調整)の利用権限: 2テーブルには「app_private.team_has_feature(team_id, 'schedule')」を
+-- 必須とするRESTRICTIVEポリシーを付ける。036ではこの関数は常にfalseを返す(フェイルクローズ)。
+-- 実際の判定(有料契約・無料開放)は037で置き換える。036だけを適用した状態、037の適用に失敗した状態、
+-- 037をロールバックした状態のいずれでも、Data APIから直接呼ばれても誰も利用できない。
+-- RESTRICTIVEポリシーは他の許可(PERMISSIVE)ポリシーとAND条件になるため、将来許可ポリシーが追加されても迂回できない。
+--
 -- Realtime: 新しい2テーブルはsupabase_realtimeに追加しない。RealtimeのDELETEイベント(cascade含む)はRLSで
 -- 絞り込まれず、他チームの購読者に主キーが配信されうるため。画面側は表示時・復帰時・保存後・一定間隔の再取得で同期する。
 --
@@ -72,6 +78,16 @@ language sql stable security definer set search_path = '' as $$
      where g.id = p_game_id and g.team_id = p_team_id and g.game_type in ('practice', 'shooting')
   );
 $$;
+
+-- 有料機能の利用権限(036では常にfalse。037で有料契約・無料開放による判定に置き換える)
+create or replace function app_private.team_has_feature(p_team_id uuid, p_feature text)
+returns boolean
+language sql stable security definer set search_path = '' as $$
+  select false;
+$$;
+
+revoke all on function app_private.team_has_feature(uuid, text) from public, anon;
+grant execute on function app_private.team_has_feature(uuid, text) to authenticated;
 
 revoke all on function app_private.is_team_regular_player(uuid, uuid) from public, anon;
 revoke all on function app_private.is_team_practice_game(uuid, uuid) from public, anon;
@@ -130,6 +146,12 @@ drop policy if exists "delete own team availability" on player_availability;
 create policy "delete own team availability" on player_availability for delete
   using (is_team_member(team_id));
 
+-- 有料機能の利用権限(RESTRICTIVE: 上の許可ポリシーとAND条件。権限がなければ参照も書き込みもできない)
+drop policy if exists "schedule feature required" on player_availability;
+create policy "schedule feature required" on player_availability as restrictive for all
+  using (app_private.team_has_feature(team_id, 'schedule'))
+  with check (app_private.team_has_feature(team_id, 'schedule'));
+
 drop trigger if exists trg_player_availability_touch on player_availability;
 create trigger trg_player_availability_touch before insert or update on player_availability
   for each row execute function app_private.schedule_touch_updated_at();
@@ -176,6 +198,12 @@ create policy "update own team attendance" on practice_attendance for update
 drop policy if exists "delete own team attendance" on practice_attendance;
 create policy "delete own team attendance" on practice_attendance for delete
   using (is_team_member(team_id));
+
+-- 有料機能の利用権限(RESTRICTIVE: 上の許可ポリシーとAND条件。権限がなければ参照も書き込みもできない)
+drop policy if exists "schedule feature required" on practice_attendance;
+create policy "schedule feature required" on practice_attendance as restrictive for all
+  using (app_private.team_has_feature(team_id, 'schedule'))
+  with check (app_private.team_has_feature(team_id, 'schedule'));
 
 drop trigger if exists trg_practice_attendance_touch on practice_attendance;
 create trigger trg_practice_attendance_touch before insert or update on practice_attendance

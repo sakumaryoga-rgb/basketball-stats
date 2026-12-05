@@ -118,6 +118,7 @@ export function HamburgerMenu() {
           <MenuLink icon={Shield} label="プライバシーポリシー" to="/privacy-policy" />
           <MenuLink icon={FileText} label="利用規約" to="/terms" />
           <MenuLink icon={Info} label="運用元情報" to="/operator" />
+          <MenuLink icon={Info} label="特定商取引法に基づく表記" to="/legal/tokushoho" />
           <RelatedSitesMenuItem />
         </nav>
         <VersionFooter />

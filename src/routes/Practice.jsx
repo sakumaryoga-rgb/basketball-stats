@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { CalendarClock, ChevronRight, Swords, Target, X } from 'lucide-react'
+import { CalendarClock, ChevronRight, Lock, Swords, Target, X } from 'lucide-react'
 import { useGames } from '@/hooks/useGames'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { PageHeader } from '@/components/fun/PageHeader'
@@ -17,6 +17,8 @@ import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { formatEventTime, todayStr } from '@/lib/schedule'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
+import { useScheduleBackend } from '@/hooks/useScheduleBackend'
+import { useEntitlements } from '@/hooks/useEntitlements'
 import { cn } from '@/lib/utils'
 
 // 一覧の行に重ねて表示する参加選手アイコンの最大数。これを超える分は「+N」で示す
@@ -81,6 +83,11 @@ function ringColor(rate) {
 export function Practice({ teamId }) {
   const location = useLocation()
   const navigate = useNavigate()
+  // スケジュール調整(有料拡張)を使えるチームだけ、カレンダーに参加可能人数を出す
+  const { backend: scheduleBackend } = useScheduleBackend()
+  const { feature } = useEntitlements(teamId, scheduleBackend)
+  const scheduleFeature = feature('schedule')
+  const scheduleEntitled = !!scheduleFeature?.active
   const { games: scrimmages, loading: scrimmagesLoading, createGame: createScrimmage } = useGames(teamId, 'practice')
   const { games: shootingSessions, loading: shootingLoading, createGame: createShooting } = useGames(teamId, 'shooting')
   const { players: allPlayers, addPlayer } = usePlayers(teamId)
@@ -127,6 +134,7 @@ export function Practice({ teamId }) {
         sessions={[...scrimmages, ...shootingSessions]}
         teamId={teamId}
         roster={players}
+        availabilityBackend={scheduleEntitled ? scheduleBackend : null}
         onDayClick={(date) => navigate(`/practice/schedule?date=${date}`)}
       />
 
@@ -134,11 +142,23 @@ export function Practice({ teamId }) {
         to="/practice/schedule"
         className="press -mt-3 flex items-center gap-3 rounded-2xl border bg-card px-3 py-3 shadow-xs hover:shadow-md"
       >
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
+        <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
           <CalendarClock className="size-5" />
+          {!scheduleEntitled && (
+            <span className="absolute -right-1.5 -bottom-1.5 flex size-5 items-center justify-center rounded-full bg-chart-3 text-secondary ring-2 ring-card">
+              <Lock className="size-3" />
+            </span>
+          )}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block font-heading text-lg leading-none tracking-wide">SCHEDULE</span>
+          <span className="flex items-center gap-2">
+            <span className="font-heading text-lg leading-none tracking-wide">SCHEDULE</span>
+            {!scheduleEntitled && scheduleFeature?.is_public !== false && (
+              <span className="rounded-full bg-chart-3/25 px-2 py-0.5 text-[10px] font-bold text-[oklch(0.45_0.1_75)] dark:text-chart-3">
+                有料拡張・月額{scheduleFeature?.price_jpy ?? 200}円
+              </span>
+            )}
+          </span>
           <span className="mt-1 block text-xs text-muted-foreground">参加できる日時の入力・練習の日程調整と出欠</span>
         </span>
         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
