@@ -44,7 +44,16 @@ function initialPlace(defaults) {
 // 開始・終了時刻を付けて練習を作成する。migration 036の適用前(デモモード)は本番の試合データに時刻を書かず、
 // スケジュール画面の確認用にこの端末にだけ保存する
 async function createWithTimes(createGame, teamId, { opponentName, place }) {
-  const backend = await detectScheduleBackend()
+  const hasTimes = !!(place.start || place.end)
+  const backend = hasTimes ? await detectScheduleBackend() : null
+  // 本番でmigration未適用・通信エラーのときは、時刻を黙って捨てずに作成を止めて知らせる
+  if (hasTimes && backend !== 'supabase' && backend !== 'demo') {
+    throw new Error(
+      backend === 'missing'
+        ? '開始・終了時刻はまだ保存できません(準備中)。時刻を空にすると作成できます'
+        : '通信エラーのため時刻を保存できるか確認できませんでした。もう一度お試しください'
+    )
+  }
   const times = backend === 'supabase' ? { startTime: place.start, endTime: place.end } : {}
   const game = await createGame({ opponentName, gameDate: place.date, location: place.location, ...times })
   if (backend === 'demo' && (place.start || place.end)) {

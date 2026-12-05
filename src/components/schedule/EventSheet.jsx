@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
 import { RESPONSES } from '@/components/schedule/responses'
 
 
-function MemberChips({ players, stale }) {
+function MemberChips({ players, previous }) {
   if (players.length === 0) return <p className="text-xs text-muted-foreground">なし</p>
   return (
     <ul className="flex flex-wrap gap-1.5">
@@ -20,7 +20,11 @@ function MemberChips({ players, stale }) {
         <li key={p.id} className="flex items-center gap-1.5 rounded-full border bg-background py-0.5 pr-2.5 pl-0.5">
           <PlayerIcon player={p} color={positionColor(p.position)} className="size-6" />
           <span className="max-w-[7rem] truncate text-xs font-bold">{p.name}</span>
-          {stale?.has(p.id) && <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">変更前</span>}
+          {previous?.has(p.id) && (
+            <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
+              変更前 {RESPONSES.find((r) => r.key === previous.get(p.id))?.mark}
+            </span>
+          )}
         </li>
       ))}
     </ul>
@@ -29,7 +33,7 @@ function MemberChips({ players, stale }) {
 
 // 練習予定の詳細。選択中のメンバーとして○△×で出欠を回答し、予定ごとの回答状況を確認する。
 // 出欠は参加可能時間帯とは別のデータで、試合の参加者・STARTING FIVE・シューティングの記録対象には影響しない
-export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member, onPickMember, onRespond, onUpdate }) {
+export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member, onPickMember, onRespond, onUpdate, saveError }) {
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState(null)
   const [error, setError] = useState('')
@@ -37,9 +41,9 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
   if (!event) return null
 
   const available = availableForEvent(roster, masksByPlayer, event)
-  const { groups, stale } = attendanceSummary(roster, responses, event)
+  const { groups, previous } = attendanceSummary(roster, responses, event)
   const mine = member ? responses.get(member.id) : null
-  const mineStale = member && stale.has(member.id)
+  const mineStale = !!member && previous.has(member.id)
 
   function startEdit() {
     setForm({ date: event.game_date, start: trimTime(event.start_time), end: trimTime(event.end_time), location: event.location ?? '' })
@@ -102,11 +106,12 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
             </div>
             <p className="text-[11px] text-muted-foreground">
               {mineStale
-                ? '開催日時が変更される前の回答です。変わらなければもう一度押して確定してください'
+                ? '開催日時・場所が変わる前の回答です(人数には数えていません)。今の予定で回答し直してください'
                 : mine?.response
                   ? '同じボタンをもう一度押すと回答を取り消せます'
                   : '参加できる時間に含まれていても、自動では回答されません'}
             </p>
+            {saveError && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive">{saveError}</p>}
           </>
         ) : (
           <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={onPickMember}>
@@ -116,8 +121,12 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
       </SetupSection>
 
       <SetupSection icon={Users} title="RESPONSES" sub={`参加できる時間帯に入力している人: ${available.length}人`}>
-        <div className="grid grid-cols-4 gap-1.5 text-center">
-          {[...RESPONSES.map((r) => ({ key: r.key, label: `${r.mark} ${r.label}` })), { key: 'none', label: '未回答' }].map((g) => (
+        <div className={cn('grid gap-1.5 text-center', groups.stale.length > 0 ? 'grid-cols-5' : 'grid-cols-4')}>
+          {[
+            ...RESPONSES.map((r) => ({ key: r.key, label: `${r.mark} ${r.label}` })),
+            { key: 'none', label: '未回答' },
+            ...(groups.stale.length > 0 ? [{ key: 'stale', label: '再確認' }] : []),
+          ].map((g) => (
             <div key={g.key} className="rounded-xl bg-muted py-1.5">
               <p className="font-heading text-xl leading-none tabular-nums">{groups[g.key].length}</p>
               <p className="mt-0.5 text-[10px] font-bold text-muted-foreground">{g.label}</p>
@@ -129,16 +138,22 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
             <p className="text-xs font-bold">
               {r.mark} {r.label}
             </p>
-            <MemberChips players={groups[r.key]} stale={stale} />
+            <MemberChips players={groups[r.key]} />
           </div>
         ))}
         <div className="flex flex-col gap-1">
           <p className="text-xs font-bold text-muted-foreground">未回答</p>
           <MemberChips players={groups.none} />
         </div>
+        {groups.stale.length > 0 && (
+          <div className="flex flex-col gap-1">
+            <p className="text-xs font-bold text-amber-700 dark:text-amber-400">再確認待ち(日時・場所の変更前に回答した人)</p>
+            <MemberChips players={groups.stale} previous={previous} />
+          </div>
+        )}
       </SetupSection>
 
-      <SetupSection icon={CalendarClock} title="DATE & PLACE" sub="日時を変えると、それまでの回答は「変更前」と表示されます">
+      <SetupSection icon={CalendarClock} title="DATE & PLACE" sub="日時・場所を変えると、それまでの回答は「再確認待ち」になります">
         {editing ? (
           <div className="flex flex-col gap-3">
             <SetupField id="event-date" label="開催日">

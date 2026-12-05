@@ -50,18 +50,22 @@ function dayLabel(date) {
   return `${d.getMonth() + 1}/${d.getDate()}(${DAY_LABELS[d.getDay()]})`
 }
 
-function SaveIndicator({ state, onRetry }) {
+function SaveIndicator({ state, message, onRetry }) {
   if (state === 'error') {
     return (
-      <button type="button" onClick={onRetry} className="press flex items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-1 text-[11px] font-bold text-destructive">
-        <CloudOff className="size-3.5" />
-        保存失敗・再試行
+      <button type="button" onClick={onRetry} className="press flex shrink-0 items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-1 text-left text-[11px] font-bold leading-tight text-destructive">
+        <CloudOff className="size-3.5 shrink-0" />
+        <span>
+          {message || '保存できませんでした'}
+          <br />
+          タップで再試行
+        </span>
       </button>
     )
   }
   const saving = state === 'saving' || state === 'dirty'
   return (
-    <span className={cn('flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold', saving ? 'bg-muted text-muted-foreground' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400')}>
+    <span className={cn('flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold', saving ? 'bg-muted text-muted-foreground' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400')}>
       {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
       {saving ? '保存中...' : '保存済み'}
     </span>
@@ -95,14 +99,21 @@ export function PracticeSchedule({ teamId }) {
   const dates = useMemo(() => weekDates(weekStart), [weekStart])
   const weekEnd = dates[6]
 
-  const backend = useScheduleBackend()
+  const { backend, retry: retryBackend } = useScheduleBackend()
+  const ready = backend === 'supabase' || backend === 'demo'
   const { players, addPlayer } = usePlayers(teamId)
   const roster = useMemo(() => teamRoster(players), [players])
   const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
   const { member, select: selectMember } = useScheduleMember(teamId, roster)
   const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
-  const { events, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
+  const { events, error: eventsError, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
   const attendance = useAttendance(backend, teamId, events, roster)
+  const loadFailed = !!(availability.loadError || eventsError || attendance.error)
+  function reloadAll() {
+    availability.refresh()
+    refreshEvents()
+    attendance.refresh()
+  }
   const { createGame: createScrimmage } = useGames(teamId, 'practice')
   const { createGame: createShooting } = useGames(teamId, 'shooting')
 
@@ -127,7 +138,7 @@ export function PracticeSchedule({ teamId }) {
 
   // 初回: メンバー未選択なら選択シートを開く
   const [askedMember, setAskedMember] = useState(false)
-  if (!askedMember && mode === 'me' && roster.length > 0 && !member) {
+  if (!askedMember && ready && mode === 'me' && roster.length > 0 && !member) {
     setAskedMember(true)
     setPickerOpen(true)
   }
@@ -214,6 +225,35 @@ export function PracticeSchedule({ teamId }) {
         </p>
       )}
 
+      {(backend === 'missing' || backend === 'error') && (
+        <div className="flex flex-col items-center gap-3 rounded-2xl border bg-card px-4 py-8 text-center">
+          <CloudOff className="size-8 text-muted-foreground" />
+          <p className="text-sm font-bold">
+            {backend === 'missing' ? 'スケジュール機能は準備中です' : 'スケジュールを読み込めませんでした'}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {backend === 'missing'
+              ? 'データベースの更新が完了すると使えるようになります。'
+              : '通信状況を確認して、もう一度お試しください。'}
+          </p>
+          <Button variant="outline" onClick={retryBackend}>
+            再試行
+          </Button>
+        </div>
+      )}
+
+      {ready && loadFailed && (
+        <div className="flex items-center gap-2 rounded-xl bg-destructive/10 px-3 py-2 text-xs font-bold text-destructive">
+          <CloudOff className="size-4 shrink-0" />
+          <span className="flex-1">最新のスケジュールを読み込めませんでした。表示が古い可能性があります</span>
+          <Button size="sm" variant="outline" onClick={reloadAll}>
+            再試行
+          </Button>
+        </div>
+      )}
+
+      {ready && (
+      <>
       <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1" role="tablist" aria-label="表示の切り替え">
         {[
           { key: 'me', label: '自分の予定', icon: UserRound },
@@ -255,7 +295,7 @@ export function PracticeSchedule({ teamId }) {
               </span>
             </span>
           </button>
-          {member && <SaveIndicator state={availability.saveState} onRetry={availability.retry} />}
+          {member && ready && <SaveIndicator state={availability.saveState} message={availability.saveError} onRetry={availability.retry} />}
         </div>
       )}
 
@@ -363,7 +403,9 @@ export function PracticeSchedule({ teamId }) {
               const responses = attendance.byEvent.get(e.id) ?? new Map()
               const { groups } = attendanceSummary(roster, responses, e)
               const available = availableForEvent(roster, availability.byDate.get(e.game_date) ?? new Map(), e)
-              const mine = member ? responses.get(member.id)?.response : null
+              const mineRow = member ? responses.get(member.id) : null
+              // 日時・場所が変わる前の回答は「?」(未回答)として表示する
+              const mine = mineRow && groups.stale.every((p) => p.id !== member.id) ? mineRow.response : null
               const mineDef = RESPONSES.find((r) => r.key === mine)
               return (
                 <li key={e.id}>
@@ -395,6 +437,7 @@ export function PracticeSchedule({ teamId }) {
                         <span className="text-amber-700 dark:text-amber-400">△{groups.maybe.length}</span>
                         <span className="text-destructive">×{groups.no.length}</span>
                         <span className="text-muted-foreground">未{groups.none.length}</span>
+                        {groups.stale.length > 0 && <span className="text-amber-700 dark:text-amber-400">再確認{groups.stale.length}</span>}
                         <span className="text-muted-foreground">・参加可能 {available.length}人</span>
                       </span>
                     </span>
@@ -417,6 +460,9 @@ export function PracticeSchedule({ teamId }) {
         )}
       </section>
 
+      </>
+      )}
+
       <MemberPickerSheet open={pickerOpen} onOpenChange={setPickerOpen} roster={roster} selectedId={member?.id} onSelect={selectMember} />
 
       <EventSheet
@@ -430,6 +476,7 @@ export function PracticeSchedule({ teamId }) {
         onPickMember={() => setPickerOpen(true)}
         onRespond={attendance.respond}
         onUpdate={(event, patch) => updateEvent(event.id, patch)}
+        saveError={attendance.saveError}
       />
 
       <Dialog open={!!dayMenu} onOpenChange={(next) => !next && setDayMenu(null)}>

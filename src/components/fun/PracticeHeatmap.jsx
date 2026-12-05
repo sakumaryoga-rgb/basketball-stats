@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import { parseLocalDate, toDateStr } from '@/lib/dates'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useAvailability } from '@/hooks/useAvailability'
+import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { hourCounts, maxConcurrent } from '@/lib/schedule'
 
 // 日本のカレンダーアプリと同じ日曜始まりにする(見慣れた並びと揃えるため)
@@ -23,28 +24,38 @@ function sundayOf(d) {
 export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
   // 表示中の月(0 = 今月、-1 = 先月、1 = 来月 ...)。練習の予定を立てるため未来の月にも進める
   const [monthOffset, setMonthOffset] = useState(0)
-  const backend = useScheduleBackend()
+  const { backend } = useScheduleBackend()
   const monthFirst = new Date(new Date().getFullYear(), new Date().getMonth() + monthOffset, 1)
   const monthFrom = toDateStr(monthFirst)
   const monthTo = toDateStr(new Date(monthFirst.getFullYear(), monthFirst.getMonth() + 1, 0))
   const { byDate: availabilityByDate } = useAvailability(backend, teamId, monthFrom, monthTo, roster)
+  // 日付ごとの { max: 同じ時間帯に参加できる最大人数, entered: その日を入力済みの人数 }。
+  // max=0でも、入力済みの人がいれば「全員参加不可」(0人)、誰もいなければ「未入力」として区別する
   const maxByDate = useMemo(() => {
     const ids = roster.map((p) => p.id)
+    const idSet = new Set(ids)
     const map = new Map()
-    for (const [date, masks] of availabilityByDate) map.set(date, maxConcurrent(hourCounts(masks, ids)).max)
+    for (const [date, masks] of availabilityByDate) {
+      const entered = [...masks.keys()].filter((id) => idSet.has(id)).length
+      map.set(date, { max: maxConcurrent(hourCounts(masks, ids)).max, entered })
+    }
     return map
   }, [availabilityByDate, roster])
+  // 予定として作っただけ(未開始・記録なし)の練習は、練習回数・WEEK STREAKに数えず「予定」として表示する
+  const heldIds = useHeldSessions(sessions)
   const rosterSize = roster.length
   const todayKey = toDateStr(new Date())
 
   const { year, month, weeks, monthCount, weekStreak, total } = useMemo(() => {
     const now = new Date()
     const nowStr = toDateStr(now)
+    const held = sessions.filter((s) => heldIds.has(s.id))
     const byDate = new Map()
     for (const s of sessions) {
       if (!s.game_date) continue
-      const entry = byDate.get(s.game_date) ?? { shooting: 0, scrimmage: 0 }
-      if (s.game_type === 'shooting') entry.shooting++
+      const entry = byDate.get(s.game_date) ?? { shooting: 0, scrimmage: 0, planned: 0 }
+      if (!heldIds.has(s.id)) entry.planned++
+      else if (s.game_type === 'shooting') entry.shooting++
       else entry.scrimmage++
       byDate.set(s.game_date, entry)
     }
@@ -65,6 +76,7 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
         weekday: date.getDay(),
         shooting: entry?.shooting ?? 0,
         scrimmage: entry?.scrimmage ?? 0,
+        planned: entry?.planned ?? 0,
         isToday: key === nowStr,
         isFuture: key > nowStr,
       })
@@ -74,11 +86,11 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
     for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7))
 
     const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`
-    const monthCount = sessions.filter((s) => s.game_date?.startsWith(monthPrefix)).length
+    const monthCount = held.filter((s) => s.game_date?.startsWith(monthPrefix)).length
 
     // 今週から遡って、練習のある週(日〜土)が何週続いているか(今週がまだ0回なら先週から数える)
     const weekKeys = new Set(
-      sessions.filter((s) => s.game_date).map((s) => toDateStr(sundayOf(parseLocalDate(s.game_date))))
+      held.filter((s) => s.game_date).map((s) => toDateStr(sundayOf(parseLocalDate(s.game_date))))
     )
     const cursor = sundayOf(now)
     if (!weekKeys.has(toDateStr(cursor))) cursor.setDate(cursor.getDate() - 7)
@@ -87,8 +99,8 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
       weekStreak++
       cursor.setDate(cursor.getDate() - 7)
     }
-    return { year, month, weeks, monthCount, weekStreak, total: sessions.length }
-  }, [sessions, monthOffset])
+    return { year, month, weeks, monthCount, weekStreak, total: held.length }
+  }, [sessions, monthOffset, heldIds])
 
   return (
     <div
@@ -153,14 +165,16 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
                 if (!cell) return <div key={`empty-${i}`} />
                 const count = cell.shooting + cell.scrimmage
                 // 参加可能人数は日程を決めるための情報なので、今日以降の日付だけに表示する
-                const max = cell.key >= todayKey ? maxByDate.get(cell.key) ?? 0 : 0
+                const avail = cell.key >= todayKey ? maxByDate.get(cell.key) : null
+                const max = avail?.max ?? 0
+                const allUnavailable = !!avail && avail.entered > 0 && max === 0
                 const ratio = rosterSize ? max / rosterSize : 0
                 return (
                   <button
                     type="button"
                     key={cell.key}
                     onClick={() => onDayClick?.(cell.key)}
-                    aria-label={`${cell.key} シューティング${cell.shooting}回・スクリメージ${cell.scrimmage}回・同じ時間帯に参加できる最大${max}人。タップでスケジュールを開く`}
+                    aria-label={`${cell.key} シューティング${cell.shooting}回・スクリメージ${cell.scrimmage}回${cell.planned ? `・予定${cell.planned}件` : ''}・${avail ? (allUnavailable ? '入力した全員が参加不可' : `同じ時間帯に参加できる最大${max}人`) : '参加可能日時は未入力'}。タップでスケジュールを開く`}
                     className={cn(
                       'press relative flex h-10 flex-col items-center justify-center rounded-md text-xs font-bold tabular-nums leading-none',
                       count > 0
@@ -180,7 +194,8 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
                             : 'bg-white/70',
                       count === 0 && max === 0 && cell.weekday === 0 && 'text-red-600',
                       count === 0 && max === 0 && cell.weekday === 6 && 'text-blue-600',
-                      cell.isToday && 'ring-2 ring-secondary ring-offset-1 ring-offset-white/0'
+                      cell.isToday && 'ring-2 ring-secondary ring-offset-1 ring-offset-white/0',
+                      count === 0 && cell.planned > 0 && 'outline-2 outline-dashed outline-primary -outline-offset-2'
                     )}
                   >
                     {cell.day}
@@ -190,8 +205,13 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
                         {cell.scrimmage > 0 && <span className="size-1.5 rounded-full bg-white" />}
                       </span>
                     )}
-                    {max > 0 && (
-                      <span className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-secondary px-0.5 font-heading text-[9px] leading-none text-secondary-foreground ring-1 ring-white/80">
+                    {(max > 0 || allUnavailable) && (
+                      <span
+                        className={cn(
+                          'absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 font-heading text-[9px] leading-none ring-1 ring-white/80',
+                          max > 0 ? 'bg-secondary text-secondary-foreground' : 'bg-white text-destructive'
+                        )}
+                      >
                         {max}
                       </span>
                     )}
@@ -213,6 +233,10 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick }) {
           <span className="flex items-center gap-1">
             <span className="size-2 rounded-full bg-white ring-1 ring-black/20" />
             スクリメージ
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="size-2.5 rounded-sm outline-2 outline-dashed outline-primary" />
+            予定
           </span>
           <span className="flex items-center gap-1">
             <span className="size-2.5 rounded-sm ring-2 ring-secondary" />

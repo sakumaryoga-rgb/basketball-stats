@@ -113,9 +113,10 @@ export function validateTimes(startTime, endTime) {
   return ''
 }
 
-// 回答したときの開催日時。これが変わったら「日時変更前の回答」として扱う(場所の変更は対象外)
+// 回答したときの開催日・開始/終了時刻・場所。これが変わったら、それまでの回答は「変更前の回答」として
+// 再確認の対象にする(回答自体は消さない)。場所は前後の空白を無視して比べる
 export function scheduleKey(event) {
-  return `${event.game_date}|${trimTime(event.start_time)}|${trimTime(event.end_time)}`
+  return `${event.game_date}|${trimTime(event.start_time)}|${trimTime(event.end_time)}|${(event.location ?? '').trim()}`
 }
 
 export function eventTypeLabel(event) {
@@ -174,19 +175,20 @@ export function availableForEvent(roster, masksByPlayer, event) {
   })
 }
 
-// 出欠の集計。roster外(削除済み)の回答は数えない
+// 出欠の集計。roster外(削除済み)の回答は数えない。
+// 予定の日時・場所が変わる前の回答(stale)は、現在の予定に対する回答と混ざらないよう別に分け、
+// ○△×の人数には含めない(groups.stale に入り、本人が回答し直すと通常の回答になる)
 export function attendanceSummary(roster, responsesByPlayer, event) {
   const key = scheduleKey(event)
-  const groups = { yes: [], maybe: [], no: [], none: [] }
-  const stale = new Set()
+  const groups = { yes: [], maybe: [], no: [], none: [], stale: [] }
+  const previous = new Map() // 変更前の回答: playerId -> response
   for (const p of roster) {
     const r = responsesByPlayer.get(p.id)
-    if (!r?.response) {
-      groups.none.push(p)
-      continue
-    }
-    groups[r.response].push(p)
-    if (r.schedule_key && r.schedule_key !== key) stale.add(p.id)
+    if (!r?.response) groups.none.push(p)
+    else if (r.schedule_key !== key) {
+      groups.stale.push(p)
+      previous.set(p.id, r.response)
+    } else groups[r.response].push(p)
   }
-  return { groups, stale }
+  return { groups, previous }
 }

@@ -1,14 +1,32 @@
 // スケジュール調整のデータ取得・保存。
-// 本番DBにmigration 036(player_availability / practice_attendance / games.start_time・end_time)が
-// まだ無い間は、自動でデモモード(ダミーデータ・この端末だけに保存)に切り替える。
-// URLに ?scheduleDemo=1 を付けると、migration適用後でもデモモードで確認できる。
+// backendの種類:
+//   'supabase' … 本番と同じDB(migration 036適用済み)
+//   'demo'     … ダミーデータ・この端末だけに保存。Preview・開発環境でmigration未適用のときだけ使う
+//   'missing'  … Production等でmigration 036が未適用(ダミーデータには切り替えず、準備中と表示する)
+//   'error'    … 通信エラー等で判定できない(再試行できる)
+// Productionでは、エラーやmigration未適用でも絶対にデモモードへ切り替えない(実データとダミーの混同を防ぐ)。
 import { supabase } from '@/supabaseClient'
 import { FULL_MASK, addDays, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
 
 const DEMO_FORCE_KEY = 'scheduleDemoForced'
+const PRODUCTION_HOSTS = ['basketball-stats-mu.vercel.app']
 let backendPromise = null
 
+// デモモードを使ってよい環境か(Preview・ローカル開発のみ)
+export function demoAllowed() {
+  const env = import.meta.env.VITE_DEPLOY_ENV
+  // ローカル開発時だけ、本番相当(デモなし)の動作を確認するための切り替え
+  if (import.meta.env.DEV && typeof localStorage !== 'undefined' && localStorage.getItem('scheduleDemoOff') === '1') return false
+  if (env === 'production') return false
+  if (typeof window !== 'undefined' && PRODUCTION_HOSTS.includes(window.location.hostname)) return false
+  if (import.meta.env.DEV || env === 'preview' || env === 'development') return true
+  // ビルド環境が分からない場合は、Vercelの本番以外のデプロイURL(ハッシュ付き・ブランチ別)だけ許可する
+  const host = typeof window !== 'undefined' ? window.location.hostname : ''
+  return /^basketball-stats-(?!git-main-)[a-z0-9-]+-sakumaryoga-rgbs-projects\.vercel\.app$/.test(host)
+}
+
 function demoForced() {
+  if (!demoAllowed()) return false
   try {
     if (new URLSearchParams(window.location.search).get('scheduleDemo') === '1') sessionStorage.setItem(DEMO_FORCE_KEY, '1')
     return sessionStorage.getItem(DEMO_FORCE_KEY) === '1'
@@ -22,20 +40,32 @@ function isMissingRelation(error) {
   return ['PGRST205', '42P01', 'PGRST204', '42703'].includes(error.code) || /does not exist|schema cache/i.test(error.message ?? '')
 }
 
-// 'supabase' | 'demo'
-export function detectScheduleBackend() {
-  if (!backendPromise) {
+export function detectScheduleBackend({ retry = false } = {}) {
+  if (!backendPromise || retry) {
     backendPromise = (async () => {
       if (demoForced()) return 'demo'
-      const [a, g] = await Promise.all([
-        supabase.from('player_availability').select('player_id').limit(1),
-        supabase.from('games').select('start_time').limit(1),
-      ])
-      if (isMissingRelation(a.error) || isMissingRelation(g.error)) return 'demo'
-      return 'supabase'
-    })().catch(() => 'demo')
+      try {
+        const [a, g] = await Promise.all([
+          supabase.from('player_availability').select('player_id').limit(1),
+          supabase.from('games').select('start_time').limit(1),
+        ])
+        if (isMissingRelation(a.error) || isMissingRelation(g.error)) return demoAllowed() ? 'demo' : 'missing'
+        if (a.error || g.error) return 'error'
+        return 'supabase'
+      } catch {
+        return 'error'
+      }
+    })()
+    // 一時的なエラーは次に呼ばれたときに判定し直す
+    backendPromise.then((b) => {
+      if (b === 'error') backendPromise = null
+    })
   }
   return backendPromise
+}
+
+export function isScheduleReady(backend) {
+  return backend === 'supabase' || backend === 'demo'
 }
 
 // --- デモ用の端末内ストア ---

@@ -7,6 +7,11 @@ import { VitePWA } from 'vite-plugin-pwa'
 
 // https://vite.dev/config/
 export default defineConfig({
+  // Vercelのビルド環境('production' | 'preview' | 'development')。ローカルでは空文字。
+  // スケジュール機能のデモモード(ダミーデータ)をPreview・開発環境だけに限定するために使う(src/lib/scheduleApi.js)
+  define: {
+    'import.meta.env.VITE_DEPLOY_ENV': JSON.stringify(process.env.VERCEL_ENV ?? ''),
+  },
   plugins: [
     react(),
     tailwindcss(),

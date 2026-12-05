@@ -15,7 +15,8 @@ import { teamRoster } from '@/lib/roster'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
-import { formatEventTime } from '@/lib/schedule'
+import { formatEventTime, todayStr } from '@/lib/schedule'
+import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { cn } from '@/lib/utils'
 
 // 一覧の行に重ねて表示する参加選手アイコンの最大数。これを超える分は「+N」で示す
@@ -87,8 +88,13 @@ export function Practice({ teamId }) {
   // 初期ロスターにはチームの恒久的なロスターだけを渡す
   const players = useMemo(() => teamRoster(allPlayers), [allPlayers])
   const [scrimmageLineupWarning, setScrimmageLineupWarning] = useState('')
-  // useGamesは日付の新しい順に返すため、先頭5件が直近のワークアウトになる
-  const recentShootingSessions = shootingSessions.slice(0, 5)
+  // useGamesは日付の新しい順に返すため、先頭5件が直近のワークアウトになる。
+  // スケジュール画面で予定として作っただけの未来のシューティング(記録なし)は、予定なのでここには出さない
+  const heldShootingIds = useHeldSessions(shootingSessions)
+  const today = todayStr()
+  const recentShootingSessions = shootingSessions
+    .filter((s) => s.game_date <= today || heldShootingIds.has(s.id))
+    .slice(0, 5)
   // 追加時に選んだだけの選手ではなく、実際にshooting_entriesへ記録がある選手だけを参加者とする
   const summaryByGame = useShootingParticipants(recentShootingSessions.map((s) => s.id))
   const scrimmageScores = useTeamScoresByGame(
