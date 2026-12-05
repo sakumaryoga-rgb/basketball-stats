@@ -73,8 +73,8 @@ export function useAvailability(backend, teamId, from, to, roster) {
 
   const setDays = useCallback(
     (playerId, changes) => {
-      if (!ready || !teamId || !playerId) return
-      queueAvailability(teamId, playerId, changes)
+      if (!ready || !teamId || !playerId) return false
+      return queueAvailability(teamId, playerId, changes)
     },
     [ready, teamId]
   )

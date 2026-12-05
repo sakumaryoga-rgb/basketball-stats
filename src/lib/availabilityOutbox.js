@@ -5,9 +5,13 @@
 //   通信が戻ったときに送り直す
 // - 少し待ってから、変更のあった日の分だけを1回のupsertでまとめて送る
 // - 同じ選手・同じ日を複数端末で同時に編集した場合は、後から保存した方が残る(Last Write Wins)
+// - 入力したときのログインユーザー(匿名セッション)も記録し、そのユーザーのセッションでしか送らない。
+//   セッションが変わった場合(アカウント削除後の再発行など)は前のユーザーの未送信分を破棄する。
+//   チームから退出したときは、そのチームの未送信分を破棄する(discardOutboxForTeam)
+import { supabase } from '@/supabaseClient'
 import { saveAvailability } from '@/lib/scheduleApi'
 
-const STORAGE_KEY = 'scheduleAvailabilityOutbox:v1'
+const STORAGE_KEY = 'scheduleAvailabilityOutbox:v2'
 const SAVE_DELAY_MS = 700
 
 function load() {
@@ -19,7 +23,8 @@ function load() {
   }
 }
 
-const entries = load() // `${teamId}|${playerId}|${date}` -> mask(null=未入力)
+const entries = load() // `${userId}|${teamId}|${playerId}|${date}` -> mask(null=未入力)
+let currentUserId = null
 let backend = null
 let state = 'idle' // 'idle' | 'pending' | 'saving' | 'error'
 let errorMessage = ''
@@ -55,10 +60,39 @@ export function outboxSnapshot() {
 export function pendingForTeam(teamId) {
   const map = new Map()
   for (const [key, mask] of entries) {
-    const i = key.indexOf('|')
-    if (key.slice(0, i) === teamId) map.set(key.slice(i + 1), mask)
+    const [userId, team, playerId, date] = key.split('|')
+    if (userId === currentUserId && team === teamId) map.set(`${playerId}|${date}`, mask)
   }
   return map
+}
+
+// そのチームの未送信分を破棄する(チームから退出したとき)
+export function discardOutboxForTeam(teamId) {
+  for (const key of [...entries.keys()]) if (key.split('|')[1] === teamId) entries.delete(key)
+  revision++
+  persist()
+  if (entries.size === 0 && state !== 'saving') state = 'idle'
+  emit()
+}
+
+// ログインユーザーが変わったら、別のユーザーとして入力された未送信分を破棄する
+function setCurrentUser(userId) {
+  if (currentUserId === userId) return
+  currentUserId = userId
+  if (!userId) return
+  let dropped = false
+  for (const key of [...entries.keys()]) {
+    if (key.split('|')[0] !== userId) {
+      entries.delete(key)
+      dropped = true
+    }
+  }
+  if (dropped) {
+    revision++
+    persist()
+  }
+  emit()
+  if (entries.size > 0) schedule(0)
 }
 
 export function setOutboxBackend(next) {
@@ -73,18 +107,20 @@ function schedule(delay = SAVE_DELAY_MS) {
 }
 
 export function queueAvailability(teamId, playerId, changes) {
-  for (const [date, mask] of Object.entries(changes)) entries.set(`${teamId}|${playerId}|${date}`, mask)
+  if (!currentUserId) return false
+  for (const [date, mask] of Object.entries(changes)) entries.set(`${currentUserId}|${teamId}|${playerId}|${date}`, mask)
   revision++
   persist()
   if (state !== 'saving') state = 'pending'
   errorMessage = ''
   emit()
   schedule()
+  return true
 }
 
 export async function flushOutbox() {
   clearTimeout(timer)
-  if (backend !== 'supabase' && backend !== 'demo') return
+  if ((backend !== 'supabase' && backend !== 'demo') || !currentUserId) return
   if (inFlight) {
     // 送信中なら、終わってから残りを送る
     await inFlight
@@ -98,10 +134,12 @@ export async function flushOutbox() {
     }
     return
   }
-  const batch = new Map(entries)
+  const batch = new Map([...entries].filter(([key]) => key.split('|')[0] === currentUserId))
+  if (batch.size === 0) return
+  const userId = currentUserId
   const byTeam = new Map()
   for (const [key, mask] of batch) {
-    const [teamId, player_id, date] = key.split('|')
+    const [, teamId, player_id, date] = key.split('|')
     if (!byTeam.has(teamId)) byTeam.set(teamId, [])
     byTeam.get(teamId).push({ player_id, date, hour_mask: mask })
   }
@@ -113,7 +151,7 @@ export async function flushOutbox() {
       try {
         await saveAvailability(backend, teamId, changes)
         for (const c of changes) {
-          const key = `${teamId}|${c.player_id}|${c.date}`
+          const key = `${userId}|${teamId}|${c.player_id}|${c.date}`
           // 送信中にさらに変更された日は残して次で送る
           if (entries.get(key) === batch.get(key)) entries.delete(key)
         }
@@ -121,7 +159,7 @@ export async function flushOutbox() {
         console.error('参加可能日時の保存に失敗しました', err)
         // 権限エラー(チームから退出した・選手が削除された等)は送り直しても通らないので破棄する
         if (err?.code === '42501' || err?.code === '23503') {
-          for (const c of changes) entries.delete(`${teamId}|${c.player_id}|${c.date}`)
+          for (const c of changes) entries.delete(`${userId}|${teamId}|${c.player_id}|${c.date}`)
         } else {
           failed = err
         }
@@ -147,6 +185,8 @@ export async function flushOutbox() {
 }
 
 if (typeof window !== 'undefined') {
+  supabase.auth.getSession().then(({ data }) => setCurrentUser(data.session?.user?.id ?? null))
+  supabase.auth.onAuthStateChange((_event, session) => setCurrentUser(session?.user?.id ?? null))
   // 通信が戻った・アプリに戻ってきたら送り直す。アプリを閉じる(裏に回す)直前にも送る
   window.addEventListener('online', () => flushOutbox())
   document.addEventListener('visibilitychange', () => {

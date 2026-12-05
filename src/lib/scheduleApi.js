@@ -146,14 +146,32 @@ export async function fetchAvailability(backend, teamId, from, to, rosterIds) {
     }
     return rows
   }
-  const { data, error } = await supabase
-    .from('player_availability')
-    .select('player_id, date, hour_mask')
-    .eq('team_id', teamId)
-    .gte('date', from)
-    .lte('date', to)
-  if (error) throw error
-  return (data ?? []).filter((r) => r.hour_mask != null)
+  return fetchAllPages((rangeFrom, rangeTo) =>
+    supabase
+      .from('player_availability')
+      .select('player_id, date, hour_mask')
+      .eq('team_id', teamId)
+      .gte('date', from)
+      .lte('date', to)
+      .not('hour_mask', 'is', null)
+      .order('date')
+      .order('player_id')
+      .range(rangeFrom, rangeTo)
+  )
+}
+
+// Supabase(PostgREST)は1回の取得件数に上限(既定1000行)があるため、上限に達したら続きを取得する。
+// 選手が多いチームの月間カレンダーでも、一部の選手の分が欠けて人数が少なく表示されないようにする
+const PAGE_SIZE = 1000
+async function fetchAllPages(makeQuery) {
+  const rows = []
+  for (let page = 0; page < 100; page++) {
+    const { data, error } = await makeQuery(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1)
+    if (error) throw error
+    rows.push(...(data ?? []))
+    if (!data || data.length < PAGE_SIZE) break
+  }
+  return rows
 }
 
 // changes: [{ player_id, date, hour_mask(null=未入力) }]。変更した日の分だけを1回で保存する
@@ -225,13 +243,17 @@ export async function fetchAttendance(backend, teamId, events, rosterIds) {
     }
     return rows
   }
-  const { data, error } = await supabase
-    .from('practice_attendance')
-    .select('game_id, player_id, response, schedule_key')
-    .eq('team_id', teamId)
-    .in('game_id', ids)
-  if (error) throw error
-  return (data ?? []).filter((r) => r.response)
+  return fetchAllPages((rangeFrom, rangeTo) =>
+    supabase
+      .from('practice_attendance')
+      .select('game_id, player_id, response, schedule_key')
+      .eq('team_id', teamId)
+      .in('game_id', ids)
+      .not('response', 'is', null)
+      .order('game_id')
+      .order('player_id')
+      .range(rangeFrom, rangeTo)
+  )
 }
 
 export async function saveAttendance(backend, teamId, event, playerId, response) {
@@ -248,14 +270,14 @@ export async function saveAttendance(backend, teamId, event, playerId, response)
   if (error) throw error
 }
 
-// --- Realtime(本番DBのときだけ。スケジュール画面を開いている間だけ購読する) ---
-
+// --- 他端末の変更の反映 ---
+// 参加可能日時・出欠のテーブルはRealtimeに登録しない(DELETEイベントがRLSで絞り込まれず、他チームへ
+// 主キーが配信されうるため)。練習予定(games)の変更だけは既存のRealtimeで受け取り、参加可能日時・出欠は
+// 画面を開いたとき・アプリに戻ったとき・保存したとき・SCHEDULE画面を開いている間の一定間隔で取り直す。
 export function subscribeSchedule(backend, teamId, onChange) {
   if (backend !== 'supabase' || !teamId) return () => {}
   const channel = supabase
-    .channel(`schedule-${teamId}-${Math.random().toString(36).slice(2)}`)
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'player_availability', filter: `team_id=eq.${teamId}` }, () => onChange('availability'))
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'practice_attendance', filter: `team_id=eq.${teamId}` }, () => onChange('attendance'))
+    .channel(`schedule-games-${teamId}-${Math.random().toString(36).slice(2)}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'games', filter: `team_id=eq.${teamId}` }, () => onChange('events'))
     .subscribe()
   return () => supabase.removeChannel(channel)

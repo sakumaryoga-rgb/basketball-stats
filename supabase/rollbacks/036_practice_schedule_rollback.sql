@@ -4,6 +4,9 @@
 
 begin;
 
+set local lock_timeout = '5s';
+
+-- 036の初期版ではRealtimeに登録していたため、念のため登録されていれば外す
 do $$
 begin
   if exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'player_availability') then
@@ -18,9 +21,11 @@ $$;
 drop table if exists practice_attendance;
 drop table if exists player_availability;
 
-drop function if exists public.schedule_touch_updated_at();
-drop function if exists public.is_team_practice_game(uuid, uuid);
-drop function if exists public.is_team_regular_player(uuid, uuid);
+drop function if exists app_private.schedule_touch_updated_at();
+drop function if exists app_private.is_team_practice_game(uuid, uuid);
+drop function if exists app_private.is_team_regular_player(uuid, uuid);
+-- 036で作ったスキーマ。他のオブジェクトが入っている場合は消さずに失敗する(restrict)
+drop schema if exists app_private;
 
 alter table games drop constraint if exists games_practice_time_order;
 alter table games drop column if exists end_time;

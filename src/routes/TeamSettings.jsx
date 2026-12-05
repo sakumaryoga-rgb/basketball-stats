@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeftRight, ChevronDown, LogOut, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
+import { discardOutboxForTeam } from '@/lib/availabilityOutbox'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
 import { useGames } from '@/hooks/useGames'
@@ -393,6 +394,8 @@ export function TeamSettings({ team, teams = [], onTeamUpdated, onSwitchTeam }) 
       console.error('チームの退出に失敗しました', error)
       return
     }
+    // このチームのスケジュールの未送信分は送れなくなるので破棄する
+    discardOutboxForTeam(leavingTeamId)
     setConfirmLeave(false)
     await onTeamUpdated()
   }

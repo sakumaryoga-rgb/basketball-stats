@@ -123,17 +123,34 @@ export function PracticeSchedule({ teamId }) {
   const [selectedCell, setSelectedCell] = useState(null)
   const [create, setCreate] = useState(null) // { type: 'practice'|'shooting', defaults }
 
-  // 複数端末での入力を反映する(本番DBのときだけ。画面を開いている間だけ購読)
   const { refresh: refreshAvailability } = availability
   const { refresh: refreshAttendance } = attendance
+  // 他端末の入力を反映する: 練習予定はRealtime、参加可能日時・出欠はアプリに戻ったときと、
+  // 画面を表示している間30秒ごとに取り直す(Realtimeで他チームの情報が配信されないようにするため)
+  useEffect(() => {
+    if (!ready) return
+    const reload = () => {
+      if (document.visibilityState !== 'visible') return
+      refreshAvailability()
+      refreshAttendance()
+      refreshEvents()
+    }
+    const timer = setInterval(reload, 30000)
+    document.addEventListener('visibilitychange', reload)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', reload)
+    }
+  }, [ready, refreshAvailability, refreshAttendance, refreshEvents])
+
+  // 練習予定の変更(本番DBのときだけ。画面を開いている間だけ購読)
   useEffect(
     () =>
-      subscribeSchedule(backend, teamId, (what) => {
-        if (what === 'availability') refreshAvailability()
-        else if (what === 'attendance') refreshAttendance()
-        else refreshEvents()
+      subscribeSchedule(backend, teamId, () => {
+        refreshEvents()
+        refreshAttendance()
       }),
-    [backend, teamId, refreshAvailability, refreshAttendance, refreshEvents]
+    [backend, teamId, refreshAttendance, refreshEvents]
   )
 
   // 初回: メンバー未選択なら選択シートを開く
