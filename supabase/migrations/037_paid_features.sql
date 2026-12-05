@@ -20,6 +20,8 @@
 --   ・テスト環境(Stripeテストモード)と本番(ライブモード)の記録は mode 列で分け、利用権限として有効にする
 --     モードは billing_settings.entitlement_mode(本番DBでは live)だけ。
 --   ・有料契約が終わっていないチームは削除できない(DBのトリガーで防ぐ)。契約・決済の記録はチーム削除後も残す。
+--   ・チームの属性(team_attributes)として「開発・テスト専用チーム」を無料開放とは別に管理する。
+--     管理ダッシュボードの利用状況の集計は、テスト専用チームを含む/含まないを切り替えられる(admin_usage_metrics 等)。
 --
 -- 全体を1つのトランザクションで実行する。途中で失敗した場合は何も変更されず、036の状態(誰も利用できない)のまま。
 
@@ -250,6 +252,15 @@ create table if not exists admin_audit_logs (
 );
 create index if not exists idx_admin_audit_logs_created on admin_audit_logs(created_at desc);
 
+-- チームの属性(運営者が管理)。「開発・テスト専用チーム」は無料開放(team_feature_grants)とは別の概念で、
+-- 利用状況の集計から除外するかどうかの判断に使う。チームIDで管理する(チーム名には依存しない)
+create table if not exists team_attributes (
+  team_id uuid primary key references teams(id) on delete cascade,
+  is_test_team boolean not null default false,
+  note text,
+  updated_at timestamptz not null default now()
+);
+
 -- ---------------------------------------------------------------------------
 -- 権限: 課金関連テーブルはservice_role(サーバーAPI)だけ。RLSを有効にし、一般ユーザー向けのポリシーは作らない
 -- ---------------------------------------------------------------------------
@@ -258,7 +269,7 @@ declare t text;
 begin
   foreach t in array array['billing_settings', 'paid_features', 'feature_prices', 'team_feature_grants', 'billing_customers',
                            'billing_checkout_sessions', 'team_subscriptions', 'billing_payments', 'billing_refunds',
-                           'billing_fee_records', 'stripe_webhook_events', 'admin_audit_logs']
+                           'billing_fee_records', 'stripe_webhook_events', 'admin_audit_logs', 'team_attributes']
   loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on table public.%I from public, anon, authenticated', t);
@@ -513,6 +524,84 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke all on function public.billing_team_feature_active(uuid, text) from public, anon, authenticated;
 grant execute on function public.billing_team_feature_active(uuid, text) to service_role;
+
+-- ---------------------------------------------------------------------------
+-- 管理ダッシュボードの利用状況(開発・テスト専用チームを含む/含まないを切り替えられる)。service_role専用
+-- ---------------------------------------------------------------------------
+create or replace function public.admin_usage_metrics(
+  p_exclude_test boolean, p_day_start timestamptz, p_since_7d timestamptz, p_since_30d timestamptz,
+  p_since_60d timestamptz, p_month_start timestamptz, p_prev_since timestamptz, p_prev_until timestamptz
+) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  with test as (
+    select a.team_id from public.team_attributes a where p_exclude_test and a.is_test_team
+  ),
+  pv as (
+    select v.user_id, v.team_id, v.created_at from public.page_views v
+     where v.team_id is null or v.team_id not in (select team_id from test)
+  ),
+  g as (
+    select x.game_type from public.games x where x.team_id not in (select team_id from test)
+  )
+  select jsonb_build_object(
+    'excludedTestTeams', (select count(*) from test),
+    'totalTeams', (select count(*) from public.teams t where t.id not in (select team_id from test)),
+    'activeTeams30d', (select count(distinct team_id) from pv where team_id is not null and created_at >= p_since_30d),
+    'activeTeams30dPrev', (select count(distinct team_id) from pv where team_id is not null and created_at >= p_since_60d and created_at < p_since_30d),
+    'teamMemberUserCount', (select count(distinct m.user_id) from public.team_members m where m.team_id not in (select team_id from test)),
+    'dau', (select count(distinct user_id) from pv where created_at >= p_day_start),
+    'wau', (select count(distinct user_id) from pv where created_at >= p_since_7d),
+    'mau', (select count(distinct user_id) from pv where created_at >= p_month_start),
+    'mauPrev', (select count(distinct user_id) from pv where created_at >= p_prev_since and created_at < p_prev_until),
+    'pvTotal', (select count(*) from pv),
+    'pvMonth', (select count(*) from pv where created_at >= p_month_start),
+    'pvMonthPrev', (select count(*) from pv where created_at >= p_prev_since and created_at < p_prev_until),
+    'pv7d', (select count(*) from pv where created_at >= p_since_7d),
+    'totalPlayers', (select count(*) from public.players p where p.guest_game_id is null and p.team_id not in (select team_id from test)),
+    'officialGames', (select count(*) from g where game_type = 'official'),
+    'practiceGames', (select count(*) from g where game_type = 'practice'),
+    'shootingGames', (select count(*) from g where game_type = 'shooting')
+  );
+$$;
+revoke all on function public.admin_usage_metrics(boolean, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz) from public, anon, authenticated;
+grant execute on function public.admin_usage_metrics(boolean, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz) to service_role;
+
+-- 推移グラフ用(granularityはAPI側で許可リストに限定している)
+create or replace function public.admin_usage_series(p_since timestamptz, p_granularity text, p_exclude_test boolean)
+returns jsonb
+language sql stable security definer set search_path = '' as $$
+  with test as (
+    select a.team_id from public.team_attributes a where p_exclude_test and a.is_test_team
+  ),
+  pv as (
+    select v.user_id, v.team_id, v.path, v.created_at from public.page_views v
+     where v.created_at >= p_since and (v.team_id is null or v.team_id not in (select team_id from test))
+  ),
+  g as (
+    select x.game_type, x.created_at from public.games x
+     where x.created_at >= p_since and x.team_id not in (select team_id from test)
+       and not (
+         x.game_type in ('practice', 'shooting') and x.status = 'scheduled'
+         and not exists (select 1 from public.stat_events e where e.game_id = x.id)
+         and not exists (select 1 from public.shooting_entries s where s.game_id = x.id)
+       )
+  )
+  select jsonb_build_object(
+    'activeUsers', coalesce((select jsonb_agg(r order by r.bucket) from (
+        select date_trunc(p_granularity, created_at at time zone 'Asia/Tokyo')::date as bucket, count(distinct user_id) as count
+          from pv group by 1) r), '[]'::jsonb),
+    'pageViews', coalesce((select jsonb_agg(r order by r.bucket) from (
+        select date_trunc(p_granularity, created_at at time zone 'Asia/Tokyo')::date as bucket, count(*) as count
+          from pv group by 1) r), '[]'::jsonb),
+    'gamesByType', coalesce((select jsonb_agg(r order by r.bucket) from (
+        select date_trunc(p_granularity, created_at at time zone 'Asia/Tokyo')::date as bucket, game_type, count(*) as count
+          from g group by 1, 2) r), '[]'::jsonb),
+    'pvByPage', coalesce((select jsonb_agg(r order by r.count desc) from (
+        select path, count(*) as count from pv group by 1) r), '[]'::jsonb)
+  );
+$$;
+revoke all on function public.admin_usage_series(timestamptz, text, boolean) from public, anon, authenticated;
+grant execute on function public.admin_usage_series(timestamptz, text, boolean) to service_role;
 
 -- ---------------------------------------------------------------------------
 -- 有料契約が終わっていないチームは削除できない(画面だけでなくDBで防ぐ。Stripeで請求が続く状態を作らない)

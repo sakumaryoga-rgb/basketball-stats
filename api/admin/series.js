@@ -44,6 +44,17 @@ export default async function handler(req, res) {
   const since = daysAgoIso(days)
 
   try {
+    // 開発・テスト専用チームを除外した推移(既定は除外。?includeTest=1 で含める)。集計関数が無い環境は従来どおり
+    const excludeTest = req.query?.includeTest !== '1'
+    try {
+      const filtered = await rpc('admin_usage_series', { p_since: since, p_granularity: granularity, p_exclude_test: excludeTest })
+      if (filtered && typeof filtered === 'object' && 'activeUsers' in filtered) {
+        res.status(200).json({ period, granularity, excludeTest, ...filtered })
+        return
+      }
+    } catch (err) {
+      console.warn('テスト専用チームを除外した推移は利用できません(migration 037 未適用)', err?.message)
+    }
     const [activeUsers, pageViews, gamesByType, pvByPage] = await Promise.all([
       safe(rpc('admin_active_users_series', { since, granularity }), 'アクティブユーザー推移'),
       safe(rpc('admin_page_views_series', { since, granularity }), 'PV推移'),

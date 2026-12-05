@@ -12,10 +12,11 @@ select
 select n.nspname, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
  where p.proname in ('get_team_entitlements', 'get_my_billing_contracts', 'billing_upsert_subscription',
                      'billing_claim_webhook_event', 'billing_finish_webhook_event', 'billing_team_feature_active',
-                     'team_feature_active', 'subscription_access_until', 'prevent_team_delete_with_billing');
+                     'team_feature_active', 'subscription_access_until', 'prevent_team_delete_with_billing',
+                     'admin_usage_metrics', 'admin_usage_series');
 select tablename from pg_tables where schemaname = 'public'
  and tablename in ('billing_settings', 'feature_prices', 'team_feature_grants', 'billing_customers', 'billing_checkout_sessions',
-                   'billing_payments', 'billing_refunds', 'billing_fee_records', 'stripe_webhook_events');
+                   'billing_payments', 'billing_refunds', 'billing_fee_records', 'stripe_webhook_events', 'team_attributes');
 
 -- 3. 036時点で誰もスケジュール機能を使えていないこと(期待: 0 / 0。RESTRICTIVEポリシーで止まっているため、
 --    行があっても一般ユーザーからは見えない。ここではpostgres権限で件数だけ確認する)

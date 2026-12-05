@@ -321,11 +321,13 @@ export function AdminDashboard() {
   const [period, setPeriod] = useState('30d')
   const [series, setSeries] = useState(null)
   const [seriesLoading, setSeriesLoading] = useState(false)
+  // 開発・テスト専用チームを集計に含めるか(既定は含めない=実際の利用状況)
+  const [includeTest, setIncludeTest] = useState(false)
 
   async function loadDashboard() {
     setStatus('loading')
     try {
-      const res = await fetch('/api/admin/dashboard', { credentials: 'include' })
+      const res = await fetch(`/api/admin/dashboard${includeTest ? '?includeTest=1' : ''}`, { credentials: 'include' })
       if (res.status === 401) {
         setStatus('needs-login')
         return
@@ -346,7 +348,7 @@ export function AdminDashboard() {
   async function loadSeries(selectedPeriod) {
     setSeriesLoading(true)
     try {
-      const res = await fetch(`/api/admin/series?period=${selectedPeriod}`, { credentials: 'include' })
+      const res = await fetch(`/api/admin/series?period=${selectedPeriod}${includeTest ? '&includeTest=1' : ''}`, { credentials: 'include' })
       if (res.ok) setSeries(await res.json())
     } catch {
       // グラフ取得失敗時は直前のseriesを保持し、各チャートは空データ扱いで表示を続ける
@@ -357,12 +359,13 @@ export function AdminDashboard() {
 
   useEffect(() => {
     loadDashboard()
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [includeTest])
 
   useEffect(() => {
     if (status === 'ready') loadSeries(period)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, period])
+  }, [status, period, includeTest])
 
   async function handleLogout() {
     await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' })
@@ -409,9 +412,26 @@ export function AdminDashboard() {
         ))}
       </nav>
 
-      {tab === 'features' && <FeaturesTab />}
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={includeTest}
+          onChange={(e) => setIncludeTest(e.target.checked)}
+          className="size-4"
+        />
+        開発・テスト専用チームのデータも集計に含める
+        <span className="text-xs text-muted-foreground">
+          {data?.testFilter?.available === false
+            ? '(migration 037の適用後に切り替えられます。現在は全チームの集計)'
+            : includeTest
+              ? '(含めて集計中)'
+              : `(除外して集計中${data?.testFilter?.excludedTestTeams != null ? `・${data.testFilter.excludedTestTeams}チーム` : ''})`}
+        </span>
+      </label>
+
+      {tab === 'features' && <FeaturesTab includeTest={includeTest} />}
       {tab === 'contracts' && <ContractsTab />}
-      {tab === 'revenue' && <RevenueTab />}
+      {tab === 'revenue' && <RevenueTab includeTest={includeTest} />}
       {tab === 'teams' && <TeamsTab />}
       {tab === 'webhooks' && <WebhooksTab />}
       {tab === 'audit' && <AuditTab />}

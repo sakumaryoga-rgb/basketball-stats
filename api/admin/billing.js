@@ -18,7 +18,6 @@ import {
 } from '../_lib/admin-shared.js'
 import {
   BillingError,
-  assertBillingWritable,
   assertModeMatchesDb,
   billingSettings,
   isPreviewOnProductionDb,
@@ -82,29 +81,39 @@ function grantActive(g, now = Date.now()) {
   return !g.revoked_at && new Date(g.starts_at).getTime() <= now && (!g.expires_at || new Date(g.expires_at).getTime() > now)
 }
 
+// 開発・テスト専用チームのID
+async function testTeamIds() {
+  const rows = await sbSelectAll('team_attributes', 'select=team_id&is_test_team=eq.true')
+  return new Set(rows.map((r) => r.team_id))
+}
+
 async function currentMode() {
   return stripeMode() ?? (await billingSettings()).entitlement_mode
 }
 
 // --- 読み取り ---
 
-async function viewFeatures() {
+async function viewFeatures(query) {
   const mode = await currentMode()
-  const [features, prices, subs, grants, payments] = await Promise.all([
+  const excludeTest = query.includeTest !== '1'
+  const [features, prices, subs, grants, payments, testIds] = await Promise.all([
     sbOrThrow('/rest/v1/paid_features?select=*&order=sort_order,key'),
     sbOrThrow(`/rest/v1/feature_prices?select=*&order=created_at.desc`),
     sbSelectAll('team_subscriptions', `select=feature_key,status,access_until,cancel_at_period_end,is_duplicate,unit_amount&mode=eq.${mode}`),
-    sbSelectAll('team_feature_grants', 'select=feature_key,grant_type,starts_at,expires_at,revoked_at'),
+    sbSelectAll('team_feature_grants', 'select=team_id,feature_key,grant_type,starts_at,expires_at,revoked_at'),
     sbSelectAll('billing_payments', `select=feature_key,amount_paid,refunded_amount,status&mode=eq.${mode}`),
+    testTeamIds(),
   ])
   return {
     mode,
+    excludeTest,
     stripeConfigured: !!stripeMode(),
     previewReadonly: isPreviewOnProductionDb(),
     features: features.map((f) => {
       const fs = subs.filter((s) => s.feature_key === f.key)
       const usable = fs.filter((s) => ['active', 'cancel_scheduled', 'payment_failed'].includes(subscriptionState(s)))
-      const fg = grants.filter((g) => g.feature_key === f.key && grantActive(g))
+      const fgAll = grants.filter((g) => g.feature_key === f.key && grantActive(g))
+      const fg = excludeTest ? fgAll.filter((g) => !testIds.has(g.team_id)) : fgAll
       const fp = payments.filter((p) => p.feature_key === f.key && p.status === 'paid')
       return {
         ...f,
@@ -113,6 +122,7 @@ async function viewFeatures() {
         mrr: usable.reduce((a, s) => a + s.unit_amount, 0),
         developerTeams: fg.filter((g) => g.grant_type === 'developer').length,
         complimentaryTeams: fg.filter((g) => g.grant_type === 'complimentary').length,
+        testTeamsWithAccess: new Set(fgAll.filter((g) => testIds.has(g.team_id)).map((g) => g.team_id)).size,
         grossRevenue: fp.reduce((a, p) => a + p.amount_paid, 0),
         refunds: fp.reduce((a, p) => a + (p.refunded_amount ?? 0), 0),
       }
@@ -138,6 +148,7 @@ async function viewContracts(query) {
     sbSelectAll('team_feature_grants', 'select=*&order=created_at.desc'),
   ])
   const teams = await teamMap([...subs.map((s) => s.team_id), ...grants.map((g) => g.team_id)])
+  const testIds = await testTeamIds()
   const rows = []
   for (const s of subs) {
     const t = teams.get(s.team_id)
@@ -160,6 +171,7 @@ async function viewContracts(query) {
       stripe_url: stripeDashboardUrl(mode, 'subscriptions', s.stripe_subscription_id),
       last_synced_at: s.last_synced_at,
       has_grant: grants.some((g) => g.team_id === s.team_id && g.feature_key === s.feature_key && grantActive(g)),
+      is_test_team: testIds.has(s.team_id),
     })
   }
   for (const g of grants) {
@@ -177,6 +189,7 @@ async function viewContracts(query) {
       access_until: g.expires_at,
       reason: g.reason,
       revoked_at: g.revoked_at,
+      is_test_team: testIds.has(g.team_id),
     })
   }
   const q = (query.q || '').trim().toLowerCase()
@@ -208,8 +221,10 @@ async function viewContract(query) {
   }
 }
 
-async function viewRevenue() {
+async function viewRevenue(query) {
   const mode = await currentMode()
+  const excludeTest = query.includeTest !== '1'
+  const testIds = await testTeamIds()
   const [payments, refunds, fees, subs, grants, teamsCount] = await Promise.all([
     sbSelectAll('billing_payments', `select=*&mode=eq.${mode}`),
     sbSelectAll('billing_refunds', `select=*&mode=eq.${mode}`),
@@ -248,7 +263,8 @@ async function viewRevenue() {
   const now = Date.now()
   const usableSubs = subs.filter((s) => ['active', 'cancel_scheduled', 'payment_failed'].includes(subscriptionState(s, now)))
   const paidTeamIds = new Set(usableSubs.map((s) => s.team_id).filter(Boolean))
-  const activeGrants = grants.filter((g) => grantActive(g, now))
+  // 開発・テスト専用チームは(除外する設定のとき)チーム数の集計から外す。売上・MRRは実際の有料契約だけで、もともと無料開放は含まない
+  const activeGrants = grants.filter((g) => grantActive(g, now) && !(excludeTest && testIds.has(g.team_id)))
   const devTeams = new Set(activeGrants.filter((g) => g.grant_type === 'developer').map((g) => g.team_id))
   const compTeams = new Set(activeGrants.filter((g) => g.grant_type === 'complimentary').map((g) => g.team_id))
   // 開発者・特別無料開放のみのチーム(有料契約がない)は有料契約数・MRRに含めない
@@ -308,9 +324,11 @@ async function viewRevenue() {
     newThisMonth,
     canceledThisMonth,
     churnRate: paidAtMonthStart ? canceledThisMonth / paidAtMonthStart : null,
-    totalTeams: teamsCount,
-    freeTeams: Math.max(0, teamsCount - paidTeamIds.size - devOnly - compOnly),
-    conversionRate: teamsCount ? paidTeamIds.size / teamsCount : null,
+    excludeTest,
+    testTeams: testIds.size,
+    totalTeams: excludeTest ? Math.max(0, teamsCount - testIds.size) : teamsCount,
+    freeTeams: Math.max(0, (excludeTest ? teamsCount - [...testIds].filter((id) => !paidTeamIds.has(id)).length : teamsCount) - paidTeamIds.size - devOnly - compOnly),
+    conversionRate: teamsCount ? paidTeamIds.size / (excludeTest ? Math.max(1, teamsCount - testIds.size) : teamsCount) : null,
     paymentFailures: subs.filter((s) => s.status === 'past_due' || s.status === 'unpaid').length,
     failedInvoicesThisMonth: payments.filter((p) => p.status === 'payment_failed' && jstMonthKey(p.updated_at) === thisMonth).length,
     series: {
@@ -337,11 +355,12 @@ async function viewTeams(query) {
   const ids = teams.map((t) => t.id)
   if (ids.length === 0) return { teams: [] }
   const mode = await currentMode()
-  const [members, grants, subs, features] = await Promise.all([
+  const [members, grants, subs, features, attrs] = await Promise.all([
     sbOrThrow(`/rest/v1/team_members?select=team_id&team_id=in.(${ids.join(',')})`),
     sbOrThrow(`/rest/v1/team_feature_grants?select=*&team_id=in.(${ids.join(',')})&order=created_at.desc`),
     sbOrThrow(`/rest/v1/team_subscriptions?select=*&mode=eq.${mode}&team_id=in.(${ids.join(',')})`),
     sbOrThrow('/rest/v1/paid_features?select=key,name,service_enabled&order=sort_order'),
+    sbOrThrow(`/rest/v1/team_attributes?select=*&team_id=in.(${ids.join(',')})`),
   ])
   return {
     features,
@@ -351,6 +370,8 @@ async function viewTeams(query) {
       return {
         ...t,
         memberCount: members.filter((m) => m.team_id === t.id).length,
+        is_test_team: !!attrs.find((a) => a.team_id === t.id)?.is_test_team,
+        attribute_note: attrs.find((a) => a.team_id === t.id)?.note ?? null,
         grants: tg.map((g) => ({ ...g, active: grantActive(g) })),
         subscriptions: ts.map((s) => ({ id: s.id, feature_key: s.feature_key, state: subscriptionState(s), access_until: s.access_until })),
         activeFeatures: features
@@ -595,6 +616,24 @@ async function doAction(action, b, audit) {
       await audit({ action, after_value: { days, imported } })
       return { ok: true, imported }
     }
+    case 'set_test_team': {
+      // 開発・テスト専用チームの指定・解除(無料開放とは別。利用状況の集計から除外するかどうかに使う)
+      const team = await teamInfo(b.team_id)
+      const before = (await sbOrThrow(`/rest/v1/team_attributes?select=*&team_id=eq.${team.id}`))?.[0] ?? null
+      await sbOrThrow('/rest/v1/team_attributes?on_conflict=team_id', {
+        method: 'POST',
+        headers: { prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: [{ team_id: team.id, is_test_team: !!b.is_test_team, note: b.note ?? before?.note ?? null, updated_at: new Date().toISOString() }],
+      })
+      await audit({
+        action: b.is_test_team ? 'set_test_team' : 'unset_test_team',
+        target_team_id: team.id,
+        target_team_name: team.name,
+        before_value: before ? { is_test_team: before.is_test_team } : { is_test_team: false },
+        after_value: { is_test_team: !!b.is_test_team },
+      })
+      return { ok: true }
+    }
     case 'reassign_owner': {
       // 契約者の引き継ぎ(本人確認は運営者が問い合わせ等で行ったうえで実施する)
       if (!UUID.test(b.subscription_id || '') || !UUID.test(b.new_owner_user_id || '')) throw new BillingError(400, '指定が正しくありません')
@@ -639,7 +678,10 @@ export default async function handler(req, res) {
       return
     }
     if (!isSameOriginAdminRequest(req)) throw new BillingError(403, '不正な要求です(CSRF対策により拒否しました)')
-    assertBillingWritable()
+    // 本番DBにつながったPreviewでも、無料開放・テスト専用の指定などの利用権限の操作はできる(Tokyo Cometsでの検証のため)。
+    // Stripeに関わる操作は、キーのモード(テスト)と本番DBの設定(live)の不一致で必ず拒否される(assertModeMatchesDb)。
+    // Previewからの操作は操作履歴に「admin(preview)」として残す
+    const actor = isPreviewOnProductionDb() ? 'admin(preview)' : 'admin'
     const action = req.query?.action
     const b = body(req)
     if (typeof b.reason !== 'string' || b.reason.trim().length < 2) throw new BillingError(400, '操作の理由を入力してください')
@@ -649,10 +691,10 @@ export default async function handler(req, res) {
     }
     // 更新APIの回数制限(直近1分の操作履歴の件数で判定)
     const since = new Date(Date.now() - 60 * 1000).toISOString()
-    const recentCount = await sbCount('admin_audit_logs', `created_at=gte.${since}&actor=eq.admin`)
+    const recentCount = await sbCount('admin_audit_logs', `created_at=gte.${since}&actor=like.admin*`)
     if (recentCount >= WRITE_LIMIT_PER_MIN) throw new BillingError(429, '短時間に操作が集中しています。1分ほど待ってから再度お試しください')
     const ipHash = hashIpForAdmin(getClientIp(req))
-    const audit = (entry) => writeAuditLog({ ...entry, reason: b.reason.trim(), actor_ip_hash: ipHash })
+    const audit = (entry) => writeAuditLog({ ...entry, actor, reason: b.reason.trim(), actor_ip_hash: ipHash })
     res.status(200).json(await doAction(action, b, audit))
   } catch (err) {
     sendError(res, err)

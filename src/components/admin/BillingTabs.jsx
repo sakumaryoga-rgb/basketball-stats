@@ -60,9 +60,13 @@ function EnvNotice({ data }) {
   )
 }
 
+function TestBadge() {
+  return <span className="inline-flex shrink-0 rounded-full bg-orange-500/15 px-2 py-0.5 text-[11px] font-bold text-orange-700 dark:text-orange-300">開発・テスト専用</span>
+}
+
 // ---------------------------------------------------------------- 有料機能
-export function FeaturesTab() {
-  const { data, error, loading, reload } = useAdminView('features')
+export function FeaturesTab({ includeTest = false }) {
+  const { data, error, loading, reload } = useAdminView('features', includeTest ? { includeTest: '1' } : {})
   const [dialog, setDialog] = useState(null)
   const [newPrice, setNewPrice] = useState('')
   const [grace, setGrace] = useState('')
@@ -79,7 +83,7 @@ export function FeaturesTab() {
               <div className="grid grid-cols-2 gap-2 md:grid-cols-6">
                 <Stat label="有料契約チーム" value={f.paidTeams} />
                 <Stat label="開発者無料開放" value={f.developerTeams} />
-                <Stat label="特別無料開放" value={f.complimentaryTeams} />
+                <Stat label="特別無料開放" value={f.complimentaryTeams} sub={data.excludeTest && f.testTeamsWithAccess ? `テスト専用チーム${f.testTeamsWithAccess}件は除外` : undefined} />
                 <Stat label="MRR" value={yen(f.mrr)} />
                 <Stat label="累計売上" value={yen(f.grossRevenue)} />
                 <Stat label="累計返金" value={yen(f.refunds)} />
@@ -298,7 +302,7 @@ export function ContractsTab() {
                     </div>
                   </td>
                   <td className="p-2">{r.feature_key}</td>
-                  <td className="p-2"><div className="flex flex-col gap-1"><StateBadge state={r.state} />{r.has_grant && <StateBadge state="complimentary" />}</div></td>
+                  <td className="p-2"><div className="flex flex-col gap-1"><StateBadge state={r.state} />{r.has_grant && <StateBadge state="complimentary" />}{r.is_test_team && <TestBadge />}</div></td>
                   <td className="p-2 text-right tabular-nums">{r.kind === 'subscription' ? yen(r.unit_amount) : '¥0'}</td>
                   <td className="p-2">{fmtDate(r.started_at ?? r.starts_at)}</td>
                   <td className="p-2">{r.kind === 'subscription' && r.state === 'active' ? fmtDate(r.current_period_end) : '-'}</td>
@@ -318,8 +322,8 @@ export function ContractsTab() {
 }
 
 // ---------------------------------------------------------------- 売上
-export function RevenueTab() {
-  const { data, error, loading, reload } = useAdminView('revenue')
+export function RevenueTab({ includeTest = false }) {
+  const { data, error, loading, reload } = useAdminView('revenue', includeTest ? { includeTest: '1' } : {})
   const [dialog, setDialog] = useState(null)
   const composition = useMemo(
     () =>
@@ -340,7 +344,10 @@ export function RevenueTab() {
     <ViewState loading={loading} error={error} data={data}>
       {data && !data.notMigrated && (
         <div className="flex flex-col gap-3">
-          <p className="text-xs text-muted-foreground">{data.note} 集計は日本時間({data.timezone})。「未取得」はStripeから実績値を取り込めていない項目です(0円ではありません)。</p>
+          <p className="text-xs text-muted-foreground">
+            {data.note} 集計は日本時間({data.timezone})。「未取得」はStripeから実績値を取り込めていない項目です(0円ではありません)。
+            チーム数は開発・テスト専用チーム({data.testTeams}件)を{data.excludeTest ? '除外' : '含めて'}集計しています。無料開放だけのチームは売上・有料契約数・MRRに含めません。
+          </p>
           <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
             <Stat label={`当月売上(${m.key})`} value={yen(m.gross)} sub={`${m.count}件`} />
             <Stat label={`前月売上(${p.key})`} value={yen(p.gross)} sub={`前月比 ${mom}`} />
@@ -465,6 +472,27 @@ export function TeamsTab() {
               right={<span className="text-xs text-muted-foreground">メンバー {t.memberCount}人・作成 {fmtDate(t.created_at)}</span>}
             >
               <p className="break-all text-xs text-muted-foreground">team ID: {t.id}</p>
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2 text-sm">
+                <span className="font-medium">チームの区分:</span>
+                {t.is_test_team ? <TestBadge /> : <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-bold">通常チーム(実運用)</span>}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="ml-auto"
+                  onClick={() =>
+                    setDialog({
+                      title: t.is_test_team ? `「${t.name}」の開発・テスト専用の指定を解除` : `「${t.name}」を開発・テスト専用チームに指定`,
+                      description: t.is_test_team
+                        ? '解除すると、このチームのデータが利用状況の集計に含まれるようになります。無料開放には影響しません。'
+                        : '指定すると、利用状況の集計(既定)からこのチームのデータを除外します。無料開放には影響しません。',
+                      action: 'set_test_team',
+                      payload: { team_id: t.id, is_test_team: !t.is_test_team },
+                    })
+                  }
+                >
+                  {t.is_test_team ? '指定を解除' : '開発・テスト専用に指定'}
+                </Button>
+              </div>
               <p className="text-sm">
                 現在利用できる機能:{' '}
                 {t.activeFeatures.length ? t.activeFeatures.map((k) => data.features.find((f) => f.key === k)?.name ?? k).join('、') : <span className="text-muted-foreground">なし</span>}
@@ -562,6 +590,7 @@ const ACTION_LABEL = {
   revoke_developer: '開発者チームの指定を解除', revoke_complimentary: '特別無料開放の解除', update_grant_expiry: '無料開放の期限変更',
   resync_subscription: '契約の再同期', reprocess_event: 'Webhookの再処理', sync_fees: '手数料の同期', reassign_owner: '契約者の引き継ぎ',
   auto_cancel_duplicate_subscription: '二重契約の自動解約',
+  set_test_team: '開発・テスト専用チームに指定', unset_test_team: '開発・テスト専用チームの指定を解除',
 }
 
 export function AuditTab() {

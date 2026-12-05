@@ -3,7 +3,7 @@
 -- 036の「誰も利用できない」状態に戻す(app_private.team_has_feature を常にfalseへ戻す)。
 -- 036の初期版のような「全チームが利用できる」状態には戻らない。
 --
--- 注意: 有料契約・決済・無料開放・操作履歴の記録は削除される(元に戻せない)。
+-- 注意: 有料契約・決済・無料開放・チームの属性(テスト専用)・操作履歴の記録は削除される(元に戻せない)。
 --       本番で有料契約が始まった後は、まずアプリ側を切り戻し、このSQLは原則として使わないこと。
 --       Stripe側の契約はこのSQLでは解約されない(必要ならStripeの管理画面で解約する)。
 -- スケジュール・出欠のデータ(036のテーブル)は削除しない。
@@ -26,6 +26,8 @@ drop trigger if exists trg_prevent_team_delete_with_billing on teams;
 drop function if exists app_private.prevent_team_delete_with_billing();
 
 -- 3. 関数
+drop function if exists public.admin_usage_series(timestamptz, text, boolean);
+drop function if exists public.admin_usage_metrics(boolean, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz, timestamptz);
 drop function if exists public.billing_team_feature_active(uuid, text);
 drop function if exists public.billing_finish_webhook_event(text, text, text);
 drop function if exists public.billing_claim_webhook_event(text, text, text, timestamptz);
@@ -36,6 +38,7 @@ drop function if exists app_private.subscription_access_until(text, timestamptz,
 drop function if exists app_private.team_feature_active(uuid, text);
 
 -- 4. テーブル
+drop table if exists team_attributes;
 drop table if exists admin_audit_logs;
 drop table if exists stripe_webhook_events;
 drop table if exists billing_fee_records;
