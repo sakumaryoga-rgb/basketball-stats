@@ -42,19 +42,7 @@ alter table games drop constraint if exists games_practice_time_order;
 alter table games drop column if exists end_time;
 alter table games drop column if exists start_time;
 
--- 管理ダッシュボードの集計関数を032/033の定義に戻す
-create or replace function admin_daily_games_by_type(since timestamptz)
-returns table(day date, game_type text, count bigint)
-language sql
-stable
-as $$
-  select date(created_at at time zone 'Asia/Tokyo') as day, game_type, count(*)
-  from games
-  where created_at >= since
-  group by 1, 2
-  order by 1;
-$$;
-
+-- 管理ダッシュボードの集計関数を033の定義に戻す(036はadmin_daily_games_by_typeを変更しないため、ここでも扱わない)
 create or replace function admin_games_series(since timestamptz, granularity text)
 returns table(bucket date, game_type text, count bigint)
 language sql
@@ -69,9 +57,7 @@ as $$
   order by 1;
 $$;
 
-revoke execute on function admin_daily_games_by_type(timestamptz) from public, anon, authenticated;
 revoke execute on function admin_games_series(timestamptz, text) from public, anon, authenticated;
-grant execute on function admin_daily_games_by_type(timestamptz) to service_role;
 grant execute on function admin_games_series(timestamptz, text) to service_role;
 
 commit;

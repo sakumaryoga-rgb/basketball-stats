@@ -15,7 +15,6 @@ select
 -- 2. 前提となる既存オブジェクトがあること(期待: すべて true)
 select
   exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'is_team_member') as is_team_member,
-  exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'admin_daily_games_by_type') as admin_daily_games_by_type,
   exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'admin_games_series') as admin_games_series,
   to_regclass('public.stat_events') is not null      as stat_events,
   to_regclass('public.shooting_entries') is not null as shooting_entries,

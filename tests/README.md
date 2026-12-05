@@ -9,6 +9,8 @@ auth.uid()、publicスキーマの既定権限)を再現し、migrationとサー
 bash tests/db/cluster.sh start                 # ローカルのPostgreSQLを起動(ポート55432)
 
 bash tests/db/run_billing_rls.sh               # migration 036/037 のRLS・権限・期限・集計・ロールバックの検証
+BASE_VARIANT=full bash tests/db/run_billing_rls.sh  # 同上。032〜035をそのまま適用した状態(既定は本番と同じくadmin_daily_games_by_typeが無い状態)
+bash tests/db/verify_roundtrip.sh              # 036→037の連続適用と037→036のロールバック: 既存データ・集計関数・スキーマが適用前と一致するか(両方の状態で)
 bash tests/billing/setup_stack.sh              # 036/037を適用したDB + PostgREST(ポート3901)
 node tests/billing/e2e.mjs                     # 申し込み・Webhook・管理APIの結合テスト(フェイクのStripe)
 bash tests/billing/setup_stack.sh && node tests/billing/phase1.mjs   # 第1段階(Stripe・事業者情報・規約が未設定)の確認

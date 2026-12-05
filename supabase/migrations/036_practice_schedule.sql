@@ -211,26 +211,9 @@ create trigger trg_practice_attendance_touch before insert or update on practice
 
 -- ---------------------------------------------------------------------------
 -- 4. 管理ダッシュボード: 予定として作っただけの練習(未開始・記録なし)を作成数から除外する
---    (関数のシグネチャ・権限は032/033と同じ。create or replaceのため既存のgrant/revokeはそのまま)
+--    (関数のシグネチャ・権限は033と同じ。create or replaceのため既存のgrant/revokeはそのまま)
+--    032のadmin_daily_games_by_typeは033以降アプリで使っておらず、本番DBに存在しない場合があるため、036では作成・変更しない
 -- ---------------------------------------------------------------------------
-create or replace function admin_daily_games_by_type(since timestamptz)
-returns table(day date, game_type text, count bigint)
-language sql
-stable
-as $$
-  select date(g.created_at at time zone 'Asia/Tokyo') as day, g.game_type, count(*)
-  from games g
-  where g.created_at >= since
-    and not (
-      g.game_type in ('practice', 'shooting')
-      and g.status = 'scheduled'
-      and not exists (select 1 from stat_events e where e.game_id = g.id)
-      and not exists (select 1 from shooting_entries s where s.game_id = g.id)
-    )
-  group by 1, 2
-  order by 1;
-$$;
-
 create or replace function admin_games_series(since timestamptz, granularity text)
 returns table(bucket date, game_type text, count bigint)
 language sql
@@ -251,9 +234,7 @@ as $$
   order by 1;
 $$;
 
-revoke execute on function admin_daily_games_by_type(timestamptz) from public, anon, authenticated;
 revoke execute on function admin_games_series(timestamptz, text) from public, anon, authenticated;
-grant execute on function admin_daily_games_by_type(timestamptz) to service_role;
 grant execute on function admin_games_series(timestamptz, text) to service_role;
 
 commit;

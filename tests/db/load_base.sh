@@ -15,4 +15,9 @@ for f in supabase/migrations/0[0-9][0-9]_*.sql; do
   [ "$((10#$n))" -ge 36 ] && continue
   $P -d $DB -f "$f" >/dev/null 2>&1
 done
+# BASE_VARIANT=prod(既定): 本番DBと同じく、032のadmin_daily_games_by_type(033以降アプリでは未使用)が無い状態にする
+# BASE_VARIANT=full: 032〜035をすべてそのまま適用した状態(同関数あり)
+if [ "${BASE_VARIANT:-prod}" = "prod" ]; then
+  $P -d $DB -c "drop function if exists public.admin_daily_games_by_type(timestamptz)" >/dev/null
+fi
 $P -d $DB -tA -c "select 'base tables: ' || count(*) from pg_tables where schemaname='public'"
