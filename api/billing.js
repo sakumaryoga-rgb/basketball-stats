@@ -13,6 +13,7 @@
 import {
   BillingError,
   PAID_TERMS_VERSION,
+  PRIVACY_VERSION,
   appOrigin,
   assertBillingWritable,
   assertModeMatchesDb,
@@ -69,10 +70,10 @@ async function handleCheckout(req, res) {
   assertBillingWritable()
   const mode = await assertModeMatchesDb()
   const user = await verifyUser(req)
-  const { teamId, featureKey = 'schedule', agreedTermsVersion, expectedAmount } = parseBody(req)
+  const { teamId, featureKey = 'schedule', agreedTermsVersion, agreedPrivacyVersion, expectedAmount } = parseBody(req)
   await assertTeamMember(teamId, user.id)
   const email = assertVerifiedEmail(user)
-  if (agreedTermsVersion !== PAID_TERMS_VERSION) {
+  if (agreedTermsVersion !== PAID_TERMS_VERSION || agreedPrivacyVersion !== PRIVACY_VERSION) {
     throw new BillingError(400, '最新の有料機能利用規約への同意が必要です。画面を再読み込みしてください', 'terms_outdated')
   }
 
@@ -118,7 +119,7 @@ async function handleCheckout(req, res) {
     headers: { prefer: 'return=representation' },
     body: [{
       mode, team_id: teamId, team_name_snapshot: name, feature_key: feature.key, owner_user_id: user.id,
-      stripe_price_id: price.stripe_price_id, status: 'creating', terms_version: agreedTermsVersion,
+      stripe_price_id: price.stripe_price_id, status: 'creating', terms_version: agreedTermsVersion, privacy_version: agreedPrivacyVersion,
     }],
   })
   if (inserted.ok) {
@@ -165,9 +166,10 @@ async function handleCheckout(req, res) {
           submit: {
             message: [
               `対象チーム: ${name ?? '-'} / 有料機能: ${feature.name}`,
-              `料金: 月額${price.unit_amount.toLocaleString('ja-JP')}円(税込)。初回はお申し込み時に決済し、以後は毎月の更新日に同額を自動で決済します(1年間継続した場合の目安: ${(price.unit_amount * 12).toLocaleString('ja-JP')}円)。`,
+              `料金: 月額${price.unit_amount.toLocaleString('ja-JP')}円(税込)。初回はお申し込み時に決済し、以後は毎月の更新日に同額を自動で決済します(1年間継続した場合の目安: ${(price.unit_amount * 12).toLocaleString('ja-JP')}円。年額契約の料金ではありません)。`,
               '契約期間は1か月単位で、解約するまで自動で更新されます。契約者は「TEAM → 契約の管理」からいつでも解約でき、解約後も支払い済みの期間の終わりまで利用できます。次回の請求を希望しない場合は更新日より前に解約してください。',
-              'お客様の都合による返金と日割りでの返金は原則として行いません(誤請求・二重請求などは状況に応じて返金します)。',
+              'お客様の都合による返金と日割りでの返金は原則として行いません(誤請求・二重請求などは状況に応じて返金します)。無料期間はありません。',
+              '「申し込む」ボタンを押すと契約が成立し、初回の料金が決済されます。内容を変更する場合は、左上の戻るボタンでアプリに戻ってください(料金は発生しません)。',
             ].join('\n'),
           },
           terms_of_service_acceptance: {

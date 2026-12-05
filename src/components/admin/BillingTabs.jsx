@@ -107,7 +107,7 @@ export function FeaturesTab({ includeTest = false }) {
                 {[
                   { k: 'is_public', label: '公開(アプリに表示)', value: f.is_public, action: 'update_feature' },
                   { k: 'accepting_new', label: '新規契約の受付', value: f.accepting_new, action: 'update_feature', note: '停止しても既存の契約者は利用できます' },
-                  { k: 'service_enabled', label: '機能の提供(停止=メンテナンス)', value: f.service_enabled, action: 'set_service_enabled', note: '停止すると契約者・無料開放を含む全チームが使えなくなります', danger: true },
+                  { k: 'service_enabled', label: '機能の提供(停止=メンテナンス)', value: f.service_enabled, action: 'set_service_enabled', note: '一時的なメンテナンス用。停止すると契約者・無料開放を含む全チームが使えなくなります。Stripeの継続課金は止まりません(恒久的な提供終了は手順書に従いStripeで契約を解約)', danger: true },
                 ].map((t) => (
                   <div key={t.k} className="flex items-center justify-between gap-2 rounded-lg border p-3">
                     <div className="min-w-0">
@@ -128,6 +128,10 @@ export function FeaturesTab({ includeTest = false }) {
                   </div>
                 ))}
               </div>
+              <p className="rounded-lg border border-amber-400 bg-amber-400/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                注意: 「機能の提供」を停止しても、Stripeの継続課金(毎月の自動決済)は停止されません。一時的なメンテナンスで長期間停止した場合は返金を検討してください。
+                有料機能の提供を恒久的に終了する場合は、docs/billing-setup.md の「有料機能の提供を終了する手順」に従い、新規受付の停止・告知・Stripe管理画面での契約の解約・次回請求が発生しないことの確認まで行ってください。
+              </p>
               <div className="flex flex-wrap items-end gap-2 rounded-lg border p-3">
                 <div className="flex flex-col gap-1">
                   <Label htmlFor={`grace-${f.key}`}>支払い失敗時の猶予日数(現在 {f.past_due_grace_days}日)</Label>
@@ -235,6 +239,10 @@ function ContractDetail({ id, onClose }) {
               <dt className="text-muted-foreground">最終同期</dt><dd>{fmtDate(data.subscription.last_synced_at, true)}</dd>
               <dt className="text-muted-foreground">Stripeの状態</dt><dd>{data.subscription.status}</dd>
               <dt className="text-muted-foreground">契約者ID</dt><dd className="break-all text-xs">{data.subscription.owner_user_id ?? '-'}</dd>
+              <dt className="text-muted-foreground">同意した有料機能利用規約</dt><dd>{data.consent?.terms_version ?? '記録なし'}</dd>
+              <dt className="text-muted-foreground">同意したプライバシーポリシー</dt><dd>{data.consent?.privacy_version ?? '記録なし'}</dd>
+              <dt className="text-muted-foreground">同意日時(アプリ)</dt><dd>{data.consent ? fmtDate(data.consent.agreed_at, true) : '-'}</dd>
+              <dt className="text-muted-foreground">Stripeでの同意</dt><dd>{data.consent?.stripe_terms_consent === 'accepted' ? `同意済み(${fmtDate(data.consent.completed_at, true)})` : '記録なし'}</dd>
             </dl>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={() => setDialog({ title: 'Stripeと再同期する', action: 'resync_subscription', payload: { subscription_id: id } })}>

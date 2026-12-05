@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronLeft } from 'lucide-react'
-import { PRIVACY_PAID_SECTION_STATUS, PRIVACY_VERSION } from '@/lib/legal'
+import { PRIVACY_PAID_SECTION_STATUS, PRIVACY_UPDATED_LABEL, PRIVACY_VERSION } from '@/lib/legal'
 
 const CONTACT_EMAIL = 'basketballstats.help@gmail.com'
 
@@ -31,10 +31,10 @@ export function PrivacyPolicy() {
 
       <div>
         <h1 className="text-2xl font-heading tracking-wide">プライバシーポリシー</h1>
-        <p className="text-xs text-muted-foreground mt-1">最終更新日: 2026年9月8日</p>
+        <p className="text-xs text-muted-foreground mt-1">最終更新日: {PRIVACY_UPDATED_LABEL}</p>
         {!PRIVACY_PAID_SECTION_STATUS.final && (
           <p className="mt-2 rounded-xl border border-dashed border-amber-500 bg-amber-400/10 px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-300">
-            スケジュール調整・出欠管理(有料機能)に関する記載((7)・(8)ほか)は確定前の案です。確定時に最終更新日を改めます。
+            有料機能の契約者に関する記載((8)、Stripeへの提供など)は確定前の案です。確定時に最終更新日を改めます。
           </p>
         )}
       </div>
@@ -133,8 +133,22 @@ export function PrivacyPolicy() {
           これらのサービス提供者は、本サービスの提供に必要な範囲で情報を処理する場合があります。上記のとおり本サービスのデータベースは日本国外(シンガポール)で運用されており、本サービスをご利用いただくことにより、情報が日本国外で処理・保存されることに同意いただいたものとします。各サービス提供者による情報の取扱いについては、それぞれの利用規約、プライバシーポリシーその他の定めが適用されます。
         </p>
         <p>
-          有料機能を申し込む場合、決済のため、契約者のメールアドレスおよび契約・決済に関する情報がStripeに提供され、米国その他の日本国外で取り扱われます。米国の個人情報の保護に関する制度については、個人情報保護委員会が公表している「外国制度(アメリカ合衆国)」(https://www.ppc.go.jp/enforcement/infoprovision/laws/offshore_report_america/)をご確認ください。この取扱いについては、有料機能の申し込み時に、本ポリシーへの同意をいただきます。
+          有料機能を申し込む場合、決済のため、契約者のメールアドレスおよび契約・決済に関する情報がStripeに提供されます。この取扱いについては、有料機能の申し込み時に、本ポリシーへの同意をいただきます。
         </p>
+        <ul className="list-disc pl-5 flex flex-col gap-1">
+          <li>提供先: Stripe(Stripe, Inc.およびそのグループ会社。日本の利用者の情報について責任を負う事業体は、Stripeのプライバシーポリシーの定めによります)</li>
+          <li>
+            情報が取り扱われる外国: Stripeのプライバシーポリシーによれば、米国およびインド
+          </li>
+          <li>
+            当該外国の個人情報の保護に関する制度: 個人情報保護委員会が公表している「外国制度(アメリカ合衆国)」(https://www.ppc.go.jp/enforcement/infoprovision/laws/offshore_report_america/)および「外国制度(インド)」(https://www.ppc.go.jp/enforcement/infoprovision/laws/offshore_report_india/)をご確認ください。
+          </li>
+          <li>
+            Stripeが講じる措置: Stripeのプライバシーポリシーによれば、Stripeは、個人情報保護委員会が適切と認めていない国へ日本の個人データを移転する場合、日本の個人情報保護法と同等の保護を定めた書面による契約を外国の第三者と締結するとしており、また、APECの越境プライバシールール(CBPR)および処理者向けプライバシールール(PRP)の認証を受けているとしています。詳しくはStripeのプライバシーポリシー(https://stripe.com/jp/privacy)をご確認ください。
+          </li>
+        </ul>
+        <p>
+          本サービスのデータベース等を提供するSupabaseのサーバーが所在するシンガポールの個人情報の保護に関する制度については、個人情報保護委員会が公表している「外国制度(シンガポール)」(https://www.ppc.go.jp/enforcement/infoprovision/laws/offshore_report_singapore/)をご確認ください。</p>
         <p>
           運営者は、取得・保存する情報について、不正アクセス、漏えい、滅失または毀損等の防止その他適切な管理に努めます。ただし、インターネット上の通信または電子的な保存方法について、完全な安全性を保証するものではありません。
         </p>

@@ -53,7 +53,8 @@ const now = () => Math.floor(Date.now() / 1000)
 function stripeHandle(method, path, form, query) {
   let m
   if (method === 'POST' && path === '/v1/customers') { const c = { id: nid('cus'), object: 'customer', ...form }; st.customers[c.id] = c; return c }
-  if (method === 'POST' && path === '/v1/products') { const p = { id: nid('prod'), name: form.name, metadata: form.metadata }; st.products[p.id] = p; return p }
+  if (method === 'POST' && path === '/v1/products') { const p = { id: nid('prod'), name: form.name, description: form.description, metadata: form.metadata }; st.products[p.id] = p; return p }
+  if (method === 'POST' && path.startsWith('/v1/products/')) { const p = st.products[path.split('/')[3]]; if (form.description) p.description = form.description; return p }
   if (method === 'POST' && path === '/v1/prices') {
     const p = { id: nid('price'), product: form.product, unit_amount: Number(form.unit_amount), currency: form.currency, recurring: { interval: 'month' }, metadata: form.metadata, active: true }
     st.prices[p.id] = p; return p
@@ -181,6 +182,7 @@ check('管理: 料金(Stripe Price)を作成', r.statusCode === 200 && r.body.st
 const priceId = r.body.stripe_price_id
 r = await call(admin, { query: { action: 'create_price' }, headers: adminHeaders, body: { key: 'schedule', unit_amount: 200, reason: '同じ要求の再送', requestId: reqId } })
 check('管理: 同じrequestIdの再送ではPriceが増えない(冪等)', r.body.stripe_price_id === priceId && Object.keys(st.prices).length === 1, { r: r.body, n: Object.keys(st.prices).length })
+check('Stripe Checkoutの注文内容に表示される商品説明に、月額・自動更新・1年間の目安(年額契約ではない)・無料期間なしを記載', ['月額', '自動更新', '目安', '年額契約の料金ではありません', '無料期間はありません'].every((k) => Object.values(st.products)[0]?.description?.includes(k)), Object.values(st.products)[0])
 r = await call(admin, { query: { action: 'update_feature' }, headers: adminHeaders, body: { key: 'schedule', accepting_new: true, reason: '受付開始' } })
 check('管理: 料金があっても事業者情報・規約が未確定なら新規受付を開始できない', r.statusCode === 409 && /事業者情報/.test(r.body.error), r.body)
 {
@@ -192,12 +194,14 @@ check('管理: 料金があっても事業者情報・規約が未確定なら�
   lg.PAID_TERMS_STATUS.final = true
   lg.PRIVACY_PAID_SECTION_STATUS.final = true
   launch.BILLING_LAUNCH_CHECKS.contractorEmailVerified = true
+  launch.BILLING_LAUNCH_CHECKS.supportedEnvironmentsVerified = true
   r = await call(admin, { query: { action: 'update_feature' }, headers: adminHeaders, body: { key: 'schedule', accepting_new: true, reason: '受付開始' } })
   check('管理: すべて準備できたら新規受付を開始できる', r.statusCode === 200, r.body)
   Object.assign(biz.BUSINESS_INFO, savedBiz)
   lg.PAID_TERMS_STATUS.final = false
   lg.PRIVACY_PAID_SECTION_STATUS.final = false
   launch.BILLING_LAUNCH_CHECKS.contractorEmailVerified = false
+  launch.BILLING_LAUNCH_CHECKS.supportedEnvironmentsVerified = false
 }
 
 // ===== 2. 管理: 開発者無料開放 =====
@@ -207,13 +211,13 @@ let ent = await rest(`/rpc/get_team_entitlements`, userToken(U.U1), { method: 'P
 check('チームAのメンバー: 利用可(developer・無期限)', ent.data?.[0]?.active === true && ent.data[0].source === 'developer' && ent.data[0].access_until === null, ent.data)
 r = await call(admin, { query: { action: 'grant' }, headers: adminHeaders, body: { team_id: A, feature_key: 'schedule', grant_type: 'developer', reason: '重複' } })
 check('管理: 同じ種類の有効な無料開放は重複して付与できない', r.statusCode === 409, r.body)
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U1)}` }, body: { teamId: A, featureKey: 'schedule', agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U1)}` }, body: { teamId: A, featureKey: 'schedule', agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('無料開放中のチームは申し込めない', r.statusCode === 409 && r.body.code === 'already_active', r.body)
 
 // ===== 2b. 新規受付の準備(事業者情報・規約の確定)とメール確認 =====
 const bizInfo = await import(`${REPO}/src/lib/businessInfo.js`)
 const legalMod = await import(`${REPO}/src/lib/legal.js`)
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('準備未完了(事業者情報・規約が未確定)のあいだは申し込みを拒否', r.statusCode === 409 && r.body.code === 'not_ready', r.body)
 r = await call(admin, { method: 'GET', query: { view: 'features' }, headers: { cookie: adminCookie } })
 check('管理: 準備状況の一覧で未完了の項目が分かる', r.body.readiness?.schedule?.ready === false && r.body.readiness.schedule.checks.find((c) => c.key === 'business_info').ok === false, r.body.readiness)
@@ -221,44 +225,45 @@ Object.assign(bizInfo.BUSINESS_INFO, { sellerName: 'テスト事業者', represe
 legalMod.PAID_TERMS_STATUS.final = true
 legalMod.PRIVACY_PAID_SECTION_STATUS.final = true
 const launchMod = await import(`${REPO}/src/lib/billingLaunch.js`)
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('開示請求への対応体制・メール確認の動作確認が未完了なら申し込めない', r.statusCode === 409 && r.body.code === 'not_ready', r.body)
 bizInfo.BUSINESS_INFO.disclosureProcessReady = true
 launchMod.BILLING_LAUNCH_CHECKS.contractorEmailVerified = true
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2, null, false)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+launchMod.BILLING_LAUNCH_CHECKS.supportedEnvironmentsVerified = true
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2, null, false)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('契約者のメールアドレスが未登録なら申し込めない', r.statusCode === 409 && r.body.code === 'email_required', r.body)
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2, 'b2@example.com', false)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2, 'b2@example.com', false)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('メールアドレスが未確認なら申し込めない', r.statusCode === 409 && r.body.code === 'email_required', r.body)
 ent = await rest(`/rpc/get_team_entitlements`, userToken(U.U4, null, false), { method: 'POST', body: JSON.stringify({ p_team_id: B }) })
 check('一般メンバーはメール登録なしで利用状況を確認できる', ent.status === 200 && Array.isArray(ent.data), ent)
 
 // ===== 3. 申し込み(チームB) =====
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U1)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U1)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('チームBのメンバーでない人は申し込めない', r.statusCode === 403, r.body)
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: 'old', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: 'old', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('最新の有料機能利用規約に同意していないと申し込めない', r.statusCode === 400 && r.body.code === 'terms_outdated', r.body)
-r = await call(billing, { query: { action: 'checkout' }, headers: {}, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: {}, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('ログイン情報なしでは申し込めない', r.statusCode === 401, r.body)
 process.env.VERCEL_ENV = 'preview'
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('本番DBにつながったPreviewでは申し込みを拒否', r.statusCode === 403 && r.body.code === 'preview_readonly', r.body)
 delete process.env.VERCEL_ENV
 process.env.STRIPE_SECRET_KEY = 'sk_live_local'
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('本番キー × テスト用DBの組み合わせは拒否(モード不一致)', r.statusCode === 503 && r.body.code === 'mode_mismatch', r.body)
 process.env.STRIPE_SECRET_KEY = 'sk_test_local'
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 180 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 180 } })
 check('確認画面の料金が実際の料金と違う場合は申し込みを止める', r.statusCode === 409 && r.body.code === 'price_mismatch', r.body)
 const [c1, c2] = await Promise.all([
-  call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } }),
-  call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U4)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } }),
+  call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } }),
+  call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U4)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } }),
 ])
 const winner = c1.statusCode === 200 ? c1 : c2
 const loser = c1.statusCode === 200 ? c2 : c1
 check('2台から同時に申し込み: 1件だけ申し込み画面が作られる', winner.statusCode === 200 && loser.statusCode === 409 && Object.keys(st.sessions).length === 1, { c1: [c1.statusCode, c1.body], c2: [c2.statusCode, c2.body], sessions: Object.keys(st.sessions).length })
 const ownerUser = c1.statusCode === 200 ? U.U2 : U.U4
 const otherMember = ownerUser === U.U2 ? U.U4 : U.U2
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(ownerUser)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(ownerUser)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('同じ人がもう一度押すと同じ申し込み画面を返す', r.statusCode === 200 && r.body.url === winner.body.url && r.body.reused, r.body)
 const session = Object.values(st.sessions)[0]
 check('申し込み画面: チーム・機能・契約者のメタデータとPrice', session.form.metadata.team_id === B && session.form.subscription_data.metadata.owner_user_id === ownerUser && session.form.line_items['0'].price === priceId, session.form)
@@ -277,9 +282,11 @@ st.subs[subId] = {
   items: { data: [{ price: { id: priceId, unit_amount: 200 } }] }, current_period_start: now(), current_period_end: now() + 30 * 86400,
   cancel_at_period_end: false, cancel_at: null, canceled_at: null, ended_at: null, start_date: now(),
 }
-let ev = signedEvent('checkout.session.completed', { id: session.id, object: 'checkout.session', mode: 'subscription', client_reference_id: session.form.client_reference_id, subscription: subId })
+let ev = signedEvent('checkout.session.completed', { id: session.id, object: 'checkout.session', mode: 'subscription', client_reference_id: session.form.client_reference_id, subscription: subId, consent: { terms_of_service: 'accepted' } })
 r = await call(webhook, { raw: ev.raw, headers: ev.headers })
 check('Webhook: 決済完了を受け付ける', r.statusCode === 200, r.body)
+const consentRow = (await rest(`/billing_checkout_sessions?select=*&id=eq.${session.form.client_reference_id}`)).data?.[0]
+check('同意記録: 規約・プライバシーポリシーの版、同意日時、Stripeでの同意が契約と結び付いて保存される', consentRow?.terms_version === '2026-12-05' && consentRow?.privacy_version === '2026-09-08-2' && consentRow?.agreed_at && consentRow?.stripe_subscription_id === subId && consentRow?.stripe_terms_consent === 'accepted', consentRow)
 ent = await rest(`/rpc/get_team_entitlements`, userToken(otherMember), { method: 'POST', body: JSON.stringify({ p_team_id: B }) })
 check('契約後: チームBの契約者以外のメンバーも利用可', ent.data?.[0]?.active === true && ent.data[0].source === 'subscription' && ent.data[0].is_owner === false, ent.data)
 ent = await rest(`/rpc/get_team_entitlements`, userToken(ownerUser), { method: 'POST', body: JSON.stringify({ p_team_id: B }) })
@@ -312,20 +319,27 @@ ev = signedEvent('invoice.paid', { id: 'in_1', subscription: subId })
 r = await call(webhook, { raw: ev.raw, headers: ev.headers })
 let pay = (await rest(`/billing_payments?select=*&stripe_invoice_id=eq.in_1`)).data[0]
 check('請求: 支払い額と決済手数料(実績)を保存', r.statusCode === 200 && pay.amount_paid === 200 && pay.payments_fee === 7, pay)
+// ===== 5b. 新規契約の受付を停止・受付条件を未完了に戻しても、既存契約の処理(Webhook・解約・返金・契約管理)は止まらない =====
+await rest('/paid_features?key=eq.schedule', SERVICE, { method: 'PATCH', body: JSON.stringify({ accepting_new: false }) })
+legalMod.PAID_TERMS_STATUS.final = false
+launchMod.BILLING_LAUNCH_CHECKS.contractorEmailVerified = false
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U1)}` }, body: { teamId: A, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
+check('受付停止中: 新規の申し込みは拒否される', r.statusCode === 409, r.body)
+// 以降の返金・6〜9(支払い失敗・解約予定・二重契約・契約管理画面)は、受付停止・受付条件未完了のまま実行し、既存契約の処理が続くことを確認する
 st.charges['ch_1'].amount_refunded = 200
 st.charges['ch_1'].refunds = [{ id: 're_1', amount: 200, status: 'succeeded', created: now() }]
 ev = signedEvent('charge.refunded', { id: 'ch_1' })
 r = await call(webhook, { raw: ev.raw, headers: ev.headers })
 pay = (await rest(`/billing_payments?select=*&stripe_invoice_id=eq.in_1`)).data[0]
 const refunds = (await rest(`/billing_refunds?select=*`)).data
-check('返金: 返金額を保存', r.statusCode === 200 && pay.refunded_amount === 200 && refunds.length === 1, { pay, refunds })
+check('返金: 返金額を保存(新規受付の停止中も)', r.statusCode === 200 && pay.refunded_amount === 200 && refunds.length === 1, { pay, refunds })
 
 // ===== 6. 支払い失敗・解約予定・期限切れ =====
 st.subs[subId].status = 'past_due'
 ev = signedEvent('invoice.payment_failed', { id: 'in_1', subscription: subId })
 r = await call(webhook, { raw: ev.raw, headers: ev.headers })
 ent = await rest(`/rpc/get_team_entitlements`, userToken(otherMember), { method: 'POST', body: JSON.stringify({ p_team_id: B }) })
-check('支払い失敗(猶予期間内): 利用可', ent.data?.[0]?.active === true && ent.data[0].subscription_status === 'past_due', ent.data)
+check('支払い失敗(猶予期間内・新規受付の停止中もWebhookを処理): 利用可', ent.data?.[0]?.active === true && ent.data[0].subscription_status === 'past_due', ent.data)
 st.subs[subId].status = 'active'
 st.subs[subId].cancel_at_period_end = true
 ev = signedEvent('customer.subscription.updated', { id: subId })
@@ -368,7 +382,7 @@ check('契約管理: 契約者でないメンバーは管理画面を開けな�
 r = await call(billing, { query: { action: 'portal' }, headers: { authorization: `Bearer ${userToken(ownerUser, null, false)}` }, body: { subscriptionId: subRow.id } })
 check('契約管理: メール確認のないセッションでは契約者でも開けない', r.statusCode === 409 && r.body.code === 'email_required', r.body)
 r = await call(billing, { query: { action: 'portal' }, headers: { authorization: `Bearer ${userToken(ownerUser)}` }, body: { subscriptionId: subRow.id } })
-check('契約管理: 契約者本人は自分の契約の管理画面を開ける', r.statusCode === 200 && r.body.url.includes(custId), r.body)
+check('契約管理: 契約者本人は自分の契約の管理画面を開ける(新規受付の停止中も)', r.statusCode === 200 && r.body.url.includes(custId), r.body)
 const mine = await rest(`/rpc/get_my_billing_contracts`, userToken(ownerUser), { method: 'POST', body: '{}' })
 check('契約者: 自分の契約一覧(チーム名つき)', mine.data?.length >= 1 && mine.data[0].team_name, mine.data)
 
@@ -429,7 +443,7 @@ const savedMode = (await rest('/billing_settings?select=entitlement_mode')).data
 await rest('/billing_settings?id=eq.true', SERVICE, { method: 'PATCH', body: JSON.stringify({ entitlement_mode: 'live' }) })
 r = await call(admin, { query: { action: 'create_price' }, headers: adminHeaders, body: { key: 'schedule', unit_amount: 300, reason: 'Previewから料金作成', requestId: randomUUID() } })
 check('Preview(テストキー)× 本番DB(live): Stripeに関わる料金作成は拒否', r.statusCode === 503 && r.body.code === 'mode_mismatch', r.body)
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U1)}` }, body: { teamId: A, agreedTermsVersion: '2026-12-05', expectedAmount: 200 } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${userToken(U.U1)}` }, body: { teamId: A, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2', expectedAmount: 200 } })
 check('Preview: 申し込みは拒否(本番DBに書き込まない)', r.statusCode === 403 && r.body.code === 'preview_readonly', r.body)
 await rest('/billing_settings?id=eq.true', SERVICE, { method: 'PATCH', body: JSON.stringify({ entitlement_mode: savedMode }) })
 delete process.env.VERCEL_ENV

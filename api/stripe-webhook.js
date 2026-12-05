@@ -39,7 +39,13 @@ export async function processStripeEvent(event, mode) {
       await sbOrThrow(`/rest/v1/billing_checkout_sessions?id=eq.${obj.client_reference_id}`, {
         method: 'PATCH',
         headers: { prefer: 'return=minimal' },
-        body: { status: 'completed', updated_at: new Date().toISOString() },
+        body: {
+          status: 'completed',
+          stripe_subscription_id: typeof obj.subscription === 'string' ? obj.subscription : obj.subscription?.id ?? null,
+          stripe_terms_consent: obj.consent?.terms_of_service ?? null,
+          completed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
       })
     }
     if (obj.subscription) await syncSubscription(typeof obj.subscription === 'string' ? obj.subscription : obj.subscription.id, mode)

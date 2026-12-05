@@ -12,7 +12,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 
 export const STRIPE_API_VERSION = '2024-06-20'
 // 有料機能の利用規約の版(申し込み時に同意を記録する)。画面と同じ定義(src/lib/legal.js)を使う
-export { PAID_TERMS_VERSION } from '../../src/lib/legal.js'
+export { PAID_TERMS_VERSION, PRIVACY_VERSION } from '../../src/lib/legal.js'
 
 export class BillingError extends Error {
   constructor(status, message, code) {

@@ -131,7 +131,11 @@ create table if not exists billing_checkout_sessions (
   url text,
   status text not null default 'creating' check (status in ('creating', 'open', 'completed', 'expired', 'failed')),
   terms_version text not null,                               -- 申し込み時に同意した有料機能の利用規約の版
-  agreed_at timestamptz not null default now(),
+  privacy_version text not null,                             -- 申し込み時に同意したプライバシーポリシーの版
+  agreed_at timestamptz not null default now(),              -- アプリの確認画面で同意した日時
+  stripe_subscription_id text,                               -- 申し込みの完了で作られた契約(同意記録と契約を結び付ける)
+  stripe_terms_consent text,                                 -- Stripe Checkoutでの規約への同意(accepted)
+  completed_at timestamptz,
   expires_at timestamptz not null default (now() + interval '35 minutes'),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()

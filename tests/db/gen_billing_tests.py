@@ -141,9 +141,9 @@ T['patterns'] = [
  # 解約済み → チーム削除できる・記録は残る
  ('postgres','val','解約済み(ended)',f"""select billing_upsert_subscription(jsonb_build_object('mode','live','team_id','{B}','feature_key','schedule','owner_user_id','{U['U2']}','stripe_customer_id','cus_B','stripe_subscription_id','sub_B1','stripe_price_id','price_live','unit_amount',200,'status','canceled','current_period_start',now()-interval '30 days','current_period_end',now(),'ended_at',now(),'fetched_at',now()+interval '6 seconds'))""",'ok'),
  ('postgres','try','二重契約もStripe側で解約済みにする',"update team_subscriptions set status = 'canceled' where stripe_subscription_id = 'sub_B2'",'OK(1)'),
- ('postgres','try','申し込み手続き中にする',f"insert into billing_checkout_sessions(mode, team_id, feature_key, owner_user_id, stripe_price_id, status, terms_version) values ('live','{B}','schedule','{U['U2']}','price_live','open','2026-12-01')",'OK(1)'),
+ ('postgres','try','申し込み手続き中にする',f"insert into billing_checkout_sessions(mode, team_id, feature_key, owner_user_id, stripe_price_id, status, terms_version, privacy_version) values ('live','{B}','schedule','{U['U2']}','price_live','open','2026-12-01','2026-09-08-2')",'OK(1)'),
  ('postgres','try','申し込み手続き中のチーム削除は拒否',f"delete from teams where id = '{B}'",'P0001'),
- ('postgres','try','同じチームで2件目の申し込みは作れない',f"insert into billing_checkout_sessions(mode, team_id, feature_key, owner_user_id, stripe_price_id, status, terms_version) values ('live','{B}','schedule','{U['U1']}','price_live','creating','2026-12-01')",'23505'),
+ ('postgres','try','同じチームで2件目の申し込みは作れない',f"insert into billing_checkout_sessions(mode, team_id, feature_key, owner_user_id, stripe_price_id, status, terms_version, privacy_version) values ('live','{B}','schedule','{U['U1']}','price_live','creating','2026-12-01','2026-09-08-2')",'23505'),
  ('postgres','try','申し込みを期限切れにする',f"update billing_checkout_sessions set status = 'expired' where team_id = '{B}'",'OK(1)'),
  ('postgres','try','契約終了済みのチームは削除できる',f"delete from teams where id = '{B}'",'OK(1)'),
  ('postgres','val','削除後も契約の記録とチーム名は残る',"select count(*)::text || ',' || max(team_name_snapshot) from team_subscriptions where stripe_customer_id like 'cus_B%'",'2,TEAM B (renamed)'),

@@ -132,7 +132,7 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
         }}
         eyebrow="CONFIRM"
         title="お申し込み内容の確認"
-        description="内容を確認し、同意のうえで決済画面(Stripe)へ進んでください"
+        description="この画面ではまだお支払いは発生しません。次の決済画面(Stripe)でカード情報を入力し「申し込む」ボタンを押した時点で契約が成立し、初回の料金が決済されます"
         onSubmit={handleCheckout}
         submitLabel={!demo && !contractor.verified ? 'メールアドレスの確認が必要です' : '同意して決済画面へ進む'}
         submitDisabled={!demo && !contractor.verified}
@@ -208,8 +208,10 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
             <dd>{formatYen(price)}(お申し込み時に決済)</dd>
             <dt className="text-muted-foreground">2回目以降</dt>
             <dd>毎月{formatYen(price)}(毎月の更新日に自動で決済)</dd>
-            <dt className="text-muted-foreground">1年間の支払総額</dt>
-            <dd>{formatYen(price * 12)}(1年間継続した場合の目安・12か月分)</dd>
+            <dt className="text-muted-foreground">1年間の支払額の目安</dt>
+            <dd>{formatYen(price * 12)}(月額{formatYen(price)}で12か月継続した場合の目安です。年額契約の料金ではありません)</dd>
+            <dt className="text-muted-foreground">無料期間</dt>
+            <dd>ありません(お申し込み時から有料です)</dd>
             <dt className="text-muted-foreground">支払方法</dt>
             <dd>クレジットカード(決済代行: Stripe)。実際の引き落とし日はカード会社の規定によります</dd>
             <dt className="text-muted-foreground">契約期間</dt>
@@ -217,8 +219,8 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
               <Repeat className="mt-0.5 size-3.5 shrink-0" />
               1か月単位。解約するまで1か月ごとに自動で更新されます(複数か月の継続義務はありません)
             </dd>
-            <dt className="text-muted-foreground">次回の更新日</dt>
-            <dd>{nextRenewalLabel}(以後毎月同じ日。その日がない月は月末日)</dd>
+            <dt className="text-muted-foreground">次回の更新日(予定)</dt>
+            <dd>今日申し込んだ場合は{nextRenewalLabel}。契約が成立した日の1か月後の同じ日で、以後も毎月同じ日に更新されます(その日がない月は月末日)。確定した日付は、申し込み後に「TEAM → 契約の管理」で確認できます</dd>
             <dt className="text-muted-foreground">利用開始</dt>
             <dd>決済が完了し、お支払いを確認した後、速やかに使えるようになります</dd>
             <dt className="text-muted-foreground">利用できる人</dt>
@@ -234,6 +236,9 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
           </dl>
           <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">
             契約の管理(解約・支払い方法の変更)ができるのは、申し込んだ方だけです。18歳未満の方は、親権者その他の法定代理人の同意を得てからお申し込みください。
+          </p>
+          <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">
+            内容を変更する場合: 契約者のメールアドレスはこの画面で変更できます。対象チームを変える場合は、この画面を閉じて、申し込むチームに切り替えてください。決済画面(Stripe)からも、左上の戻るボタンでこの画面に戻れます(料金は発生しません)。
           </p>
           <label className="flex items-start gap-2 text-sm">
             <Checkbox id="paid-terms-agree" checked={agreed} onCheckedChange={setAgreed} className="mt-0.5" />

@@ -63,7 +63,7 @@ export function Tokushoho() {
           <span>法令に基づくお客様の取消権、解除権、返金請求権その他の権利を制限するものではありません。</span>
         </Row>
         <Row label="動作環境">
-          <span>iPhone(iOSのSafari)、Android(Google Chrome)、パソコン(Google Chrome)の、それぞれ最新版で動作を確認しています。</span>
+          <span>推奨環境: iPhone(iOSのSafari)、Android(Google Chrome)、パソコン(Google Chrome)の、それぞれ最新版。</span>
           <span>その他の環境では、一部の機能が正しく動作しない場合があります。</span>
         </Row>
       </dl>

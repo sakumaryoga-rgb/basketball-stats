@@ -212,14 +212,17 @@ async function viewContract(query) {
   const rows = await sbOrThrow(`/rest/v1/team_subscriptions?select=*&id=eq.${query.id}`)
   const sub = rows?.[0]
   if (!sub) throw new BillingError(404, '契約が見つかりません')
-  const [payments, refunds] = await Promise.all([
+  const [payments, refunds, consents] = await Promise.all([
     sbOrThrow(`/rest/v1/billing_payments?select=*&stripe_subscription_id=eq.${sub.stripe_subscription_id}&order=created_at.desc`),
     sbOrThrow(`/rest/v1/billing_refunds?select=*&mode=eq.${mode}&order=refunded_at.desc&limit=200`),
+    // 契約者が同意した規約・プライバシーポリシーの版と日時
+    sbOrThrow(`/rest/v1/billing_checkout_sessions?select=terms_version,privacy_version,agreed_at,stripe_terms_consent,completed_at&stripe_subscription_id=eq.${sub.stripe_subscription_id}&order=created_at.desc&limit=1`),
   ])
   const invoiceIds = new Set(payments.map((p) => p.stripe_invoice_id))
   return {
     subscription: { ...sub, state: subscriptionState(sub), stripe_url: stripeDashboardUrl(mode, 'subscriptions', sub.stripe_subscription_id) },
     customer_url: stripeDashboardUrl(mode, 'customers', sub.stripe_customer_id),
+    consent: consents?.[0] ?? null,
     payments: payments.map((p) => ({ ...p, stripe_url: stripeDashboardUrl(mode, 'invoices', p.stripe_invoice_id) })),
     refunds: refunds.filter((r) => invoiceIds.has(r.stripe_invoice_id)),
   }
@@ -476,9 +479,13 @@ async function doAction(action, b, audit) {
       if (!/^[0-9a-f-]{36}$/i.test(b.requestId || '')) throw new BillingError(400, 'requestId が必要です')
       const existing = await sbOrThrow(`/rest/v1/feature_prices?select=stripe_product_id&feature_key=eq.${f.key}&mode=eq.${mode}&limit=1`)
       let productId = existing?.[0]?.stripe_product_id
+      // 商品の説明はStripe Checkoutの注文内容(申し込むボタンより上)に表示される。定期契約であることと条件をここに書く
+      const description = `月額${amount.toLocaleString('ja-JP')}円(税込)・1か月ごとの自動更新(解約するまで継続)。1年間継続した場合の目安: ${(amount * 12).toLocaleString('ja-JP')}円(年額契約の料金ではありません)。無料期間はありません。`
       if (!productId) {
-        const product = await stripe('POST', '/products', { name: f.name, metadata: { feature_key: f.key } }, { idempotencyKey: `product-${mode}-${f.key}` })
+        const product = await stripe('POST', '/products', { name: f.name, description, metadata: { feature_key: f.key } }, { idempotencyKey: `product-${mode}-${f.key}` })
         productId = product.id
+      } else {
+        await stripe('POST', `/products/${productId}`, { description })
       }
       const price = await stripe(
         'POST',

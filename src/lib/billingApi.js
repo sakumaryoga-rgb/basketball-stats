@@ -1,6 +1,6 @@
 // 有料機能の申し込み・契約管理のサーバーAPI(api/billing.js)の呼び出し
 import { supabase } from '@/supabaseClient'
-import { PAID_TERMS_VERSION } from '@/lib/legal'
+import { PAID_TERMS_VERSION, PRIVACY_VERSION } from '@/lib/legal'
 
 async function post(action, body) {
   const { data } = await supabase.auth.getSession()
@@ -24,7 +24,7 @@ async function post(action, body) {
 // Stripeの申し込み画面へ移動する
 // expectedAmount: 確認画面に表示した月額(税込)。サーバー側で実際に適用される料金と一致しなければ申し込みを止める
 export async function startCheckout(teamId, featureKey, expectedAmount) {
-  const { url } = await post('checkout', { teamId, featureKey, expectedAmount, agreedTermsVersion: PAID_TERMS_VERSION })
+  const { url } = await post('checkout', { teamId, featureKey, expectedAmount, agreedTermsVersion: PAID_TERMS_VERSION, agreedPrivacyVersion: PRIVACY_VERSION })
   window.location.assign(url)
 }
 

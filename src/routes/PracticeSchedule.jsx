@@ -40,6 +40,7 @@ import { WeekGrid } from '@/components/schedule/WeekGrid'
 import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
 import { EventSheet } from '@/components/schedule/EventSheet'
 import { RESPONSES } from '@/components/schedule/responses'
+import { ScheduleDataNotice } from '@/components/schedule/ScheduleDataNotice'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -342,6 +343,7 @@ export function PracticeSchedule({ teamId, teamName }) {
         )
       )}
       {ready && <EntitlementNote feature={scheduleFeature} />}
+      {ready && <ScheduleDataNotice />}
       {ready && previewReadOnly && (
         <p className="rounded-xl border border-dashed border-orange-400 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-300">
           {readOnlyNotice || 'Preview版のため、このチームのスケジュールは閲覧のみです(変更は開発・テスト専用チームで確認してください)'}

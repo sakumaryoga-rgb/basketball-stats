@@ -34,6 +34,7 @@ export async function billingReadiness(featureKey) {
     { key: 'paid_terms', label: '有料機能利用規約の確定', ok: PAID_TERMS_STATUS.final === true },
     { key: 'privacy_policy', label: 'プライバシーポリシー(有料機能に関する記載)の確定', ok: PRIVACY_PAID_SECTION_STATUS.final === true },
     { key: 'contractor_email', label: '契約者向けメール確認の動作確認(独自SMTP)', ok: BILLING_LAUNCH_CHECKS.contractorEmailVerified === true },
+    { key: 'environments', label: '特定商取引法に基づく表記の動作環境での実機確認', ok: BILLING_LAUNCH_CHECKS.supportedEnvironmentsVerified === true },
     { key: 'stripe_key', label: 'Stripeのシークレットキー', ok: !!mode, detail: mode ? `${mode}モード` : null },
     { key: 'webhook_secret', label: 'Webhook署名シークレット', ok: !!process.env.STRIPE_WEBHOOK_SECRET },
     { key: 'mode_match', label: 'キーの種類とデータベースの設定(テスト/本番)の一致', ok: !!mode && mode === dbMode, detail: dbMode ? `DB: ${dbMode}` : null },
