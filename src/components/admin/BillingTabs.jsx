@@ -55,7 +55,7 @@ function EnvNotice({ data }) {
         {data.mode === 'live' ? '本番モード' : data.mode === 'test' ? 'テストモード' : 'モード未設定'}
       </span>
       {data.stripeConfigured === false && <span className="rounded-full bg-muted px-2 py-0.5">Stripeのキーが未設定</span>}
-      {data.previewReadonly && <span className="rounded-full bg-muted px-2 py-0.5">Preview(本番DB): 変更はできません</span>}
+      {data.previewReadonly && <span className="rounded-full bg-muted px-2 py-0.5">Preview(本番DB): Stripeに関わる変更はできません(無料開放・開発・テスト専用の指定はできます)</span>}
     </div>
   )
 }
@@ -628,7 +628,10 @@ export function AuditTab() {
               <tr key={l.id} className="border-t align-top">
                 <td className="p-2 whitespace-nowrap">{fmtDate(l.created_at, true)}</td>
                 <td className="p-2">{l.actor}</td>
-                <td className="p-2">{ACTION_LABEL[l.action] ?? l.action}</td>
+                <td className="p-2">
+                  {ACTION_LABEL[l.action] ?? l.action}
+                  {l.result === 'error' && <span className="ml-1 rounded-full bg-destructive/15 px-1.5 py-0.5 font-bold text-destructive">失敗</span>}
+                </td>
                 <td className="p-2">{[l.target_team_name, l.feature_key].filter(Boolean).join(' / ') || '-'}</td>
                 <td className="p-2"><code className="break-all">{l.before_value ? JSON.stringify(l.before_value).slice(0, 160) : '-'}</code></td>
                 <td className="p-2"><code className="break-all">{l.after_value ? JSON.stringify(l.after_value).slice(0, 160) : '-'}</code></td>

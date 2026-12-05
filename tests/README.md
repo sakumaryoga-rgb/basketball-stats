@@ -14,6 +14,7 @@ bash tests/db/verify_roundtrip.sh              # 036→037の連続適用と037�
 bash tests/billing/setup_stack.sh              # 036/037を適用したDB + PostgREST(ポート3901)
 node tests/billing/e2e.mjs                     # 申し込み・Webhook・管理APIの結合テスト(フェイクのStripe)
 bash tests/billing/setup_stack.sh && node tests/billing/phase1.mjs   # 第1段階(Stripe・事業者情報・規約が未設定)の確認
+bash tests/billing/setup_stack.sh && npm run build && node tests/billing/admin-ui.mjs   # 管理画面をChrome(ヘッドレス)で実際に操作する確認(無料開放・テスト専用の指定・失敗時の表示と記録)
 
 bash tests/db/cluster.sh stop
 ```

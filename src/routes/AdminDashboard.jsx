@@ -17,6 +17,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { AuditTab, ContractsTab, FeaturesTab, RevenueTab, TeamsTab, WebhooksTab } from '@/components/admin/BillingTabs'
+import { AdminNotice } from '@/components/admin/AdminUi'
+import { ADMIN_DATA_CHANGED } from '@/components/admin/adminApi'
 import { cn } from '@/lib/utils'
 
 // 運営者専用の管理ダッシュボード。一般ユーザーの匿名認証・チームセッションとは
@@ -362,6 +364,20 @@ export function AdminDashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [includeTest])
 
+  // 管理操作(開発・テスト専用の指定など)の後、画面を切り替えずに上部の集計を取り直す
+  useEffect(() => {
+    const refresh = async () => {
+      try {
+        const res = await fetch(`/api/admin/dashboard${includeTest ? '?includeTest=1' : ''}`, { credentials: 'include' })
+        if (res.ok) setData(await res.json())
+      } catch {
+        // 取り直しに失敗した場合は表示中の値を残す
+      }
+    }
+    window.addEventListener(ADMIN_DATA_CHANGED, refresh)
+    return () => window.removeEventListener(ADMIN_DATA_CHANGED, refresh)
+  }, [includeTest])
+
   useEffect(() => {
     if (status === 'ready') loadSeries(period)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -435,6 +451,7 @@ export function AdminDashboard() {
       {tab === 'teams' && <TeamsTab />}
       {tab === 'webhooks' && <WebhooksTab />}
       {tab === 'audit' && <AuditTab />}
+      <AdminNotice />
 
       {tab === 'overview' && overviewFailed && (
         <p className="rounded-lg border border-destructive/30 p-4 text-sm text-destructive">ダッシュボードの取得に失敗しました</p>

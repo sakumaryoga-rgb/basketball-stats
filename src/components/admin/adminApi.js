@@ -12,17 +12,28 @@ export async function adminGet(view, params = {}) {
 }
 
 export async function adminPost(action, body) {
-  const res = await fetch(`/api/admin/billing?action=${action}`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'content-type': 'application/json', 'x-admin-request': '1' },
-    body: JSON.stringify(body),
-  })
+  let res
+  try {
+    res = await fetch(`/api/admin/billing?action=${action}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json', 'x-admin-request': '1' },
+      body: JSON.stringify(body),
+    })
+  } catch {
+    // サーバーに届かなかった(通信の切断・タイムアウトなど)。サーバー側には記録が残らないため、反映状況の確認を促す
+    throw new Error('通信に失敗しました。操作が反映されたかどうか、画面を再読み込みして確認してください')
+  }
   const json = await res.json().catch(() => ({}))
+  if (res.status === 401) throw new Error('ログインの有効期限が切れています。画面を再読み込みして、もう一度ログインしてください')
   if (res.status === 403 && json.code === 'reauth_required') throw new ReauthRequiredError(json.error)
-  if (!res.ok) throw new Error(json.error || '操作に失敗しました')
+  if (!res.ok) throw new Error(`${json.error || '操作に失敗しました'}${json.ref ? `(参照ID: ${json.ref})` : ''}`)
+  // 上部の集計(開発・テスト専用チーム数など)を取り直すための通知
+  window.dispatchEvent(new CustomEvent(ADMIN_DATA_CHANGED))
   return json
 }
+
+export const ADMIN_DATA_CHANGED = 'admin:data-changed'
 
 export async function adminReauth(password, totp) {
   const res = await fetch('/api/admin/login', {

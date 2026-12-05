@@ -33,6 +33,7 @@ import {
   syncSubscription,
   writeAuditLog,
 } from '../_lib/billing-shared.js'
+import { randomUUID } from 'node:crypto'
 import { processStripeEvent } from '../stripe-webhook.js'
 import { billingReadiness } from '../_lib/billing-readiness.js'
 
@@ -418,6 +419,11 @@ async function viewAudit() {
 // --- 更新 ---
 
 const ELEVATED_ACTIONS = new Set(['create_price', 'set_current_price', 'reassign_owner', 'set_service_enabled'])
+// 失敗を操作履歴に残す対象(実在する更新操作だけ。任意の文字列を記録しない)
+const KNOWN_ACTIONS = new Set([
+  'update_feature', 'set_service_enabled', 'create_price', 'set_current_price', 'reconcile_prices', 'grant', 'update_grant_expiry',
+  'revoke_grant', 'resync_subscription', 'reprocess_event', 'sync_fees', 'set_test_team', 'reassign_owner',
+])
 
 async function teamInfo(teamId) {
   if (!UUID.test(teamId || '')) throw new BillingError(400, 'チームの指定が正しくありません')
@@ -670,6 +676,7 @@ export default async function handler(req, res) {
     res.status(401).json({ error: 'unauthorized' })
     return
   }
+  let actor, action, b
   try {
     if (req.method === 'GET') {
       const views = { features: viewFeatures, contracts: viewContracts, contract: viewContract, revenue: viewRevenue, teams: viewTeams, webhooks: viewWebhooks, audit: viewAudit }
@@ -695,9 +702,9 @@ export default async function handler(req, res) {
     // 本番DBにつながったPreviewでも、無料開放・テスト専用の指定などの利用権限の操作はできる(Tokyo Cometsでの検証のため)。
     // Stripeに関わる操作は、キーのモード(テスト)と本番DBの設定(live)の不一致で必ず拒否される(assertModeMatchesDb)。
     // Previewからの操作は操作履歴に「admin(preview)」として残す
-    const actor = isPreviewOnProductionDb() ? 'admin(preview)' : 'admin'
-    const action = req.query?.action
-    const b = body(req)
+    actor = isPreviewOnProductionDb() ? 'admin(preview)' : 'admin'
+    action = req.query?.action
+    b = body(req)
     if (typeof b.reason !== 'string' || b.reason.trim().length < 2) throw new BillingError(400, '操作の理由を入力してください')
     if (ELEVATED_ACTIONS.has(action) && !verifyElevatedCookieValue(cookies[ADMIN_ELEVATED_COOKIE])) {
       res.status(403).json({ error: 'この操作の前に、パスワードの再入力が必要です', code: 'reauth_required' })
@@ -706,11 +713,32 @@ export default async function handler(req, res) {
     // 更新APIの回数制限(直近1分の操作履歴の件数で判定)
     const since = new Date(Date.now() - 60 * 1000).toISOString()
     const recentCount = await sbCount('admin_audit_logs', `created_at=gte.${since}&actor=like.admin*`)
-    if (recentCount >= WRITE_LIMIT_PER_MIN) throw new BillingError(429, '短時間に操作が集中しています。1分ほど待ってから再度お試しください')
+    if (recentCount >= WRITE_LIMIT_PER_MIN) throw new BillingError(429, '短時間に操作が集中しています。1分ほど待ってから再度お試しください', 'rate_limited')
     const ipHash = hashIpForAdmin(getClientIp(req))
     const audit = (entry) => writeAuditLog({ ...entry, actor, reason: b.reason.trim(), actor_ip_hash: ipHash })
     res.status(200).json(await doAction(action, b, audit))
   } catch (err) {
-    sendError(res, err)
+    // 失敗した更新操作も操作履歴に残す。保存するのは参照ID・HTTPステータス・エラーの種類だけで、
+    // 例外の本文(DBの応答など)は保存しない。詳細はサーバーのログに参照IDつきで出力する
+    const ref = randomUUID().slice(0, 8)
+    const known = err instanceof BillingError
+    if (!known) console.error(`管理操作でエラーが発生しました(参照ID: ${ref})`, err)
+    if (req.method === 'POST' && KNOWN_ACTIONS.has(action) && err?.code !== 'rate_limited') {
+      await writeAuditLog({
+        actor: actor ?? 'admin',
+        action,
+        result: 'error',
+        target_team_id: UUID.test(b?.team_id || '') ? b.team_id : null,
+        feature_key: /^[a-z_]{1,40}$/.test(b?.feature_key || b?.key || '') ? b.feature_key || b.key : null,
+        reason: typeof b?.reason === 'string' ? b.reason.trim().slice(0, 500) : null,
+        after_value: { error_ref: ref, status: known ? err.status : 500, code: known ? err.code ?? null : 'internal' },
+        actor_ip_hash: hashIpForAdmin(getClientIp(req)),
+      }).catch((e) => console.error(`操作履歴(失敗)の記録に失敗しました(参照ID: ${ref})`, e?.message))
+    }
+    if (known) {
+      res.status(err.status).json({ error: err.message, code: err.code, ref })
+    } else {
+      res.status(500).json({ error: '処理中にエラーが発生しました。時間をおいて再度お試しください', ref })
+    }
   }
 }

@@ -439,6 +439,12 @@ process.env.VERCEL_ENV = 'preview'
 r = await call(admin, { query: { action: 'grant' }, headers: adminHeaders, body: { team_id: A, feature_key: 'schedule', grant_type: 'developer', reason: 'Previewからの付与(Tokyo Comets検証)' } })
 const lastAudit = (await rest(`/admin_audit_logs?select=actor,action&order=created_at.desc&limit=1`)).data[0]
 check('Preview: 無料開放の付与はでき、操作履歴に admin(preview) と残る', r.statusCode === 200 && lastAudit.actor === 'admin(preview)', { r: r.body, lastAudit })
+r = await call(admin, { query: { action: 'grant' }, headers: adminHeaders, body: { team_id: 'not-a-uuid', feature_key: 'schedule', grant_type: 'developer', reason: '失敗の記録の確認' } })
+const failLog = (await rest(`/admin_audit_logs?select=*&result=eq.error&order=created_at.desc&limit=1`)).data[0]
+check('失敗した管理操作: 参照IDを返し、操作履歴に失敗として参照ID・ステータス・種類だけを残す', r.statusCode === 400 && /^[0-9a-f]{8}$/.test(r.body.ref) && failLog?.action === 'grant' && failLog.after_value.error_ref === r.body.ref && failLog.after_value.status === 400 && failLog.target_team_id === null && failLog.actor === 'admin(preview)' && !JSON.stringify(failLog).includes('Supabase'), { body: r.body, failLog })
+r = await call(admin, { query: { action: 'no_such_action' }, headers: adminHeaders, body: { reason: '存在しない操作' } })
+const cnt = (await rest(`/admin_audit_logs?select=id&action=eq.no_such_action`)).data.length
+check('存在しない操作名は操作履歴に記録しない', r.statusCode === 400 && cnt === 0, { status: r.statusCode, cnt })
 process.env.STRIPE_SECRET_KEY = 'sk_test_local'
 const savedMode = (await rest('/billing_settings?select=entitlement_mode')).data[0].entitlement_mode
 await rest('/billing_settings?id=eq.true', SERVICE, { method: 'PATCH', body: JSON.stringify({ entitlement_mode: 'live' }) })

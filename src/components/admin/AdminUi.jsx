@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -7,6 +7,32 @@ import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { adminPost, adminReauth, ReauthRequiredError } from '@/components/admin/adminApi'
 import { cn } from '@/lib/utils'
+
+const ADMIN_NOTICE = 'admin:notice'
+
+// 管理操作の成功を画面下部に数秒間表示する
+export function AdminNotice() {
+  const [message, setMessage] = useState('')
+  useEffect(() => {
+    let timer
+    const onNotice = (e) => {
+      setMessage(e.detail)
+      clearTimeout(timer)
+      timer = setTimeout(() => setMessage(''), 5000)
+    }
+    window.addEventListener(ADMIN_NOTICE, onNotice)
+    return () => {
+      window.removeEventListener(ADMIN_NOTICE, onNotice)
+      clearTimeout(timer)
+    }
+  }, [])
+  if (!message) return null
+  return (
+    <div role="status" className="fixed inset-x-0 bottom-6 z-50 mx-auto w-fit max-w-[90vw] rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white shadow-lg">
+      {message}
+    </div>
+  )
+}
 
 export function Panel({ title, right, children, className }) {
   return (
@@ -82,6 +108,7 @@ export function ActionDialog({ open, onOpenChange, title, description, danger, c
       }
       const result = await adminPost(action, { ...(typeof payload === 'function' ? payload() : payload), reason })
       close(false)
+      window.dispatchEvent(new CustomEvent(ADMIN_NOTICE, { detail: `完了しました: ${title}` }))
       onDone?.(result)
     } catch (err) {
       if (err instanceof ReauthRequiredError) {
