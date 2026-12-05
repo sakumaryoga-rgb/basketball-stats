@@ -18,6 +18,7 @@ bash tests/billing/setup_stack.sh && npm run build && node tests/billing/admin-u
 bash tests/db/test_retention.sh                # migration 038(参加できる日時・出欠の保存期間1年): 境界・うるう年・冪等性・権限・対象外データ
 node tests/schedule/unit.mjs                   # スケジュール調整の計算(2時間ブロックと既存データの互換・予定の配置・日付タップの行き先・人数の上限なし)
 node tests/schedule/ui.mjs                     # スケジュール画面の部品をiPhone相当の画面・タッチ操作で確認(ブロック入力・予定ブロック・出欠のメンバー切り替え・スクロール)
+bash tests/billing/setup_stack.sh && node tests/schedule/sync.mjs   # SCHEDULEの出欠がPRACTICEのカレンダーの参加人数に反映されるか(ローカルのDB・2端末・再読み込み)
 
 bash tests/db/cluster.sh stop
 ```

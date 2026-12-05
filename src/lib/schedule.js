@@ -273,3 +273,16 @@ export function attendanceSummary(roster, responsesByPlayer, event) {
   }
   return { groups, previous }
 }
+
+// 日付ごとの「参加」と回答したメンバー(PRACTICEのカレンダー用)。予定ごとの集計(attendanceSummary)と同じ基準で数え、
+// 同じ日に複数の練習予定がある場合も、同じメンバーは1人として数える。
+// 参加可能日時(参加できる時間帯)は使わない(実際の予定への回答だけを数える)。戻り値: Map(date -> Set(playerId))
+export function attendingByDate(events, byEvent, roster) {
+  const map = new Map()
+  for (const e of events) {
+    const { groups } = attendanceSummary(roster, byEvent.get(e.id) ?? new Map(), e)
+    if (!map.has(e.game_date)) map.set(e.game_date, new Set())
+    for (const p of groups.yes) map.get(e.game_date).add(p.id)
+  }
+  return map
+}

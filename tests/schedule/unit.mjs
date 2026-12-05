@@ -63,6 +63,21 @@ const mixed = new Map([['x', S.FULL_MASK], ['y', bits(18, 19)], ['z', 0]])
 const c2 = S.hourCounts(mixed, ['x', 'y', 'z'])
 check('終日参加可能のメンバーは全時間帯に数え、参加不可は数えない', c2[3] === 1 && c2[18] === 2 && c2[20] === 1, c2)
 
+// --- 出欠の参加人数(PRACTICEのカレンダーとSCHEDULEで共通の集計) ---
+const ev = (id, date) => ({ id, game_date: date, start_time: '19:00:00', end_time: '21:00:00', location: null })
+const E1 = ev('e1', '2026-12-10'), E2 = ev('e2', '2026-12-20'), E3 = ev('e3', '2026-12-20')
+const people = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+const ans = (event, entries) => [event.id, new Map(entries.map(([p, r]) => [p, { response: r, schedule_key: S.scheduleKey(event) }]))]
+const count = (byEvent, date) => S.attendingByDate([E1, E2, E3], new Map(byEvent), people).get(date)?.size ?? 0
+check('出欠: 未回答は0人 → 参加で1人', count([], '2026-12-10') === 0 && count([ans(E1, [['a', 'yes']])], '2026-12-10') === 1)
+check('出欠: 参加 → 不参加・未定で0人', count([ans(E1, [['a', 'no']])], '2026-12-10') === 0 && count([ans(E1, [['a', 'maybe']])], '2026-12-10') === 0)
+check('出欠: 複数メンバーの参加を数える', count([ans(E1, [['a', 'yes'], ['b', 'yes'], ['c', 'no']])], '2026-12-10') === 2)
+check('出欠: 同じ日の2つの予定に同じメンバーが参加しても1人', count([ans(E2, [['a', 'yes']]), ans(E3, [['a', 'yes'], ['b', 'yes']])], '2026-12-20') === 2)
+check('出欠: 日時・場所の変更前の回答(再確認待ち)は数えない(SCHEDULEの集計と同じ)', count([[E1.id, new Map([['a', { response: 'yes', schedule_key: 'old' }]])]], '2026-12-10') === 0)
+check('出欠: ロスター外(削除済み)の選手は数えない', count([ans(E1, [['zzz', 'yes']])], '2026-12-10') === 0)
+check('出欠: 予定ごとの集計(attendanceSummary)と日付の集計が一致する', S.attendanceSummary(people, new Map([ans(E1, [['a', 'yes'], ['b', 'yes']])]).get('e1'), E1).groups.yes.length === count([ans(E1, [['a', 'yes'], ['b', 'yes']])], '2026-12-10'))
+check('出欠: 参加可能日時は数えない(出欠の回答だけを使う)', S.attendingByDate([E1], new Map(), people).get('2026-12-10').size === 0)
+
 await vite.close()
 console.log(results.join('\n'))
 console.log(`TOTAL ${results.length} / FAIL ${results.filter((r) => r.startsWith('FAIL')).length}`)

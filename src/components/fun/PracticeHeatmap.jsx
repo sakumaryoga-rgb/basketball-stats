@@ -3,8 +3,9 @@ import { ChevronLeft, ChevronRight, Flame } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { parseLocalDate, toDateStr } from '@/lib/dates'
 import { useAvailability } from '@/hooks/useAvailability'
+import { useAttendance } from '@/hooks/useAttendance'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
-import { hourCounts, maxConcurrent } from '@/lib/schedule'
+import { attendingByDate, hourCounts, maxConcurrent } from '@/lib/schedule'
 
 // 日本のカレンダーアプリと同じ日曜始まりにする(見慣れた並びと揃えるため)
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
@@ -18,8 +19,10 @@ function sundayOf(d) {
 // 練習(スクリメージ+シューティング)を、実際の月間カレンダーに日付入りで並べるヒーローカード。
 // 以前は「今日から遡る6週間」を日付なしで並べていたため、見出しの「今月」や
 // 実際のカレンダーと対応が取れず分かりにくかった。体育館の床(ウッド)をイメージした背景。
-// 各日付には、メンバーが入力した参加可能日時から「同じ時間帯に参加できる最大人数」を重ねて表示し
-// (時間帯の違う人を足し合わせない)、日付をタップするとその週のスケジュール画面を開く
+// 各日付の人数バッジ:
+//   練習予定がある日 = その日の予定に「参加」と回答した人数(出欠 practice_attendance。SCHEDULEの予定一覧と同じ集計で、
+//     同じ日に予定が複数あっても同じメンバーは1人として数える)
+//   練習予定がない今日以降の日 = 参加可能日時から求めた「同じ時間帯に参加できる最大人数」(時間帯の違う人を足し合わせない)
 // availabilityBackend: 参加可能人数を表示するときのデータ取得先('supabase' | 'demo')。
 // 有料機能を利用できないチームでは null を渡し、人数は表示しない(カレンダー自体は無料)
 export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick, availabilityBackend = null }) {
@@ -29,6 +32,13 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick, ava
   const monthFrom = toDateStr(monthFirst)
   const monthTo = toDateStr(new Date(monthFirst.getFullYear(), monthFirst.getMonth() + 1, 0))
   const { byDate: availabilityByDate } = useAvailability(availabilityBackend, teamId, monthFrom, monthTo, roster)
+  // 表示中の月の練習予定と、その出欠(SCHEDULEと同じ取得・集計)
+  const monthEvents = useMemo(
+    () => sessions.filter((s) => s.game_date >= monthFrom && s.game_date <= monthTo && (s.game_type === 'practice' || s.game_type === 'shooting')),
+    [sessions, monthFrom, monthTo]
+  )
+  const { byEvent: attendanceByEvent } = useAttendance(availabilityBackend, teamId, monthEvents, roster)
+  const attendingMap = useMemo(() => attendingByDate(monthEvents, attendanceByEvent, roster), [monthEvents, attendanceByEvent, roster])
   // 日付ごとの { max: 同じ時間帯に参加できる最大人数, entered: その日を入力済みの人数 }。
   // max=0でも、入力済みの人がいれば「全員参加不可」(0人)、誰もいなければ「未入力」として区別する
   const maxByDate = useMemo(() => {
@@ -164,8 +174,11 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick, ava
               {cells.map((cell, i) => {
                 if (!cell) return <div key={`empty-${i}`} />
                 const count = cell.shooting + cell.scrimmage
-                // 参加可能人数は日程を決めるための情報なので、今日以降の日付だけに表示する
-                const avail = cell.key >= todayKey ? maxByDate.get(cell.key) : null
+                const hasEvents = count + cell.planned > 0
+                // 練習予定がある日は「参加」と回答した人数。出欠を使えないチームでは表示しない
+                const attending = availabilityBackend && hasEvents ? (attendingMap.get(cell.key)?.size ?? 0) : null
+                // 参加可能人数は日程を決めるための情報なので、練習予定のない今日以降の日付だけに表示する
+                const avail = !hasEvents && cell.key >= todayKey ? maxByDate.get(cell.key) : null
                 const max = avail?.max ?? 0
                 const allUnavailable = !!avail && avail.entered > 0 && max === 0
                 const ratio = rosterSize ? max / rosterSize : 0
@@ -174,7 +187,7 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick, ava
                     type="button"
                     key={cell.key}
                     onClick={() => onDayClick?.(cell.key)}
-                    aria-label={`${cell.key} シューティング${cell.shooting}回・スクリメージ${cell.scrimmage}回${cell.planned ? `・予定${cell.planned}件` : ''}・${avail ? (allUnavailable ? '入力した全員が参加不可' : `同じ時間帯に参加できる最大${max}人`) : '参加可能日時は未入力'}。タップでスケジュールを開く`}
+                    aria-label={`${cell.key} シューティング${cell.shooting}回・スクリメージ${cell.scrimmage}回${cell.planned ? `・予定${cell.planned}件` : ''}・${attending != null ? `参加${attending}人` : avail ? (allUnavailable ? '入力した全員が参加不可' : `同じ時間帯に参加できる最大${max}人`) : '参加可能日時は未入力'}。タップでスケジュールを開く`}
                     className={cn(
                       'press relative flex h-10 flex-col items-center justify-center rounded-md text-xs font-bold tabular-nums leading-none',
                       count > 0
@@ -205,6 +218,14 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick, ava
                         {cell.scrimmage > 0 && <span className="size-1.5 rounded-full bg-white" />}
                       </span>
                     )}
+                    {attending > 0 && (
+                      <span
+                        data-testid={`attending-${cell.key}`}
+                        className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-secondary px-0.5 font-heading text-[9px] leading-none text-secondary-foreground ring-1 ring-white/80"
+                      >
+                        {attending}
+                      </span>
+                    )}
                     {(max > 0 || allUnavailable) && (
                       <span
                         className={cn(
@@ -224,7 +245,7 @@ export function PracticeHeatmap({ sessions, teamId, roster = [], onDayClick, ava
         <div className="mt-2 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[10px] opacity-75">
           <span className="flex items-center gap-1">
             <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-secondary px-0.5 font-heading text-[9px] text-secondary-foreground">8</span>
-            同じ時間に参加できる最大人数
+            {availabilityBackend ? '参加人数(予定がない日は参加できる最大人数)' : '同じ時間に参加できる最大人数'}
           </span>
           <span className="flex items-center gap-1">
             <span className="size-2 rounded-full bg-chart-3 ring-1 ring-black/10" />
