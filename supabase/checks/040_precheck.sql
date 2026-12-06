@@ -5,24 +5,30 @@
 -- 期待値:
 --   has_039 = true、already_040 = false
 --   expected_sessions: 040 で作られる練習の数(同じチーム・同じ開催日のスクリメージ・シューティングのまとまりの数)
---   practice_games: 練習にまとめられるスクリメージ・シューティングの数(公式戦は含めない)
---   attendance_unanimous: 練習単位の出欠になる数(同じ練習で、選手の回答がすべて同じもの)
---   attendance_conflicts: 回答が分かれているため練習単位にしない数(元の回答は残す)
---   multi_location_days: 同じ日の練習で場所が複数入力されている日の数(練習の場所は空にし、各スクリメージ・シューティングの場所を残す)
+--   practice_games: 練習にまとめるスクリメージ・シューティングの数 / official_games: 公式戦の数(練習には入れない)
+--   multi_location_days: 同じ日の練習で場所が複数ある日の数(練習の場所は空にし、各スクリメージ・シューティングの場所を残す)
+--   long_locations: 場所が200文字を超える練習の数(練習の場所にはしない。元の値は残る)
+--   attendance_by_team: これまでのスクリメージ・シューティング単位の出欠の、チームごとの件数(新しい出欠へは移さない)
+--   attendance_outside_test_team: 「Tokyo Comets」以外のチームの出欠の件数(0 であること。0 でなければ削除せずに報告する)
+--   share_links_v1: 040 の前に発行した共有リンクの数(出欠・練習予定を含むリンクは、040 の後は予定が表示されない。再発行する)
+--   share_links_stopped: 共有リンクを緊急停止中か(040 の適用で変わらないこと)
 --   long_transactions = 0
 select
   to_regprocedure('public.save_shared_attendance(text, uuid, uuid, text, text)') is not null  as has_039,
   to_regclass('public.practice_sessions') is not null                                          as already_040,
   (select count(*) from (select distinct team_id, game_date from public.games where game_type in ('practice', 'shooting')) x) as expected_sessions,
   (select count(*) from public.games where game_type in ('practice', 'shooting'))             as practice_games,
-  (select count(*) from (
-     select g.team_id, g.game_date, a.player_id from public.practice_attendance a join public.games g on g.id = a.game_id
-      where a.response is not null group by g.team_id, g.game_date, a.player_id having count(distinct a.response) = 1) x) as attendance_unanimous,
-  (select count(*) from (
-     select g.team_id, g.game_date, a.player_id from public.practice_attendance a join public.games g on g.id = a.game_id
-      where a.response is not null group by g.team_id, g.game_date, a.player_id having count(distinct a.response) > 1) x) as attendance_conflicts,
+  (select count(*) from public.games where game_type = 'official')                            as official_games,
   (select count(*) from (
      select team_id, game_date from public.games where game_type in ('practice', 'shooting')
       group by team_id, game_date having count(distinct nullif(btrim(location), '')) > 1) x)   as multi_location_days,
+  (select count(*) from public.games where game_type in ('practice', 'shooting') and char_length(btrim(location)) > 200) as long_locations,
+  (select coalesce(string_agg(t.name || ': ' || c, ', ' order by t.name), 'なし')
+     from (select team_id, count(*) as c from public.practice_attendance group by team_id) x join public.teams t on t.id = x.team_id) as attendance_by_team,
+  (select count(*) from public.practice_attendance a join public.teams t on t.id = a.team_id where t.name <> 'Tokyo Comets') as attendance_outside_test_team,
+  (select count(*) from public.teams where name = 'Tokyo Comets')                              as test_team_name_matches,
+  (select count(*) from public.schedule_shares)                                                as share_links_v1,
+  (select count(*) from public.schedule_shares where (kinds && array['events', 'attendance']) and revoked_at is null and expires_at > now()) as active_share_links_with_events,
+  not has_function_privilege('anon', 'public.get_shared_schedule(text, uuid)', 'execute')      as share_links_stopped,
   (select count(*) from pg_stat_activity
     where datname = current_database() and xact_start is not null and now() - xact_start > interval '10 seconds' and pid <> pg_backend_pid()) as long_transactions;

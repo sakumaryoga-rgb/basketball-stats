@@ -2,7 +2,8 @@
 //   前提: bash tests/db/cluster.sh start && bash tests/billing/setup_stack.sh(036〜040を適用)
 //   実行: node tests/schedule/practice.mjs
 //   確認: 日付・場所だけで練習を作成できる、練習の画面から日付を入力せずにスクリメージ・シューティングを作成できる、
-//         練習カードにその日の結果を表示する、出欠は回答があるときだけ表示する、出欠がなくても記録できる、練習の編集・削除、カレンダーの凡例
+//         練習カードにその日の結果を表示する、出欠は回答があるときだけ表示する、出欠がなくても記録できる、練習の編集・削除、カレンダーの凡例、
+//         公式戦(作成時の時刻・試合詳細の出欠・SCHEDULEへの反映・削除で出欠も削除)
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -153,9 +154,9 @@ try {
   check('練習の編集: 日付・場所・時間を変えると、スクリメージ・シューティングの開催日も変わる', sql(`select session_date || ' ' || location || ' ' || start_time from practice_sessions where id = '${newId}'`) === `${DE} 第二体育館 18:00:00` && sql(`select bool_and(game_date = '${DE}') from games where practice_session_id = '${newId}'`) === 't')
 
   // ===== 出欠: 回答があるときだけ、回答した人と回答を表示する =====
-  await rest('/practice_session_attendance', { method: 'POST', body: JSON.stringify([
-    { team_id: TEAM, session_id: newId, player_id: P1, response: 'yes', schedule_key: `${DE}|18:00|20:00|第二体育館` },
-    { team_id: TEAM, session_id: newId, player_id: P2, response: 'no', schedule_key: `${DE}|18:00|20:00|第二体育館` },
+  await rest('/event_attendance', { method: 'POST', body: JSON.stringify([
+    { team_id: TEAM, event_kind: 'practice', event_id: newId, player_id: P1, response: 'yes', schedule_key: `${DE}|18:00|20:00|第二体育館` },
+    { team_id: TEAM, event_kind: 'practice', event_id: newId, player_id: P2, response: 'no', schedule_key: `${DE}|18:00|20:00|第二体育館` },
   ]) })
   await page.reload()
   await page.getByTestId('attendance-line').waitFor({ timeout: 10000 })
@@ -183,6 +184,52 @@ try {
   await page.goto(`http://localhost:5315/games/${GA.id}`)
   await page.getByText('紅白戦A').first().waitFor({ timeout: 10000 })
   check('既存のスクリメージの記録画面を、これまでと同じURLで開ける', true)
+  // ===== 公式戦: 作成時に開始・終了の時刻(任意)を入れられ、SCHEDULEに自動で反映、回答があれば試合詳細に回答者を表示 =====
+  const DO = addDays(D, 2)
+  const tour = (await rest('/tournaments', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, name: '公式戦テスト大会', game_date: DO, location: '市民体育館' }]) })).data[0]
+  await page.goto(`http://localhost:5315/games/t/${tour.id}`)
+  await page.getByRole('button', { name: '試合を追加' }).tap()
+  await page.locator('#opponent-name').fill('相手チームA')
+  await page.getByLabel('開始 (任意)').fill('10:00')
+  await page.getByLabel('終了 (任意)').fill('12:00')
+  if (process.env.PRACTICE_SHOTS) await page.screenshot({ path: path.join(process.env.PRACTICE_SHOTS, 'official-create.png') })
+  await page.getByRole('button', { name: '試合を作成' }).tap()
+  for (let i = 0; i < 50 && sql(`select count(*) from games where tournament_id = '${tour.id}'`) === '0'; i++) await sleep(100)
+  const og = sql(`select id || '|' || game_date || '|' || coalesce(start_time::text, '') || '|' || coalesce(end_time::text, '') || '|' || coalesce(practice_session_id::text, 'null') from games where tournament_id = '${tour.id}'`).split('|')
+  check('公式戦の作成: 開始・終了の時刻(任意)を保存し、日付・場所は大会のものを使う。練習には含めない', og[1] === DO && og[2] === '10:00:00' && og[3] === '12:00:00' && og[4] === 'null', og)
+  // 時刻なしでも作成できる(2試合目、同じ日)
+  await page.getByRole('button', { name: '試合を追加' }).tap()
+  await page.locator('#opponent-name').fill('相手チームB')
+  await page.getByRole('button', { name: '試合を作成' }).tap()
+  for (let i = 0; i < 50 && sql(`select count(*) from games where tournament_id = '${tour.id}'`) === '1'; i++) await sleep(100)
+  const og2 = sql(`select id from games where tournament_id = '${tour.id}' and opponent_name = '相手チームB'`)
+  check('公式戦の作成: 時刻は入れなくても作成できる', !!og2 && sql(`select start_time is null from games where id = '${og2}'`) === 't')
+  // 回答がない公式戦の詳細には出欠の欄を出さない(記録は出欠と関係なくできる)
+  await page.goto(`http://localhost:5315/games/${og[0]}`)
+  await page.getByText('vs 相手チームA').first().waitFor({ timeout: 10000 })
+  await sleep(600)
+  check('公式戦の詳細: 回答がないときは出欠の欄を出さない', (await page.getByTestId('official-attendance').count()) === 0)
+  const lineupBefore = sql(`select count(*) from game_lineups where game_id = '${og[0]}'`)
+  await rest('/event_attendance', { method: 'POST', body: JSON.stringify([
+    { team_id: TEAM, event_kind: 'official', event_id: og[0], player_id: P1, response: 'yes', schedule_key: `${DO}|10:00|12:00|市民体育館` },
+    { team_id: TEAM, event_kind: 'official', event_id: og[0], player_id: P2, response: 'maybe', schedule_key: `${DO}|10:00|12:00|市民体育館` },
+  ]) })
+  await page.reload()
+  await page.getByTestId('official-attendance').waitFor({ timeout: 10000 }).catch(() => {})
+  const oatt = (await page.getByTestId('official-attendance').textContent().catch(() => '')) ?? ''
+  if (process.env.PRACTICE_SHOTS) await page.screenshot({ path: path.join(process.env.PRACTICE_SHOTS, 'official-detail.png') })
+  check('公式戦の詳細: 回答した人を参加・未定ごとに表示する', oatt.includes('参加 1') && oatt.includes('A選手') && oatt.includes('未定 1'), oatt)
+  check('公式戦の出欠は、出場・スタッツと独立(出欠の回答で記録は変わらない)', sql(`select count(*) from stat_events where game_id = '${og[0]}'`) === '0' && sql(`select status from games where id = '${og[0]}'`) === 'scheduled' && lineupBefore === sql(`select count(*) from game_lineups where game_id = '${og[0]}'`))
+  // SCHEDULE: 同じ日の公式戦2試合を別々の予定として表示する
+  await page.goto(`http://localhost:5315/practice/schedule?date=${DO}`)
+  await page.getByText('相手チームA').first().waitFor({ timeout: 15000 }).catch(() => {})
+  if (process.env.PRACTICE_SHOTS) await page.screenshot({ path: path.join(process.env.PRACTICE_SHOTS, 'schedule-official.png'), fullPage: true })
+  const body = await page.locator('body').textContent()
+  check('SCHEDULE: 公式戦の日付・時刻・場所を自動で反映し、同じ日の2試合を別々に表示する', body.includes('相手チームA') && body.includes('相手チームB'), body.slice(0, 300))
+  // 公式戦を削除すると、その公式戦の出欠も削除される
+  await rest(`/games?id=eq.${og[0]}`, { method: 'DELETE' })
+  check('公式戦の削除: その公式戦の出欠も削除される', sql(`select count(*) from event_attendance where event_id = '${og[0]}'`) === '0')
+
   // ===== migration 040 の適用前のDB(本番適用前のPreviewなど): これまでの記録を開催日ごとにまとめて表示し、練習の作成はできない =====
   const psqlFile = (f) => execFileSync(PSQL, ['-h', '127.0.0.1', '-p', PGPORT, '-U', 'postgres', '-d', 'stack', '-q', '-v', 'ON_ERROR_STOP=1', '-f', f], { encoding: 'utf8' })
   psqlFile('supabase/rollbacks/040_practice_sessions_rollback.sql')

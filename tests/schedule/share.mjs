@@ -71,7 +71,7 @@ const D1 = addDays(D, 1)
 const D2 = addDays(D, 2)
 await rest('/team_feature_grants', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, feature_key: 'schedule', grant_type: 'developer', reason: '共有テスト' }]) })
 await rest(`/player_availability?team_id=eq.${TEAM}`, { method: 'DELETE' })
-await rest(`/practice_session_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
+await rest(`/event_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
 await rest(`/games?team_id=eq.${TEAM}&opponent_name=like.share*`, { method: 'DELETE' })
 sql(`delete from schedule_shares where team_id = '${TEAM}'`)
 const game = (await rest('/games', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, game_type: 'practice', opponent_name: 'share練習', game_date: D1, status: 'scheduled', start_time: '06:00', end_time: '07:00', location: '区民体育館' }]) })).data[0]
@@ -79,13 +79,13 @@ const game = (await rest('/games', { method: 'POST', body: JSON.stringify([{ tea
 // スクリメージは同じ日の練習(親)にまとまる(DBのトリガー)。予定・出欠は練習単位
 const SID = game.practice_session_id
 await rest(`/practice_sessions?id=eq.${SID}`, { method: 'PATCH', body: JSON.stringify({ start_time: '06:00', end_time: '07:00', location: '区民体育館' }) })
-await rest('/practice_session_attendance', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, session_id: SID, player_id: P2, response: 'yes', schedule_key: 'x' }]) })
+await rest('/event_attendance', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, event_kind: 'practice', event_id: SID, player_id: P2, response: 'yes', schedule_key: 'x' }]) })
 await rest('/player_availability', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, player_id: P2, date: D1, hour_mask: bits(18, 19) }]) })
 const create = async (body) => (await rest('/rpc/create_schedule_share', { method: 'POST', body: JSON.stringify({ p_team_id: TEAM, p_title: '', p_event_ids: null, p_deadline: null, ...body }) }, USER)).data[0]
 const share = await create({ p_kinds: ['availability', 'attendance'], p_start: D, p_end: D2, p_title: 'テスト', p_deadline: D1 })
 const roShare = await create({ p_kinds: ['events'], p_start: D, p_end: D2 })
 const dbMask = async (date = D1, player = P1) => (await rest(`/player_availability?select=hour_mask&player_id=eq.${player}&date=eq.${date}`)).data[0]?.hour_mask ?? null
-const dbResponse = async () => (await rest(`/practice_session_attendance?select=response,schedule_key&session_id=eq.${SID}&player_id=eq.${P1}`)).data[0] ?? null
+const dbResponse = async () => (await rest(`/event_attendance?select=response,schedule_key&event_kind=eq.practice&event_id=eq.${SID}&player_id=eq.${P1}`)).data[0] ?? null
 const counts = () => sql(`select (select count(*) from auth.users) || '/' || (select count(*) from team_members)`)
 const before = counts()
 

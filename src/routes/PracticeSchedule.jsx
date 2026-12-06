@@ -10,7 +10,6 @@ import { PaidFeatureIntro, EntitlementNote } from '@/components/billing/PaidFeat
 import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { useAttendance } from '@/hooks/useAttendance'
-import { useLegacyAttendance } from '@/hooks/useLegacyAttendance'
 import { useScheduleMember } from '@/hooks/useScheduleMember'
 import { subscribeSchedule } from '@/lib/scheduleApi'
 import {
@@ -109,7 +108,6 @@ export function PracticeSchedule({ teamId, teamName }) {
   const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
   const { events, error: eventsError, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
   const attendance = useAttendance(backend, teamId, events, roster)
-  const legacyAttendance = useLegacyAttendance(backend, teamId, events, attendance.byEvent)
   const loadFailed = !!(availability.loadError || eventsError || attendance.error)
   function reloadAll() {
     availability.refresh()
@@ -524,7 +522,7 @@ export function PracticeSchedule({ teamId, teamName }) {
                     <span
                       className={cn(
                         'flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5 text-white',
-                        'bg-primary'
+                        e.kind === 'official' ? 'bg-secondary' : 'bg-primary'
                       )}
                     >
                       <span className="text-[10px] font-bold leading-none">{DAY_LABELS[parseLocalDate(e.game_date).getDay()]}</span>
@@ -532,7 +530,7 @@ export function PracticeSchedule({ teamId, teamName }) {
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
-                        PRACTICE
+                        {e.kind === 'official' ? `GAME${e.opponent_name ? ` ・ vs ${e.opponent_name}` : ''}` : 'PRACTICE'}
                       </span>
                       <span className="block truncate font-bold tabular-nums">{formatEventTime(e)}</span>
                       <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
@@ -598,10 +596,9 @@ export function PracticeSchedule({ teamId, teamName }) {
         roster={roster}
         masksByPlayer={availability.byDate.get(openEvent?.game_date) ?? new Map()}
         responses={attendance.byEvent.get(openEventId) ?? new Map()}
-        legacy={legacyAttendance.get(openEventId)}
         member={member}
         onRespond={(...args) => (blockedInPreview() ? false : attendance.respond(...args))}
-        onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event.id, patch))}
+        onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event, patch))}
         onShare={
           shareAvailable
             ? (event) => {

@@ -1,31 +1,24 @@
--- Migration 040 の前後で、既存の記録が変わっていないことを確かめるための値(読み取りのみ。何も変更しない)
--- 040 を適用する「前」と「後」に1回ずつ実行し、2つの結果の各列がすべて同じであることを確かめる。
--- (040 は games に practice_session_id の列を足して値を設定するだけで、ほかの列・ほかの記録は変更しない。
---  そのため games の値は practice_session_id を除いて比べる。040 の前は practice_session_id の列が無いため、列名を明示している)
+-- 既存データの値の確認(読み取りのみ。何も変更しない)。040 を適用する「前」と「後」に1回ずつ実行し、全列が同じことを確かめる。
+-- ・各テーブルの全列を JSON にしてから比べる(NULL・文字列の区切りによる誤判定がない)。040 で追加する列(games.practice_session_id、
+--   schedule_shares.event_scope・official_game_ids)だけは比べない
+-- ・選手別・試合別の集計(ビュー)の結果も比べる
+-- ・アプリの通常の操作(記録・回答)でも値は変わる。040 自体が既存データを変えていないことは、040 の適用の中で同じ時点の内容を比べて
+--   確かめている(違えば適用が失敗する)。この確認SQLで差が出た場合は、適用の前後に記録・回答の操作がなかったかを確かめる
+--   (できるだけ利用の少ない時間に、確認 → 適用 → 確認を続けて行う)
 -- SQL Editorは最後の文の結果だけを表示するため、1つのSELECTで1行にまとめて返す
 select
-  (select count(*) from public.games)                                                         as games,
-  (select count(*) from public.games where game_type = 'official')                            as official_games,
-  (select count(*) from public.games where game_type = 'practice')                            as scrimmages,
-  (select count(*) from public.games where game_type = 'shooting')                            as shootings,
-  (select md5(coalesce(string_agg(concat_ws('|', id, team_id, tournament_id, opponent_name, game_date, location, status,
-                                            opponent_score, quarter, home_timeouts_remaining, away_timeouts_remaining,
-                                            home_fouls, away_fouls, game_type, start_time, end_time, created_at), ',' order by id), '')) from public.games) as games_md5,
-  (select count(*) from public.stat_events)                                                   as stat_events,
-  (select md5(coalesce(string_agg(s::text, ',' order by s.id), '')) from public.stat_events s) as stat_events_md5,
-  (select count(*) from public.shooting_entries)                                              as shooting_entries,
-  (select md5(coalesce(string_agg(e::text, ',' order by e.id), '')) from public.shooting_entries e) as shooting_entries_md5,
-  (select count(*) from public.game_lineups)                                                  as game_lineups,
-  (select md5(coalesce(string_agg(l::text, ',' order by l::text), '')) from public.game_lineups l) as game_lineups_md5,
-  (select count(*) from public.opponent_score_events)                                         as opponent_score_events,
-  (select md5(coalesce(string_agg(o::text, ',' order by o.id), '')) from public.opponent_score_events o) as opponent_score_events_md5,
-  (select count(*) from public.players)                                                       as players,
-  (select count(*) from public.players where guest_game_id is not null)                       as guest_players,
-  (select md5(coalesce(string_agg(p::text, ',' order by p.id), '')) from public.players p)    as players_md5,
-  (select count(*) from public.practice_attendance)                                           as attendance_rows,
-  (select md5(coalesce(string_agg(a::text, ',' order by a.game_id, a.player_id), '')) from public.practice_attendance a) as attendance_md5,
-  (select count(*) from public.player_availability)                                           as availability_rows,
-  (select count(*) from public.schedule_shares)                                               as share_links,
-  (select count(*) from public.teams)                                                         as teams,
-  (select count(*) from public.team_members)                                                  as team_members,
-  (select count(*) from auth.users)                                                           as auth_users;
+  (select count(*) || ':' || md5(coalesce(string_agg((to_jsonb(g) - 'practice_session_id')::text, E'\n' order by g.id), '')) from public.games g) as games,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.teams x) as teams,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.players x) as players,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.tournaments x) as tournaments,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.stat_events x) as stat_events,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.shooting_entries x) as shooting_entries,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by to_jsonb(x)::text), '')) from public.game_lineups x) as game_lineups,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.opponent_score_events x) as opponent_score_events,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by to_jsonb(x)::text), '')) from public.player_game_stats x) as player_game_stats,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by to_jsonb(x)::text), '')) from public.player_practice_game_stats x) as player_practice_game_stats,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.player_id, x.date), '')) from public.player_availability x) as player_availability,
+  (select count(*) || ':' || md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.game_id, x.player_id), '')) from public.practice_attendance x) as practice_attendance,
+  (select count(*) || ':' || md5(coalesce(string_agg((to_jsonb(x) - 'event_scope' - 'official_game_ids')::text, E'\n' order by x.id), '')) from public.schedule_shares x) as schedule_shares,
+  (select count(*) from public.team_members)                                                   as team_members,
+  (select count(*) from auth.users)                                                            as auth_users;

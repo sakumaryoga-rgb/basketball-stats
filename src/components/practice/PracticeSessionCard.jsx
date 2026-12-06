@@ -77,12 +77,11 @@ export function ShootingRow({ game, index, summary }) {
   )
 }
 
-// 出欠の回答(回答した人がいるときだけ表示。参加・未定・欠席ごとに名前を並べる)。legacy: メニューごとに回答が分かれていた人
-export function AttendanceLine({ session, roster, responses, legacy, compact = false }) {
-  if (!responses && !legacy) return null
-  const { groups } = attendanceSummary(roster, responses ?? new Map(), sessionAsEvent(session))
-  const legacyCount = legacy ? roster.filter((p) => legacy.has(p.id)).length : 0
-  const answered = groups.yes.length + groups.maybe.length + groups.no.length + groups.stale.length + legacyCount
+// 出欠の回答(回答した人がいるときだけ表示。参加・未定・欠席ごとに名前を並べる)。event: 練習・公式戦の予定(sessionAsEvent / officialAsEvent)
+export function AttendanceLine({ event, roster, responses, compact = false }) {
+  if (!responses) return null
+  const { groups } = attendanceSummary(roster, responses, event)
+  const answered = groups.yes.length + groups.maybe.length + groups.no.length + groups.stale.length
   if (answered === 0) return null
   const labels = { yes: '参加', maybe: '未定', no: '欠席' }
   return (
@@ -98,15 +97,14 @@ export function AttendanceLine({ session, roster, responses, legacy, compact = f
         ) : null
       )}
       {groups.stale.length > 0 && (
-        <p className="text-amber-700 dark:text-amber-400">再確認待ち {groups.stale.length}人</p>
+        <p className="text-amber-700 dark:text-amber-400">日時・場所の変更前に回答した人(再確認待ち) {groups.stale.length}人</p>
       )}
-      {legacyCount > 0 && <p className="text-muted-foreground">メニューごとに回答が分かれている人 {legacyCount}人</p>}
     </div>
   )
 }
 
 // PRACTICE一覧の練習カード: 開催日・場所・時刻と、その日のスクリメージ・シューティングの結果。出欠は回答があるときだけ表示する
-export function PracticeSessionCard({ session, index = 0, held, scores, shootingSummaries, roster, responses, legacy }) {
+export function PracticeSessionCard({ session, index = 0, held, scores, shootingSummaries, roster, responses }) {
   const place = sessionPlace(session)
   const scrimmages = session.games.filter((g) => g.game_type === 'practice')
   const shootings = session.games.filter((g) => g.game_type === 'shooting')
@@ -141,7 +139,7 @@ export function PracticeSessionCard({ session, index = 0, held, scores, shooting
           ))}
         </ul>
       )}
-      <AttendanceLine session={session} roster={roster} responses={responses} legacy={legacy} compact />
+      {!session.virtual && <AttendanceLine event={sessionAsEvent(session)} roster={roster} responses={responses} compact />}
     </div>
   )
 }

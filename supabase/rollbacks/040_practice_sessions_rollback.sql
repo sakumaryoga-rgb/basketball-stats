@@ -1,15 +1,20 @@
--- 040_practice_sessions.sql のロールバック(SQL Editorで手動実行する。データは削除しない)
+-- 040_practice_sessions.sql のロールバック(緊急時に使う。SQL Editorで実行する。データは削除しない)
 --
--- 練習(親)の自動の割り当て(トリガー)を止め、スケジュール共有リンクの関数・保存期間の関数を039(件数確認は038)の定義に戻す。
--- 次のものは削除せずに残す(ロールバックによるデータの消失を防ぐため。039以前のアプリはこれらを参照しないため、残っていても動作に影響しない):
---   ・practice_sessions(練習。040以降に作成した、スクリメージ・シューティングのない練習予定を含む)
---   ・games.practice_session_id(各スクリメージ・シューティングがどの練習に属していたか)
---   ・practice_session_attendance(040以降に練習単位で回答された出欠)
---   ・practice_attendance(元の出欠。040でも変更していない)
--- 040を適用し直すと、残っている練習・出欠をそのまま使って再開できる(移行の処理は何度実行しても重複しない)。
--- これらも完全に取り除く場合は、バックアップを取ったうえで 040_practice_sessions_drop_objects.sql を実行する(元に戻せない)。
+-- 練習(親)の自動の割り当て(トリガー)と、廃止したスクリメージ・シューティング単位の出欠への書き込みの拒否を外し、
+-- スケジュール共有リンクの関数を039の定義に戻す。039以前のアプリ(本番のmain・039対応のPreview・キャッシュされたPWA)は、これで従来どおり動く。
 --
--- 注意: 040以降に発行した共有リンクの予定の指定(練習のID)は、039の関数では一致しないため、そのリンクでは予定が表示されなくなる。
+-- 次のものは削除せずに残す(ロールバックによる新しい記録の消失を防ぐため。039以前のアプリはこれらを参照しないため、残っていても影響しない):
+--   ・practice_sessions(練習。スクリメージ・シューティングのない練習予定を含む)と games.practice_session_id(どの練習に属していたか)
+--   ・event_attendance(040以降に回答された練習・公式戦の出欠)
+--   ・schedule_shares の event_scope・official_game_ids(040以降に発行したリンクの予定の指定)
+-- 保存期間の件数確認・削除処理は040の定義のまま残す(残っている新しい出欠も、ロールバック中に保存期間で削除されるようにするため)。
+-- 共有リンクの関数は同じシグネチャで置き換えるため、実行権限(緊急停止中かどうか)は変わらない。
+--
+-- ロールバック中にアプリで変更されたデータ(スクリメージ・シューティングの作成・開催日の変更・削除、これまでの出欠)は、
+-- 040を再適用すると、練習との関係を整える処理で同じチーム・同じ開催日の練習へ入れ直す(重複・誤った紐づけはしない)。
+-- 040以降に発行した共有リンク(event_scope = 2)は、039の関数では予定の指定(練習・公式戦のID)が一致しないため、予定が表示されない(範囲は広がらない)。
+--
+-- 040の追加分を完全に取り除く 040_practice_sessions_drop_objects.sql は、元に戻せない操作のため、通常の緊急ロールバックには使わない。
 
 begin;
 
@@ -19,7 +24,20 @@ set local lock_timeout = '5s';
 drop trigger if exists trg_games_practice_session on games;
 drop trigger if exists trg_practice_session_date_sync on practice_sessions;
 
--- 2. スケジュール共有リンクの関数を039の定義に戻す
+-- 2. スクリメージ・シューティング単位の出欠への書き込みの拒否を外す(039以前のアプリのSCHEDULEが使う)
+drop policy if exists "per-menu attendance retired insert" on practice_attendance;
+drop policy if exists "per-menu attendance retired update" on practice_attendance;
+
+-- 3. ロールバック中に039の関数で発行される共有リンクは、039以前の形(event_scope = 1)として記録する
+do $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'event_scope') then
+    alter table public.schedule_shares alter column event_scope set default 1;
+  end if;
+end;
+$$;
+
+-- 4. スケジュール共有リンクの関数を039の定義に戻す(同じシグネチャのため、実行権限はそのまま)
 create or replace function public.create_schedule_share(
   p_team_id uuid,
   p_kinds text[],
@@ -212,67 +230,5 @@ begin
   return jsonb_build_object('status', 'ok');
 end;
 $$;
-
-revoke all on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) from public, anon, authenticated, service_role;
-revoke all on function public.get_shared_schedule(text, uuid) from public, anon, authenticated, service_role;
-revoke all on function public.save_shared_attendance(text, uuid, uuid, text, text) from public, anon, authenticated, service_role;
-grant execute on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) to authenticated;
-grant execute on function public.get_shared_schedule(text, uuid) to anon, authenticated;
-grant execute on function public.save_shared_attendance(text, uuid, uuid, text, text) to anon, authenticated;
-
--- 3. 保存期間の関数を戻す(削除処理は039、件数確認は038の定義)
-create or replace function app_private.purge_expired_schedule_data(
-  p_today date default (now() at time zone 'Asia/Tokyo')::date,
-  p_triggered_by text default 'cron'
-) returns jsonb
-language plpgsql security definer set search_path = '' as $$
-declare
-  v_cutoff date := app_private.schedule_retention_cutoff(p_today);
-  -- 共有: 実行日(日本時間)の30日前の0時より前に期限切れ・無効化になったもの
-  v_share_before timestamptz := ((p_today - 30)::timestamp at time zone 'Asia/Tokyo');
-  v_availability integer := 0;
-  v_attendance integer := 0;
-  v_shares integer := 0;
-  v_state text;
-  v_message text;
-begin
-  begin
-    delete from public.practice_attendance pa
-     using public.games g
-     where g.id = pa.game_id and g.game_date < v_cutoff;
-    get diagnostics v_attendance = row_count;
-
-    delete from public.player_availability a where a.date < v_cutoff;
-    get diagnostics v_availability = row_count;
-
-    delete from public.schedule_shares s
-     where s.expires_at < v_share_before or s.revoked_at < v_share_before;
-    get diagnostics v_shares = row_count;
-  exception when others then
-    get stacked diagnostics v_state = returned_sqlstate, v_message = message_text;
-    insert into public.schedule_retention_runs(run_date, cutoff_date, status, error_code, error_message, triggered_by)
-    values (p_today, v_cutoff, 'error', v_state, left(v_message, 500), left(p_triggered_by, 40));
-    return jsonb_build_object('status', 'error', 'cutoff_date', v_cutoff, 'error_code', v_state);
-  end;
-
-  insert into public.schedule_retention_runs(run_date, cutoff_date, availability_deleted, attendance_deleted, shares_deleted, status, triggered_by)
-  values (p_today, v_cutoff, v_availability, v_attendance, v_shares, 'ok', left(p_triggered_by, 40));
-  return jsonb_build_object('status', 'ok', 'cutoff_date', v_cutoff, 'availability_deleted', v_availability,
-                            'attendance_deleted', v_attendance, 'shares_deleted', v_shares);
-end;
-$$;
-
-revoke all on function app_private.purge_expired_schedule_data(date, text) from public, anon, authenticated, service_role;
-
-create or replace function app_private.count_expired_schedule_data(p_today date default (now() at time zone 'Asia/Tokyo')::date)
-returns table (cutoff_date date, availability_rows bigint, attendance_rows bigint)
-language sql stable security definer set search_path = '' as $$
-  select app_private.schedule_retention_cutoff(p_today),
-         (select count(*) from public.player_availability a where a.date < app_private.schedule_retention_cutoff(p_today)),
-         (select count(*) from public.practice_attendance pa join public.games g on g.id = pa.game_id
-           where g.game_date < app_private.schedule_retention_cutoff(p_today));
-$$;
-
-revoke all on function app_private.count_expired_schedule_data(date) from public, anon, authenticated;
 
 commit;

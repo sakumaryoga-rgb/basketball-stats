@@ -23,8 +23,9 @@ export function usePracticeEvents(backend, teamId, from, to) {
     refresh()
   }, [refresh])
 
-  async function updateEvent(eventId, patch) {
-    await updatePracticeEvent(backend, teamId, eventId, patch)
+  // event: 予定({ id, kind })。練習は練習(親)、公式戦は games を変更する
+  async function updateEvent(event, patch) {
+    await updatePracticeEvent(backend, teamId, event, patch)
     await refresh()
   }
 

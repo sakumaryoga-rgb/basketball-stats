@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { CalendarClock, CalendarPlus, ChevronRight, Dumbbell, Lock, X } from 'lucide-react'
+import { CalendarClock, CalendarPlus, ChevronRight, Dumbbell, Lock, Trophy, X } from 'lucide-react'
 import { PageHeader } from '@/components/fun/PageHeader'
 import { EmptyState } from '@/components/fun/EmptyState'
 import { LoadingState } from '@/components/fun/LoadingState'
@@ -11,9 +11,8 @@ import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { usePracticeSessions } from '@/hooks/usePracticeSessions'
 import { useAttendance } from '@/hooks/useAttendance'
-import { useLegacyAttendance } from '@/hooks/useLegacyAttendance'
 import { formatEventTime, practiceDayAction } from '@/lib/schedule'
-import { createPracticeSession, sessionAsEvent, sessionHeld, sessionPlace } from '@/lib/practiceSessions'
+import { createPracticeSession, officialAsEvent, sessionAsEvent, sessionHeld, sessionPlace } from '@/lib/practiceSessions'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
@@ -70,7 +69,6 @@ export function Practice({ teamId }) {
   // 表示中の練習の出欠(回答した人がいる練習だけ表示する)
   const visibleEvents = useMemo(() => visible.filter((s) => !s.virtual).map(sessionAsEvent), [visible])
   const attendance = useAttendance(attendanceBackend, teamId, visibleEvents, players)
-  const legacyAttendance = useLegacyAttendance(attendanceBackend, teamId, visibleEvents, attendance.byEvent)
   // シューティング画面で「ワークアウトを完了する」を押した直後だけ表示する完了メッセージ
   const [flashMessage, setFlashMessage] = useState(location.state?.flashMessage ?? null)
   const [creating, setCreating] = useState(false)
@@ -87,8 +85,12 @@ export function Practice({ teamId }) {
   function handleDayClick(date) {
     const daySessions = sessions.filter((s) => s.session_date === date)
     if (scheduleEntitled) {
-      const action = practiceDayAction(date, daySessions.filter((s) => !s.virtual).map(sessionAsEvent))
-      if (action.type === 'choose') setDayChoice({ date, sessions: daySessions, schedule: true })
+      const dayEvents = [
+        ...daySessions.filter((s) => !s.virtual).map(sessionAsEvent),
+        ...officialGames.filter((g) => g.game_date === date).map(officialAsEvent),
+      ]
+      const action = practiceDayAction(date, dayEvents)
+      if (action.type === 'choose') setDayChoice({ date, sessions: daySessions, officials: dayEvents.filter((e) => e.kind === 'official'), schedule: true })
       else navigate(action.url)
       return
     }
@@ -130,8 +132,8 @@ export function Practice({ teamId }) {
           {dayChoice && (
             <>
               <DialogHeader>
-                <DialogTitle>{formatDate(dayChoice.date)} の練習</DialogTitle>
-                <DialogDescription>{dayChoice.schedule ? '出欠を入力する練習を選んでください' : '開く練習を選んでください'}</DialogDescription>
+                <DialogTitle>{formatDate(dayChoice.date)} の予定</DialogTitle>
+                <DialogDescription>{dayChoice.schedule ? '出欠を入力する予定を選んでください' : '開く練習を選んでください'}</DialogDescription>
               </DialogHeader>
               <ul className="flex flex-col gap-2">
                 {dayChoice.sessions.map((s) => (
@@ -147,6 +149,24 @@ export function Practice({ teamId }) {
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-bold tabular-nums">{formatEventTime(s)}</span>
                         <span className="block truncate text-xs text-muted-foreground">{sessionPlace(s) || '場所未定'}</span>
+                      </span>
+                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  </li>
+                ))}
+                {(dayChoice.officials ?? []).map((g) => (
+                  <li key={g.id}>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/practice/schedule?date=${dayChoice.date}&event=${g.id}`)}
+                      className="press flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-left hover:bg-muted"
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
+                        <Trophy className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-bold">{g.opponent_name ? `公式戦 vs ${g.opponent_name}` : '公式戦'}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{formatEventTime(g)}{g.location ? ` ・ ${g.location}` : ''}</span>
                       </span>
                       <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                     </button>
@@ -216,7 +236,6 @@ export function Practice({ teamId }) {
                     shootingSummaries={shootingSummaries}
                     roster={players}
                     responses={s.virtual ? null : attendance.byEvent.get(s.id)}
-                    legacy={s.virtual ? null : legacyAttendance.get(s.id)}
                   />
                 </li>
               ))}

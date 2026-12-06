@@ -321,10 +321,10 @@ function SharedContent({ meta, today, onReload }) {
 
       {(has('events') || has('attendance')) && (
         <section className="flex flex-col gap-2">
-          <h2 className="font-heading text-lg tracking-wide">{has('attendance') ? '出欠' : '練習予定'}</h2>
+          <h2 className="font-heading text-lg tracking-wide">{has('attendance') ? '出欠' : '予定'}</h2>
           {attendance.saveError && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive">{attendance.saveError}</p>}
           {events.length === 0 ? (
-            <p className="rounded-xl bg-muted px-3 py-4 text-center text-xs text-muted-foreground">この期間の練習予定はありません</p>
+            <p className="rounded-xl bg-muted px-3 py-4 text-center text-xs text-muted-foreground">この期間の予定はありません</p>
           ) : (
             <ul className="flex flex-col gap-2">
               {events.map((e) => {
@@ -334,13 +334,13 @@ function SharedContent({ meta, today, onReload }) {
                 return (
                   <li key={e.id} id={`shared-event-${e.id}`} className="flex flex-col gap-2 rounded-2xl border bg-card p-3 shadow-xs" data-testid="shared-event">
                     <div className="flex items-center gap-3">
-                      <span className="flex w-12 shrink-0 flex-col items-center rounded-xl bg-primary py-1.5 text-white">
+                      <span className={cn('flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5', e.kind === 'official' ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-white')}>
                         <span className="text-[10px] font-bold leading-none">{DAY_LABELS[d.getDay()]}</span>
                         <span className="font-heading text-lg leading-none tabular-nums">{d.getDate()}</span>
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
-                          PRACTICE
+                          {e.kind === 'official' ? `GAME${e.opponent_name ? ` ・ vs ${e.opponent_name}` : ''}` : 'PRACTICE'}
                         </span>
                         <span className="block truncate font-bold tabular-nums">
                           {shortDate(e.game_date)} {formatEventTime(e)}

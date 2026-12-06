@@ -9,6 +9,7 @@ import { useGameSetupDraft } from '@/hooks/useGameSetupDraft'
 import { finishGameSetup } from '@/lib/gameSetup'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { summarizeRecord } from '@/lib/record'
+import { validateTimes } from '@/lib/schedule'
 import { GameScoreCard } from '@/components/fun/GameScoreCard'
 import { TournamentLeaders } from '@/components/fun/TournamentLeaders'
 import { EmptyState } from '@/components/fun/EmptyState'
@@ -52,6 +53,9 @@ export function TournamentGames({ teamId }) {
 
   const [open, setOpen] = useState(false)
   const [opponentName, setOpponentName] = useState('')
+  // 試合開始・終了の時刻(任意)。入れるとSCHEDULEの週間表示・出欠の予定に時刻が表示される
+  const [startTime, setStartTime] = useState('')
+  const [endTime, setEndTime] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -75,6 +79,11 @@ export function TournamentGames({ teamId }) {
       setError(draft.startersError)
       return
     }
+    const timeError = validateTimes(startTime, endTime)
+    if (timeError) {
+      setError(timeError)
+      return
+    }
     setSaving(true)
     setError('')
     try {
@@ -83,6 +92,8 @@ export function TournamentGames({ teamId }) {
         gameDate: tournament.game_date,
         location: tournament.location,
         periodSystem: tournament.period_system,
+        startTime,
+        endTime,
       })
       // 作成画面で追加したゲストの登録と、変更したSTARTING FIVEの反映
       const warning = await finishGameSetup({
@@ -105,6 +116,8 @@ export function TournamentGames({ teamId }) {
   function handleOpenChange(next) {
     if (next) {
       setOpponentName('')
+      setStartTime('')
+      setEndTime('')
       draft.reset()
       setError('')
       setLineupWarning('')
@@ -234,6 +247,16 @@ export function TournamentGames({ teamId }) {
             <span className="shrink-0 rounded-lg bg-secondary px-2 py-1 font-heading text-xs tracking-wider text-secondary-foreground">
               {tournament.period_system === '2q' ? '2Q制' : '4Q制'}
             </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="game-start-time" className="text-xs">開始 (任意)</Label>
+              <Input id="game-start-time" type="time" step={900} value={startTime} onChange={(e) => setStartTime(e.target.value)} className="h-11 rounded-xl text-base" />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="game-end-time" className="text-xs">終了 (任意)</Label>
+              <Input id="game-end-time" type="time" step={900} value={endTime} onChange={(e) => setEndTime(e.target.value)} className="h-11 rounded-xl text-base" />
+            </div>
           </div>
         </SetupSection>
         <SetupSection icon={Shirt} title="LINEUP" sub="この試合のSTARTING FIVE(PLAYERSタブの設定が初期値)とゲスト">

@@ -190,7 +190,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   const settings = { start: period.start, end: period.end, kinds: [...kinds].sort(), eventIds: selectedIds, deadline: deadline || null }
   const settingsKey = JSON.stringify(settings)
   const current = link?.key === settingsKey ? link : null
-  const invalid = validateShare({ ...settings, kinds }, today) || (selectedIds && selectedIds.length === 0 ? '共有する練習予定を選んでください' : null)
+  const invalid = validateShare({ ...settings, kinds }, today) || (selectedIds && selectedIds.length === 0 ? '共有する予定を選んでください' : null)
 
   const auto = buildShareMessage({
     teamName,
@@ -298,8 +298,8 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
           ))}
         </div>
         {usesEvents && (
-          <ul className="flex flex-col gap-1 rounded-2xl border p-1" aria-label="共有する練習予定">
-            {events.length === 0 && <li className="p-2 text-xs text-muted-foreground">この期間の練習予定はありません</li>}
+          <ul className="flex flex-col gap-1 rounded-2xl border p-1" aria-label="共有する予定">
+            {events.length === 0 && <li className="p-2 text-xs text-muted-foreground">この期間の練習・公式戦はありません</li>}
             {events.map((e) => {
               const checked = !eventIds || eventIds.includes(e.id)
               return (
@@ -317,7 +317,9 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
                     <span className="min-w-0 flex-1 truncate text-sm font-bold tabular-nums">
                       {dateWithDay(e.game_date)} {formatEventTime(e)}
                     </span>
-                    <span className="min-w-0 max-w-[40%] shrink truncate text-[11px] text-muted-foreground">{e.location || ''}</span>
+                    <span className={cn('shrink-0 rounded px-1 text-[10px] font-bold', e.kind === 'official' ? 'bg-secondary text-secondary-foreground' : 'bg-primary/10 text-primary')}>
+                      {e.kind === 'official' ? '公式戦' : '練習'}
+                    </span>
                   </button>
                 </li>
               )

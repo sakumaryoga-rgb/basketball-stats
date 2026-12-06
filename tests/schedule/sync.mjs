@@ -35,7 +35,7 @@ const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 const D10 = `${ym}-10`
 const D20 = `${ym}-20`
 await rest('/team_feature_grants', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, feature_key: 'schedule', grant_type: 'developer', reason: '同期テスト' }]) })
-await rest(`/practice_session_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
+await rest(`/event_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
 await rest(`/practice_sessions?team_id=eq.${TEAM}&session_date=in.(${D10},${D20})`, { method: 'DELETE' })
 await rest(`/games?team_id=eq.${TEAM}&opponent_name=like.sync*`, { method: 'DELETE' })
 // 他の練習(seed)の日付と重ならないよう、seedの練習は今月以外へ移す
@@ -82,7 +82,7 @@ async function respond(page, event, member, label) {
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })
 }
-const dbYes = async (date) => (await rest(`/practice_session_attendance?select=player_id,response,practice_sessions!inner(session_date)&team_id=eq.${TEAM}&practice_sessions.session_date=eq.${date}&response=eq.yes`)).data
+const dbYes = async (date) => (await rest(`/event_attendance?select=player_id,response,practice_sessions!inner(session_date)&team_id=eq.${TEAM}&practice_sessions.session_date=eq.${date}&response=eq.yes`)).data
 
 try {
   const a = await (await browser.newContext(device)).newPage()
@@ -100,7 +100,7 @@ try {
   await respond(a, 'syncA', 'A選手', '参加')
   await respond(a, 'syncA', 'A選手', '未定')
   // 直前も0人のため、保存が終わってから確かめる(途中の「参加」の反映を、次の確認に持ち越さない)
-  for (let i = 0; i < 40 && (await rest(`/practice_session_attendance?select=response&team_id=eq.${TEAM}&player_id=eq.aaaaaaaa-0000-0000-0000-0000000000a1&response=eq.maybe`)).data.length === 0; i++) await a.waitForTimeout(150)
+  for (let i = 0; i < 40 && (await rest(`/event_attendance?select=response&team_id=eq.${TEAM}&player_id=eq.aaaaaaaa-0000-0000-0000-0000000000a1&response=eq.maybe`)).data.length === 0; i++) await a.waitForTimeout(150)
   await a.waitForTimeout(500)
   check('参加 → 未定: 1人減る', await waitBadge(a, D10, 0), await badgeNum(a, D10))
   // 人数の表示の変化をすべて記録し、古い取得結果で人数が戻る(2→1、1→0 など)ことがないかを確かめる
@@ -117,7 +117,7 @@ try {
   check('人数の表示は 0→1→2(または 0→2)の順にだけ変わり、古い値に戻らない', ['[0,1,2]', '[0,2]'].includes(JSON.stringify(badgeLog)), badgeLog)
   check('SCHEDULEの予定ごとの参加人数とカレンダーの人数が一致する', Number(await a.getByTestId('schedule-yes-syncA').textContent()) === (await badgeNum(a, D10)))
   // 同じ回答の再保存(DBは予定×メンバーで1行。upsertで重複しない)
-  await rest('/practice_session_attendance?on_conflict=session_id,player_id', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=representation' }, body: JSON.stringify([{ team_id: TEAM, session_id: (await rest(`/games?select=practice_session_id&opponent_name=eq.syncA`)).data[0].practice_session_id, player_id: 'aaaaaaaa-0000-0000-0000-0000000000a1', response: 'yes', schedule_key: `${D10}|19:00|21:00|` }]) })
+  await rest('/event_attendance?on_conflict=event_kind,event_id,player_id', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=representation' }, body: JSON.stringify([{ team_id: TEAM, event_kind: 'practice', event_id: (await rest(`/games?select=practice_session_id&opponent_name=eq.syncA`)).data[0].practice_session_id, player_id: 'aaaaaaaa-0000-0000-0000-0000000000a1', response: 'yes', schedule_key: `${D10}|19:00|21:00|` }]) })
   check('同じ回答を繰り返しても重複して数えない(DB上も1行)', (await dbYes(D10)).filter((r) => r.player_id === 'aaaaaaaa-0000-0000-0000-0000000000a1').length === 1)
 
   // 練習(親)単位: 同じ日のスクリメージとシューティングは1つの練習(1つの予定)

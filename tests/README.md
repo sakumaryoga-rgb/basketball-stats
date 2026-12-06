@@ -15,7 +15,7 @@ bash tests/billing/setup_stack.sh              # 036〜040を適用したDB + Po
 node tests/billing/e2e.mjs                     # 申し込み・Webhook・管理APIの結合テスト(フェイクのStripe)
 bash tests/billing/setup_stack.sh && node tests/billing/phase1.mjs   # 第1段階(Stripe・事業者情報・規約が未設定)の確認
 bash tests/billing/setup_stack.sh && npm run build && node tests/billing/admin-ui.mjs   # 管理画面をChrome(ヘッドレス)で実際に操作する確認(無料開放・テスト専用の指定・失敗時の表示と記録)
-bash tests/db/test_practice_sessions.sh        # migration 040(練習(親)・練習単位の出欠): 既存データの移行(同じチーム・同じ開催日だけ・公式戦は含めない・記録が変わらない・場所と時刻・出欠の扱い)、再実行で重複しない、トリガー、RLS、共有リンク(練習単位・発行済みリンクの互換性)、保存期間、確認SQL、ロールバック(データを残す)・完全な削除
+bash tests/db/test_practice_sessions.sh        # migration 040(練習(親)・練習と公式戦の出欠): 既存データ(同じチーム・同じ開催日だけ・公式戦は含めない・記録が変わらない)、適用の中の自己確認、確認SQL、トリガー、出欠(重複・同じ日の練習と公式戦・チーム/種類/ゲスト)、メニュー単位の出欠の書き込み拒否、共有リンク(039以前のリンクは広げない・IDの種類の混同)、緊急停止の状態の維持、保存期間、ロールバック中の変更と再適用、運用SQL、完全な削除。M040=/R040=/D040= で別の版を検証できる
 WITH_040=1 bash tests/db/test_retention.sh     # 040で置き換えた削除処理でも、参加できる日時・出欠の削除が同じか
 bash tests/db/test_schedule_share.sh           # migration 039(スケジュール共有リンク): 範囲・無効化・期限切れ・機能利用権限の失効・呼び出し回数の上限・不正なリクエスト・ユーザーと所属が増えないこと・削除処理・ロールバック
 WITH_039=1 bash tests/db/test_retention.sh     # 039で置き換えた削除処理でも、参加できる日時・出欠の削除が038と同じか
@@ -23,7 +23,7 @@ bash tests/db/test_retention.sh                # migration 038(参加できる�
 node tests/schedule/unit.mjs                   # スケジュール調整の計算(2時間ブロックと既存データの互換・予定の配置・日付タップの行き先・人数の上限なし)
 node tests/schedule/ui.mjs                     # スケジュール画面の部品をiPhone相当の画面・タッチ操作で確認(ブロック入力・予定ブロック・出欠のメンバー切り替え・スクロール)
 bash tests/billing/setup_stack.sh && node tests/schedule/sync.mjs   # SCHEDULEの出欠がPRACTICEのカレンダーの参加人数に反映されるか(ローカルのDB・2端末・再読み込み)
-bash tests/billing/setup_stack.sh && node tests/schedule/practice.mjs  # PRACTICE: 日付・場所だけで練習を作成、練習の画面からスクリメージ・シューティングを作成(日付の再入力なし)、結果の表示、出欠は回答があるときだけ、編集・削除、カレンダーの凡例、040の適用前の表示
+bash tests/billing/setup_stack.sh && node tests/schedule/practice.mjs  # PRACTICE: 日付・場所だけで練習を作成、練習の画面からスクリメージ・シューティングを作成(日付の再入力なし)、結果の表示、出欠は回答があるときだけ、編集・削除、カレンダーの凡例、公式戦(作成時の時刻・試合詳細の出欠・SCHEDULE・削除)、040の適用前の表示
 bash tests/billing/setup_stack.sh && node tests/schedule/share.mjs  # 共有リンクの画面(ログイン情報なし・LINEのUser-Agent)と共有の設定: 表示範囲・保存・SCHEDULEとの同期・連続操作・無効化・期限切れ・匿名ユーザーが増えないこと・トークンが通信のURLや端末に残らないこと
 bash tests/billing/setup_stack.sh && node tests/schedule/live.mjs   # 実際のSCHEDULE画面で、即時反映・連続操作・通信の遅延/失敗/順番の入れ替わり・取り直しとの競合(参加可能時間・出欠)、座標を指定したタッチ操作(隣のブロックの境界付近・高速連続・スクロール)、終日ボタンの連続操作
 

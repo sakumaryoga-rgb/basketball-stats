@@ -127,10 +127,27 @@ export function sessionHeld(session, heldIds) {
   return session.games.some((g) => heldIds.has(g.id))
 }
 
+// 公式戦を「予定」の形にする(公式戦の出欠・SCHEDULE用。練習(親)には含めない)
+export function officialAsEvent(game) {
+  return {
+    id: game.id,
+    kind: 'official',
+    team_id: game.team_id,
+    game_type: 'official',
+    opponent_name: game.opponent_name ?? null,
+    game_date: game.game_date,
+    start_time: game.start_time ?? null,
+    end_time: game.end_time ?? null,
+    location: game.location ?? null,
+    status: game.status,
+  }
+}
+
 // SCHEDULE・共有リンクで使う「予定」の形(これまでのスクリメージ・シューティングの予定と同じ項目名)
 export function sessionAsEvent(session) {
   return {
     id: session.id,
+    kind: 'practice',
     team_id: session.team_id,
     game_type: 'practice',
     opponent_name: null,

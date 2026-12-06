@@ -9,14 +9,12 @@ import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
 import { useAttendance } from '@/hooks/useAttendance'
-import { useLegacyAttendance } from '@/hooks/useLegacyAttendance'
 import { teamRoster } from '@/lib/roster'
 import { formatEventTime } from '@/lib/schedule'
 import { deletePracticeSession, sessionAsEvent, sessionHeld, sessionPlace, updatePracticeSession } from '@/lib/practiceSessions'
 import { ScrimmageRow, ShootingRow, AttendanceLine } from '@/components/practice/PracticeSessionCard'
 import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
-import { LegacyAnswers } from '@/components/schedule/EventSheet'
 import { DateTile } from '@/components/fun/DateTile'
 import { LoadingState } from '@/components/fun/LoadingState'
 import { Button } from '@/components/ui/button'
@@ -43,10 +41,9 @@ export function PracticeSessionDetail({ teamId }) {
   const { backend: scheduleBackend } = useScheduleBackend()
   const { feature } = useEntitlements(teamId, scheduleBackend)
   const attendanceBackend = feature('schedule')?.active ? scheduleBackend : null
-  // (useAttendance・useLegacyAttendance は予定の中身で比較するため、毎回作り直してよい)
+  // (useAttendance は予定の中身で比較するため、毎回作り直してよい)
   const events = session && !session.virtual ? [sessionAsEvent(session)] : []
   const attendance = useAttendance(attendanceBackend, teamId, events, players)
-  const legacy = useLegacyAttendance(attendanceBackend, teamId, events, attendance.byEvent)
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -157,12 +154,7 @@ export function PracticeSessionDetail({ teamId }) {
       {hasAttendance && (
         <section className="flex flex-col gap-2">
           <div className="overflow-hidden rounded-2xl border bg-card shadow-xs">
-            <AttendanceLine session={session} roster={players} responses={attendance.byEvent.get(session.id)} legacy={legacy.get(session.id)} />
-            {legacy.get(session.id) && (
-              <div className="border-t px-3 py-2">
-                <LegacyAnswers legacy={legacy.get(session.id)} roster={players} />
-              </div>
-            )}
+            <AttendanceLine event={sessionAsEvent(session)} roster={players} responses={attendance.byEvent.get(session.id)} />
           </div>
           <Link
             to={`/practice/schedule?date=${session.session_date}&event=${session.id}`}
@@ -223,8 +215,8 @@ export function PracticeSessionDetail({ teamId }) {
             <DialogTitle>この練習を削除しますか？</DialogTitle>
             <DialogDescription>
               {games.length > 0
-                ? `スクリメージ${scrimmages.length}件・シューティング${shootings.length}件と、その記録もすべて削除されます。元に戻せません。`
-                : 'この練習を削除します。元に戻せません。'}
+                ? `スクリメージ${scrimmages.length}件・シューティング${shootings.length}件と、その記録、この練習の出欠の回答もすべて削除されます。元に戻せません。`
+                : 'この練習と、この練習の出欠の回答を削除します。元に戻せません。'}
             </DialogDescription>
           </DialogHeader>
           {deleteError && <p className="text-sm text-destructive">{deleteError}</p>}

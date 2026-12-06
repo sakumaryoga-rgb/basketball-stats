@@ -193,16 +193,16 @@ export function scheduleKey(event) {
 //   練習予定が1件 → その予定の出欠入力 / 複数 → どの予定かを選ぶ / なし → メンバーを選んでからその日の参加可能時間の入力
 export function practiceDayAction(date, practiceGames) {
   const events = practiceGames
-    .filter((g) => g.game_date === date && (g.game_type === 'practice' || g.game_type === 'shooting'))
+    .filter((g) => g.game_date === date && (g.kind === 'official' || g.game_type === 'practice' || g.game_type === 'shooting'))
     .sort((a, b) => (a.start_time ?? '99').localeCompare(b.start_time ?? '99'))
   if (events.length === 0) return { type: 'input', url: `/practice/schedule?date=${date}&input=day` }
   if (events.length === 1) return { type: 'event', url: `/practice/schedule?date=${date}&event=${events[0].id}` }
   return { type: 'choose', events }
 }
 
-// 練習予定の種類の表示(練習(親)単位。migration 040 より前のスクリメージ・シューティングの予定も「練習」として表示する)
-export function eventTypeLabel() {
-  return 'PRACTICE'
+// 予定の種類の表示(練習(親)= PRACTICE、公式戦 = GAME)
+export function eventTypeLabel(event) {
+  return event?.kind === 'official' ? 'GAME' : 'PRACTICE'
 }
 
 // --- 集計 ---

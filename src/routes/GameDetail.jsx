@@ -44,6 +44,7 @@ import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { GuestTag, GUEST_COLOR } from '@/components/fun/GuestTag'
 import { CourtLines } from '@/components/fun/CourtLines'
 import { Glow } from '@/components/fun/Glow'
+import { OfficialGameAttendance } from '@/components/schedule/OfficialGameAttendance'
 
 function playerColor(p) {
   return isGuest(p) ? GUEST_COLOR : positionColor(p.position)
@@ -763,7 +764,7 @@ export function GameDetail({ teamId }) {
     <div className="flex flex-col gap-4 max-w-full overflow-x-hidden overscroll-x-none">
       <button onClick={() => navigate(listPath)} className="flex min-h-9 items-center gap-1 self-start text-sm text-muted-foreground">
         <ChevronLeft className="size-4" />
-        {game.game_type === 'official' ? '試合一覧' : 'PRACTICE一覧'}
+        {game.game_type === 'official' ? '試合一覧' : game.practice_session_id ? '練習' : 'PRACTICE一覧'}
       </button>
 
       {/* スコアボード: スコア・クォーター・ゲームクロック・TO/チームファウル・相手の得点・試合の開始/終了 */}
@@ -942,7 +943,7 @@ export function GameDetail({ teamId }) {
           <AlertDialogHeader>
             <AlertDialogTitle>本当に削除しますか?</AlertDialogTitle>
             <AlertDialogDescription>
-              vs {game.opponent_name} の試合記録とスタッツをすべて削除します。元に戻せません。
+              vs {game.opponent_name} の試合記録とスタッツ{game.game_type === 'official' ? '、この試合の出欠の回答' : ''}をすべて削除します。元に戻せません。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1322,6 +1323,9 @@ export function GameDetail({ teamId }) {
           />
         )}
       </section>
+
+      {/* 公式戦の出欠(回答がある場合だけ。記録の操作の邪魔にならないよう下に置く) */}
+      {game.game_type === 'official' && <OfficialGameAttendance teamId={teamId} game={game} players={players} />}
 
       {/* 試合終了・スコアシート・削除(試合中に頻繁には押さないものは下にまとめる) */}
       <section className="flex flex-col gap-2 rounded-3xl border bg-card p-3">

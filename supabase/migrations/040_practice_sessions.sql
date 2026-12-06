@@ -1,42 +1,49 @@
--- 040: 練習(親)の下にスクリメージ・シューティングをまとめる構造と、練習単位の出欠
+-- 040: 練習(親)の下にスクリメージ・シューティングをまとめる構造と、練習・公式戦の出欠
 --
--- 前提: 036〜039を適用済みであること。036〜039は変更しない(039の関数はこのmigrationで置き換える)。
+-- 前提: 036〜039を適用済みであること。036〜039は変更しない(039の共有リンクの関数は同じシグネチャのまま置き換える)。
 --
 -- 構造
 --   チーム
---   └ 練習 practice_sessions(開催日・場所・開始/終了時刻)          … 新しい親のテーブル
---     ├ スクリメージ games(game_type='practice', practice_session_id) … 既存の games をそのまま使う(IDは変えない)
---     └ シューティング games(game_type='shooting', practice_session_id)
---   公式戦(game_type='official')は練習に含めない(practice_session_id は常に null)。
+--   ├ 練習 practice_sessions(開催日・場所・開始/終了時刻)                  … 新しい親のテーブル。出欠の対象
+--   │  ├ スクリメージ games(game_type='practice', practice_session_id)    … 既存の games をそのまま使う(IDは変えない)。出欠の対象ではない
+--   │  └ シューティング games(game_type='shooting', practice_session_id)
+--   └ 公式戦 games(game_type='official'。練習には含めない)                 … 出欠の対象
+--   出欠 event_attendance(event_kind = 'practice' | 'official'、event_id = 練習のID | 公式戦のID、選手ごとに1件)
 --
--- 既存データの移行(このmigrationの中で実行。何度実行しても練習は重複しない)
---   ・練習(practice_session_id が未設定)のスクリメージ・シューティングを、同じチーム・同じ開催日ごとに1つの練習にまとめる。
---     既存の games の行(ID・開催日・場所・時刻・スタッツ・シュート記録など)は変更しない。参照(practice_session_id)を付けるだけ。
---   ・練習の場所 = その日の練習で入力されていた場所が1種類だけならその場所、複数あれば空(元の場所は各スクリメージ・シューティングに残り、
---     画面ではそれぞれの場所を表示する)。開始 = その日の最も早い開始、終了 = 最も遅い終了(どれも元の値は各行に残る)。
---   ・出欠: 同じ練習のスクリメージ・シューティングへの回答が、選手ごとにすべて同じ回答(参加/未定/不参加)のときだけ、
---     練習単位の回答(practice_session_attendance)にする。回答が分かれている選手は練習単位の回答を作らず(どちらかを採用しない)、
---     元の回答(practice_attendance)をそのまま残す。画面では「回答が分かれています」として元の回答を表示し、再回答は任意。
---     予定変更後の再確認待ちだった回答は、再確認待ちのまま移す(元の schedule_key を残し、今の練習の内容とは一致させない)。
---   ・元の出欠(practice_attendance)は削除・変更しない(このmigration以降、アプリからは書き込まない)。
+-- 既存データ
+--   ・練習(practice_session_id が未設定、または開催日・チームが練習と合わない)のスクリメージ・シューティングを、
+--     同じチーム・同じ開催日ごとに1つの練習にまとめる(既にその日の練習があればそれを使う)。何度実行しても重複しない。
+--     games のほかの列(ID・開催日・場所・時刻・状態・得点など)とスタッツ・シュート記録・ラインナップ・相手の得点・選手は変更しない。
+--     この migration の最後に、変更前後の値を同じ時点の内容で比べ、practice_session_id 以外が変わっていれば失敗させる(何も変更されない)。
+--   ・練習の場所 = その日に入力された場所(前後の空白を除く)が1種類ならその場所、複数なら空。開始 = 最も早い開始、終了 = 最も遅い終了。
+--     元の場所・時刻は各スクリメージ・シューティングに残る。
+--   ・これまでのスクリメージ・シューティング単位の出欠(practice_attendance)は新しい出欠へ移さない(本番の回答はすべて動作確認用のため)。
+--     削除はこの migration では行わない(確認・承認後に supabase/ops/040_delete_test_practice_attendance.sql で行う)。
+--     以後、アプリからの practice_attendance への書き込み(古いバージョンのアプリ)は、RLSで拒否する(読み取り・削除はそのまま)。
 --
 -- 以後の整合性(トリガーで保証。古いバージョンのアプリから作成・変更された場合も含む)
 --   ・練習を指定せずに作成されたスクリメージ・シューティングは、同じチーム・同じ開催日の練習に入る(なければ練習を作る)
 --   ・練習の開催日を変えると、その練習のスクリメージ・シューティングの開催日も同じ日に変わる
 --   ・スクリメージ・シューティングの開催日だけを直接変えた場合は、その日の練習へ移る(元の練習は残る)
---   ・別チームの練習は指定できない。スクリメージ・シューティングを追加・削除しても、練習(親)の内容は変わらない
---   ・練習を削除すると、その練習のスクリメージ・シューティング(とその記録)も削除される(画面で件数を示して確認してから削除する)
+--   ・別チームの練習は指定できない。公式戦は練習に含めない。練習のチームは変更できない
+--   ・スクリメージ・シューティングを追加・削除しても、練習(親)の内容・出欠は変わらない
+--   ・練習を削除すると、その練習のスクリメージ・シューティングとその記録・練習の出欠も削除される(画面で件数を示して確認する)。
+--     公式戦を削除すると、その公式戦の出欠も削除される
+--   ・出欠は、その予定と同じチームの通常選手(ゲストではない)だけ。公式戦の出欠は公式戦(game_type='official')だけ
 --
 -- 権限
 --   ・practice_sessions: チームのメンバーが読み書きできる(PRACTICEは無料の機能。既存の games と同じ)
---   ・practice_session_attendance: 既存の practice_attendance と同じ(メンバー + 通常選手 + そのチームの練習 + スケジュール機能の利用権限)
---   ・スケジュール共有リンクの関数(039)を、練習(親)を対象にするよう置き換える。シグネチャ・実行権限・緊急停止SQLは変えない。
---     発行済みのリンクの event_ids(スクリメージ・シューティングのID)は、そのIDを含む練習として扱う(互換性)
---   ・保存期間: 練習単位の出欠も、練習の開催日から1年(日本時間)で削除する(038・039の削除処理を置き換え。自動削除は開始しない)
+--   ・event_attendance: メンバー + 通常選手 + そのチームの練習/公式戦 + スケジュール機能の利用権限(036の出欠と同じ。新しい課金区分は作らない)
+--   ・スケジュール共有リンクの関数(039)を、練習・公式戦を対象にするよう同じシグネチャで置き換える。実行権限は変更しない
+--     (create or replace は既存の権限を引き継ぐため、運営者が緊急停止している場合は停止したまま)
+--   ・039以前に発行した共有リンク(event_scope = 1)は、予定の指定がスクリメージ・シューティングのIDのため、出欠・練習予定の対象を持たない
+--     (アクセス範囲を広げない。参加可能時間はそのまま使える。出欠を集めるには再発行する)
+--   ・保存期間: 新しい出欠も、練習・公式戦の開催日から1年(日本時間)で削除する(削除処理を置き換え。自動削除は開始しない)
 --
--- 全体を1つのトランザクションで実行する。途中で失敗した場合は何も変更されない。
+-- 全体を1つのトランザクション(REPEATABLE READ)で実行する。途中で失敗した場合は何も変更されない。
+-- アプリからの同時の変更と、この migration の変更が同じ行で重なった場合は失敗する(その場合は時間をおいて再実行する)。
 
-begin;
+begin isolation level repeatable read;
 
 set local lock_timeout = '5s';
 
@@ -47,6 +54,21 @@ begin
   end if;
 end;
 $$;
+
+-- 変更前の既存データの値(最後に比べる)。games は practice_session_id を除いた全列、ほかは全列を JSON にして比べる
+create temp table _m040_before on commit drop as
+select
+  (select md5(coalesce(string_agg((to_jsonb(g) - 'practice_session_id')::text, E'\n' order by g.id), '')) from public.games g) as games,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.stat_events x) as stat_events,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.shooting_entries x) as shooting_entries,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by to_jsonb(x)::text), '')) from public.game_lineups x) as game_lineups,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.opponent_score_events x) as opponent_score_events,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.players x) as players,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.teams x) as teams,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.tournaments x) as tournaments,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.player_id, x.date), '')) from public.player_availability x) as player_availability,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.game_id, x.player_id), '')) from public.practice_attendance x) as practice_attendance,
+  (select md5(coalesce(string_agg((to_jsonb(x) - 'event_scope' - 'official_game_ids')::text, E'\n' order by x.id), '')) from public.schedule_shares x) as schedule_shares;
 
 -- ---------------------------------------------------------------------------
 -- 1. 練習(親)
@@ -84,11 +106,8 @@ create trigger trg_practice_sessions_touch before update on practice_sessions
 -- ---------------------------------------------------------------------------
 alter table games add column if not exists practice_session_id uuid references practice_sessions(id) on delete cascade;
 create index if not exists idx_games_practice_session on games(practice_session_id) where practice_session_id is not null;
-
-alter table games drop constraint if exists games_practice_session_type;
-alter table games add constraint games_practice_session_type
-  check (practice_session_id is null or game_type in ('practice', 'shooting')) not valid;
-alter table games validate constraint games_practice_session_type;
+-- SCHEDULEで公式戦を期間で取得するため
+create index if not exists idx_games_team_type_date on games(team_id, game_type, game_date);
 
 -- その日の練習(同じチーム・同じ開催日。複数あれば最初に作られたもの)。なければ作る。
 -- 同じチーム・同じ日の作成は1件ずつ順番に処理する(同時に作成されても練習が重複しない)
@@ -98,6 +117,7 @@ create or replace function app_private.practice_session_for(
 language plpgsql security definer set search_path = '' as $$
 declare
   v_id uuid;
+  v_location text := nullif(btrim(p_location), '');
 begin
   perform pg_advisory_xact_lock(hashtextextended('practice_sessions:' || p_team_id::text || ':' || p_date::text, 0));
   select s.id into v_id from public.practice_sessions s
@@ -106,7 +126,9 @@ begin
    limit 1;
   if v_id is null then
     insert into public.practice_sessions (team_id, session_date, location, start_time, end_time)
-    values (p_team_id, p_date, nullif(btrim(p_location), ''), p_start,
+    values (p_team_id, p_date,
+            case when char_length(v_location) <= 200 then v_location end,
+            p_start,
             case when p_start is not null and p_end is not null and p_end <= p_start then null else p_end end)
     returning id into v_id;
   end if;
@@ -148,89 +170,172 @@ end;
 $$;
 revoke all on function app_private.games_practice_session() from public, anon, authenticated, service_role;
 
-drop trigger if exists trg_games_practice_session on games;
-create trigger trg_games_practice_session before insert or update of game_type, game_date, practice_session_id, team_id on games
-  for each row execute function app_private.games_practice_session();
-
 -- 練習の開催日を変えたら、その練習のスクリメージ・シューティングの開催日も合わせる(場所・時刻は各行の元の値を残す)
 create or replace function app_private.practice_session_date_sync() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
+  if new.team_id <> old.team_id then
+    raise exception '練習のチームは変更できません' using errcode = '42501';
+  end if;
   if new.session_date is distinct from old.session_date then
     update public.games g set game_date = new.session_date
      where g.practice_session_id = new.id and g.game_date <> new.session_date;
-  end if;
-  if new.team_id <> old.team_id then
-    raise exception '練習のチームは変更できません' using errcode = '42501';
   end if;
   return new;
 end;
 $$;
 revoke all on function app_private.practice_session_date_sync() from public, anon, authenticated, service_role;
 
+-- 練習との関係を整える(初回の適用・ロールバック後の再適用の両方で使う。何度実行しても同じ結果になる):
+--   公式戦の参照を外す / 練習が未設定・別チーム・開催日が合わないスクリメージ・シューティングを、同じチーム・同じ開催日の練習へ入れる
+create or replace function app_private.backfill_practice_sessions() returns integer
+language plpgsql security definer set search_path = '' as $$
+declare
+  r record;
+  v_session uuid;
+  v_games integer := 0;
+  v_count integer;
+begin
+  update public.games g set practice_session_id = null
+   where g.game_type not in ('practice', 'shooting') and g.practice_session_id is not null;
+  get diagnostics v_count = row_count;
+  v_games := v_games + v_count;
+  for r in
+    select g.team_id, g.game_date,
+           case when count(distinct nullif(btrim(g.location), '')) = 1 then min(nullif(btrim(g.location), '')) end as location,
+           min(g.start_time) as start_time, max(g.end_time) as end_time
+      from public.games g
+      left join public.practice_sessions s on s.id = g.practice_session_id
+     where g.game_type in ('practice', 'shooting')
+       and (s.id is null or s.team_id <> g.team_id or s.session_date <> g.game_date)
+     group by g.team_id, g.game_date
+  loop
+    v_session := app_private.practice_session_for(r.team_id, r.game_date, r.location, r.start_time, r.end_time);
+    update public.games g set practice_session_id = v_session
+      from (select g2.id from public.games g2
+              left join public.practice_sessions s2 on s2.id = g2.practice_session_id
+             where g2.team_id = r.team_id and g2.game_date = r.game_date and g2.game_type in ('practice', 'shooting')
+               and (s2.id is null or s2.team_id <> g2.team_id or s2.session_date <> g2.game_date)) x
+     where g.id = x.id;
+    get diagnostics v_count = row_count;
+    v_games := v_games + v_count;
+  end loop;
+  return v_games;
+end;
+$$;
+revoke all on function app_private.backfill_practice_sessions() from public, anon, authenticated, service_role;
+
+-- 整える処理はトリガーなしで行い、その後にトリガーを付ける
+drop trigger if exists trg_games_practice_session on games;
 drop trigger if exists trg_practice_session_date_sync on practice_sessions;
+do $$
+begin
+  raise notice '練習との関係を整えたスクリメージ・シューティング・公式戦: % 件', app_private.backfill_practice_sessions();
+end;
+$$;
+
+alter table games drop constraint if exists games_practice_session_type;
+alter table games add constraint games_practice_session_type
+  check (practice_session_id is null or game_type in ('practice', 'shooting')) not valid;
+alter table games validate constraint games_practice_session_type;
+
+create trigger trg_games_practice_session before insert or update of game_type, game_date, practice_session_id, team_id on games
+  for each row execute function app_private.games_practice_session();
 create trigger trg_practice_session_date_sync after update of session_date, team_id on practice_sessions
   for each row execute function app_private.practice_session_date_sync();
 
 -- ---------------------------------------------------------------------------
--- 3. 練習単位の出欠
+-- 3. 出欠(練習・公式戦)
 -- ---------------------------------------------------------------------------
-create table if not exists practice_session_attendance (
+create table if not exists event_attendance (
   team_id uuid not null references teams(id) on delete cascade,
-  session_id uuid not null references practice_sessions(id) on delete cascade,
+  event_kind text not null check (event_kind in ('practice', 'official')),
+  event_id uuid not null,
+  -- 参照整合性(練習・公式戦の削除で出欠も削除する)。event_kind に応じてどちらか一方だけに値が入る
+  session_id uuid generated always as (case when event_kind = 'practice' then event_id end) stored
+    references practice_sessions(id) on delete cascade,
+  game_id uuid generated always as (case when event_kind = 'official' then event_id end) stored
+    references games(id) on delete cascade,
   player_id uuid not null references players(id) on delete cascade,
   response text check (response in ('yes', 'maybe', 'no')),
-  schedule_key text,
+  schedule_key text check (schedule_key is null or char_length(schedule_key) <= 300),
   updated_at timestamptz not null default now(),
-  primary key (session_id, player_id)
+  primary key (event_kind, event_id, player_id)
 );
-create index if not exists idx_practice_session_attendance_team on practice_session_attendance(team_id, session_id);
-create index if not exists idx_practice_session_attendance_player on practice_session_attendance(player_id);
+create index if not exists idx_event_attendance_team on event_attendance(team_id, event_kind, event_id);
+create index if not exists idx_event_attendance_session on event_attendance(session_id) where session_id is not null;
+create index if not exists idx_event_attendance_game on event_attendance(game_id) where game_id is not null;
+create index if not exists idx_event_attendance_player on event_attendance(player_id);
 
-alter table practice_session_attendance enable row level security;
-revoke all on table practice_session_attendance from public, anon, authenticated;
-grant select, insert, update, delete on table practice_session_attendance to authenticated;
-grant all on table practice_session_attendance to service_role;
+alter table event_attendance enable row level security;
+revoke all on table event_attendance from public, anon, authenticated;
+grant select, insert, update, delete on table event_attendance to authenticated;
+grant all on table event_attendance to service_role;
 
--- その練習が、自分の所属するチームの練習か
-create or replace function app_private.is_team_practice_session(p_team_id uuid, p_session_id uuid)
+-- その予定(練習・公式戦)が、そのチームのものか(メンバーかどうかは見ない。RLS・トリガー・共有リンクの関数で共通に使う)
+create or replace function app_private.event_belongs_to_team(p_team_id uuid, p_kind text, p_event_id uuid)
 returns boolean
 language sql stable security definer set search_path = '' as $$
-  select public.is_team_member(p_team_id) and exists (
-    select 1 from public.practice_sessions s where s.id = p_session_id and s.team_id = p_team_id
-  );
+  select case p_kind
+    when 'practice' then exists (select 1 from public.practice_sessions s where s.id = p_event_id and s.team_id = p_team_id)
+    when 'official' then exists (select 1 from public.games g where g.id = p_event_id and g.team_id = p_team_id and g.game_type = 'official')
+    else false end;
 $$;
-revoke all on function app_private.is_team_practice_session(uuid, uuid) from public, anon;
-grant execute on function app_private.is_team_practice_session(uuid, uuid) to authenticated;
+revoke all on function app_private.event_belongs_to_team(uuid, text, uuid) from public, anon, authenticated, service_role;
 
-drop policy if exists "select own team session attendance" on practice_session_attendance;
-create policy "select own team session attendance" on practice_session_attendance for select
+-- その予定が、自分の所属するチームの練習・公式戦か(RLS用)
+create or replace function app_private.is_team_event(p_team_id uuid, p_kind text, p_event_id uuid)
+returns boolean
+language sql stable security definer set search_path = '' as $$
+  select public.is_team_member(p_team_id) and app_private.event_belongs_to_team(p_team_id, p_kind, p_event_id);
+$$;
+revoke all on function app_private.is_team_event(uuid, text, uuid) from public, anon;
+grant execute on function app_private.is_team_event(uuid, text, uuid) to authenticated;
+
+-- 出欠の行の整合性(関数・運営者からの書き込みも含めて常に確認する): 予定と選手が同じチームで、選手はゲストではない
+create or replace function app_private.event_attendance_validate() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not app_private.event_belongs_to_team(new.team_id, new.event_kind, new.event_id) then
+    raise exception 'この予定には回答できません' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.players p where p.id = new.player_id and p.team_id = new.team_id and p.guest_game_id is null) then
+    raise exception 'この選手は回答できません' using errcode = '42501';
+  end if;
+  new.updated_at := now();
+  return new;
+end;
+$$;
+revoke all on function app_private.event_attendance_validate() from public, anon, authenticated, service_role;
+
+drop trigger if exists trg_event_attendance_validate on event_attendance;
+create trigger trg_event_attendance_validate before insert or update on event_attendance
+  for each row execute function app_private.event_attendance_validate();
+
+drop policy if exists "select own team event attendance" on event_attendance;
+create policy "select own team event attendance" on event_attendance for select
   using (is_team_member(team_id));
-drop policy if exists "insert own team session attendance" on practice_session_attendance;
-create policy "insert own team session attendance" on practice_session_attendance for insert
+drop policy if exists "insert own team event attendance" on event_attendance;
+create policy "insert own team event attendance" on event_attendance for insert
   with check (
-    is_team_member(team_id) and app_private.is_team_regular_player(team_id, player_id) and app_private.is_team_practice_session(team_id, session_id)
+    is_team_member(team_id) and app_private.is_team_regular_player(team_id, player_id) and app_private.is_team_event(team_id, event_kind, event_id)
   );
-drop policy if exists "update own team session attendance" on practice_session_attendance;
-create policy "update own team session attendance" on practice_session_attendance for update
+drop policy if exists "update own team event attendance" on event_attendance;
+create policy "update own team event attendance" on event_attendance for update
   using (is_team_member(team_id))
   with check (
-    is_team_member(team_id) and app_private.is_team_regular_player(team_id, player_id) and app_private.is_team_practice_session(team_id, session_id)
+    is_team_member(team_id) and app_private.is_team_regular_player(team_id, player_id) and app_private.is_team_event(team_id, event_kind, event_id)
   );
-drop policy if exists "delete own team session attendance" on practice_session_attendance;
-create policy "delete own team session attendance" on practice_session_attendance for delete
+drop policy if exists "delete own team event attendance" on event_attendance;
+create policy "delete own team event attendance" on event_attendance for delete
   using (is_team_member(team_id));
--- 有料機能(スケジュール調整)の利用権限(036の practice_attendance と同じ RESTRICTIVE ポリシー)
-drop policy if exists "schedule feature required" on practice_session_attendance;
-create policy "schedule feature required" on practice_session_attendance as restrictive for all
+-- 有料機能(スケジュール調整)の利用権限(036の出欠と同じ RESTRICTIVE ポリシー)
+drop policy if exists "schedule feature required" on event_attendance;
+create policy "schedule feature required" on event_attendance as restrictive for all
   using (app_private.team_has_feature(team_id, 'schedule'))
   with check (app_private.team_has_feature(team_id, 'schedule'));
 
-drop trigger if exists trg_practice_session_attendance_touch on practice_session_attendance;
-create trigger trg_practice_session_attendance_touch before insert or update on practice_session_attendance
-  for each row execute function app_private.schedule_touch_updated_at();
-
--- 練習の日時・場所の識別子(アプリの scheduleKey と同じ形式: 日付|開始HH:MM|終了HH:MM|場所。場所の前後のUnicodeの空白は除く)
+-- 予定の日時・場所の識別子(アプリの scheduleKey と同じ形式: 日付|開始HH:MM|終了HH:MM|場所。場所の前後のUnicodeの空白は除く)
 create or replace function app_private.practice_session_key(p_session public.practice_sessions)
 returns text
 language sql immutable set search_path = '' as $$
@@ -242,89 +347,48 @@ language sql immutable set search_path = '' as $$
 $$;
 revoke all on function app_private.practice_session_key(public.practice_sessions) from public, anon, authenticated, service_role;
 
--- ---------------------------------------------------------------------------
--- 4. 既存データの移行(何度実行しても同じ結果になる)
--- ---------------------------------------------------------------------------
--- 4-1. 練習が未設定のスクリメージ・シューティングを、同じチーム・同じ開催日ごとに練習へまとめる
-create or replace function app_private.backfill_practice_sessions() returns integer
-language plpgsql security definer set search_path = '' as $$
-declare
-  r record;
-  v_session uuid;
-  v_games integer := 0;
-  v_count integer;
-begin
-  for r in
-    select g.team_id, g.game_date,
-           case when count(distinct nullif(btrim(g.location), '')) = 1 then min(nullif(btrim(g.location), '')) end as location,
-           min(g.start_time) as start_time, max(g.end_time) as end_time
-      from public.games g
-     where g.game_type in ('practice', 'shooting') and g.practice_session_id is null
-     group by g.team_id, g.game_date
-  loop
-    v_session := app_private.practice_session_for(r.team_id, r.game_date, r.location, r.start_time, r.end_time);
-    update public.games g set practice_session_id = v_session
-     where g.team_id = r.team_id and g.game_date = r.game_date
-       and g.game_type in ('practice', 'shooting') and g.practice_session_id is null;
-    get diagnostics v_count = row_count;
-    v_games := v_games + v_count;
-  end loop;
-  return v_games;
-end;
-$$;
-revoke all on function app_private.backfill_practice_sessions() from public, anon, authenticated, service_role;
-
--- 4-2. 出欠: 選手ごとに、その練習のスクリメージ・シューティングへの回答がすべて同じときだけ練習単位の回答にする
-create or replace function app_private.backfill_practice_session_attendance() returns integer
-language plpgsql security definer set search_path = '' as $$
-declare
-  v_count integer;
-begin
-  insert into public.practice_session_attendance (team_id, session_id, player_id, response, schedule_key, updated_at)
-  select s.team_id, s.id, a.player_id, min(a.response),
-         -- 現在の内容への回答が1つでもあれば、今の練習への回答として移す。すべて再確認待ちなら元のキーのまま(再確認待ちを保つ)
-         case when bool_or(a.schedule_key = app_private.schedule_key_of(g)) then app_private.practice_session_key(s)
-              else min(a.schedule_key) end,
-         max(a.updated_at)
-    from public.practice_attendance a
-    join public.games g on g.id = a.game_id
-    join public.practice_sessions s on s.id = g.practice_session_id
-   where a.response is not null
-   group by s.team_id, s.id, s.session_date, s.start_time, s.end_time, s.location, s.created_at, s.updated_at, a.player_id
-  having count(distinct a.response) = 1
-  on conflict (session_id, player_id) do nothing;
-  get diagnostics v_count = row_count;
-  return v_count;
-end;
-$$;
-revoke all on function app_private.backfill_practice_session_attendance() from public, anon, authenticated, service_role;
-
-do $$
-declare
-  v_games integer := app_private.backfill_practice_sessions();
-  v_attendance integer := app_private.backfill_practice_session_attendance();
-begin
-  raise notice '練習にまとめたスクリメージ・シューティング: % 件、練習単位にした出欠: % 件', v_games, v_attendance;
-end;
-$$;
+-- 廃止したスクリメージ・シューティング単位の出欠(practice_attendance)への新しい書き込みを拒否する(古いバージョンのアプリ)。
+-- 読み取り・削除はそのまま(RESTRICTIVE: 036の許可ポリシーとAND条件)
+drop policy if exists "per-menu attendance retired insert" on practice_attendance;
+create policy "per-menu attendance retired insert" on practice_attendance as restrictive for insert to authenticated
+  with check (false);
+drop policy if exists "per-menu attendance retired update" on practice_attendance;
+create policy "per-menu attendance retired update" on practice_attendance as restrictive for update to authenticated
+  using (false) with check (false);
 
 -- ---------------------------------------------------------------------------
--- 5. スケジュール共有リンク(039の関数を、練習(親)を対象に置き換える。シグネチャ・実行権限は変えない)
+-- 4. スケジュール共有リンク(039の関数を同じシグネチャで置き換える。実行権限は変更しない)
 -- ---------------------------------------------------------------------------
--- 共有の対象の練習: そのチームの練習で、開催日が共有期間内のもの。予定を選んだ共有は、選んだ練習
--- (発行済みのリンクの event_ids がスクリメージ・シューティングのIDの場合は、それを含む練習)
-create or replace function app_private.schedule_share_sessions(p_share public.schedule_shares)
-returns setof public.practice_sessions
+-- event_scope: 1 = 039以前に発行(予定の指定はスクリメージ・シューティングのID。出欠・練習予定の対象を持たない)
+--              2 = 040以降に発行(event_ids = 練習のID、official_game_ids = 公式戦のID。どちらも null なら期間内のすべて)
+alter table schedule_shares add column if not exists event_scope smallint not null default 1 check (event_scope in (1, 2));
+alter table schedule_shares alter column event_scope set default 2;
+alter table schedule_shares add column if not exists official_game_ids uuid[]
+  check (official_game_ids is null or cardinality(official_game_ids) between 1 and 100);
+
+-- 共有の対象の予定(練習・公式戦)。そのチームの予定で、開催日が共有期間内のもの。予定を選んだ共有は選んだ予定だけ。
+-- 練習のID と 公式戦のID は別々の列で持ち、種類ごとに照合する(混同しない)
+create or replace function app_private.schedule_share_events(p_share public.schedule_shares)
+returns table (kind text, id uuid, event_date date, start_time time, end_time time, location text, opponent_name text, schedule_key text)
 language sql stable security definer set search_path = '' as $$
-  select s.* from public.practice_sessions s
-   where s.team_id = p_share.team_id
+  select 'practice', s.id, s.session_date, s.start_time, s.end_time, s.location, null::text, app_private.practice_session_key(s)
+    from public.practice_sessions s
+   where p_share.event_scope = 2
+     and s.team_id = p_share.team_id
      and s.session_date between p_share.start_date and p_share.end_date
-     and (p_share.event_ids is null
-          or s.id = any(p_share.event_ids)
-          or exists (select 1 from public.games g where g.practice_session_id = s.id and g.id = any(p_share.event_ids)));
+     and ((p_share.event_ids is null and p_share.official_game_ids is null) or s.id = any(coalesce(p_share.event_ids, '{}')))
+  union all
+  select 'official', g.id, g.game_date, g.start_time, g.end_time, g.location, g.opponent_name, app_private.schedule_key_of(g)
+    from public.games g
+   where p_share.event_scope = 2
+     and g.team_id = p_share.team_id
+     and g.game_type = 'official'
+     and g.game_date between p_share.start_date and p_share.end_date
+     and ((p_share.event_ids is null and p_share.official_game_ids is null) or g.id = any(coalesce(p_share.official_game_ids, '{}')));
 $$;
-revoke all on function app_private.schedule_share_sessions(public.schedule_shares) from public, anon, authenticated, service_role;
+revoke all on function app_private.schedule_share_events(public.schedule_shares) from public, anon, authenticated, service_role;
 
+-- 共有リンクの発行。p_event_ids には練習のIDと公式戦のIDを入れられる(DBで種類を判定し、別々の列に保存する)
 create or replace function public.create_schedule_share(
   p_team_id uuid,
   p_kinds text[],
@@ -338,7 +402,9 @@ language plpgsql volatile security definer set search_path = '' as $$
 declare
   v_today date := (now() at time zone 'Asia/Tokyo')::date;
   v_kinds text[];
-  v_events uuid[];
+  v_sessions uuid[];
+  v_games uuid[];
+  v_selected uuid[];
   v_expires timestamptz;
   v_token text;
   v_id uuid;
@@ -362,18 +428,17 @@ begin
   if p_deadline is not null and p_deadline < v_today then
     raise exception '回答期限は今日以降にしてください' using errcode = '22023';
   end if;
-  -- 予定を選んだ場合: そのチームの練習(親)で、開催日が共有期間内のものだけ
+  -- 予定を選んだ場合: そのチームの練習・公式戦で、開催日が共有期間内のものだけ
   if p_event_ids is not null and cardinality(p_event_ids) > 0 and v_kinds && array['events', 'attendance']::text[] then
-    select array_agg(distinct e) into v_events from unnest(p_event_ids) e;
-    if cardinality(v_events) > 100 or exists (
-      select 1 from unnest(v_events) e
-       where not exists (
-         select 1 from public.practice_sessions s
-          where s.id = e and s.team_id = p_team_id and s.session_date between p_start and p_end
-       )
-    ) then
-      raise exception '選んだ練習予定が共有する期間内にありません。期間か練習予定を選び直してください' using errcode = '22023';
+    select array_agg(distinct e) into v_selected from unnest(p_event_ids) e;
+    select array_agg(s.id) into v_sessions from public.practice_sessions s
+     where s.id = any(v_selected) and s.team_id = p_team_id and s.session_date between p_start and p_end;
+    select array_agg(g.id) into v_games from public.games g
+     where g.id = any(v_selected) and g.team_id = p_team_id and g.game_type = 'official' and g.game_date between p_start and p_end;
+    if cardinality(v_selected) > 100 or coalesce(cardinality(v_sessions), 0) + coalesce(cardinality(v_games), 0) <> cardinality(v_selected) then
+      raise exception '選んだ予定が共有する期間内にありません。期間か予定を選び直してください' using errcode = '22023';
     end if;
+    -- 選んだ予定がある場合、選ばなかった種類(列が null)は「なし」として扱う(期間内のすべてにはしない。schedule_share_events を参照)
   end if;
   v_expires := ((greatest(p_end, coalesce(p_deadline, p_end)) + 8)::timestamp at time zone 'Asia/Tokyo');
   if v_expires <= now() then
@@ -395,8 +460,9 @@ begin
   end if;
 
   v_token := rtrim(replace(replace(encode(extensions.gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=');
-  insert into public.schedule_shares (team_id, token_hash, kinds, start_date, end_date, event_ids, title, deadline, expires_at)
-  values (p_team_id, encode(extensions.digest(v_token, 'sha256'), 'hex'), v_kinds, p_start, p_end, v_events,
+  insert into public.schedule_shares (team_id, token_hash, kinds, start_date, end_date, event_ids, official_game_ids, event_scope, title, deadline, expires_at)
+  values (p_team_id, encode(extensions.digest(v_token, 'sha256'), 'hex'), v_kinds, p_start, p_end,
+          v_sessions, v_games, 2,
           left(coalesce(p_title, ''), 40), p_deadline, v_expires)
   returning schedule_shares.id into v_id;
 
@@ -404,7 +470,7 @@ begin
 end;
 $$;
 
--- 共有の内容。events は練習(親)を、これまでと同じ形({ id, game_type, game_date, start_time, end_time, location })で返す
+-- 共有の内容。events は練習・公式戦を、これまでと同じ形({ id, game_type, game_date, start_time, end_time, location })に kind を加えて返す
 create or replace function public.get_shared_schedule(p_token text, p_player_id uuid default null)
 returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
@@ -432,10 +498,10 @@ begin
     ),
     'events', case when s.kinds && array['events', 'attendance']::text[] then coalesce((
       select jsonb_agg(jsonb_build_object(
-               'id', x.id, 'game_type', 'practice', 'opponent_name', null, 'game_date', x.session_date,
+               'id', x.id, 'kind', x.kind, 'game_type', x.kind, 'opponent_name', x.opponent_name, 'game_date', x.event_date,
                'start_time', x.start_time, 'end_time', x.end_time, 'location', x.location
-             ) order by x.session_date, x.start_time nulls last, x.id)
-        from app_private.schedule_share_sessions(s) x
+             ) order by x.event_date, x.start_time nulls last, x.kind, x.id)
+        from app_private.schedule_share_events(s) x
     ), '[]'::jsonb) else '[]'::jsonb end,
     'roster', case when v_writable then coalesce((
       select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'number', p.number, 'position', p.position)
@@ -459,10 +525,10 @@ begin
            and a.date between s.start_date and s.end_date and a.hour_mask is not null
       ), '[]'::jsonb) else '[]'::jsonb end,
       'attendance', case when 'attendance' = any(s.kinds) then coalesce((
-        select jsonb_agg(jsonb_build_object('game_id', pa.session_id, 'response', pa.response, 'schedule_key', pa.schedule_key))
-          from public.practice_session_attendance pa
-          join app_private.schedule_share_sessions(s) x on x.id = pa.session_id
-         where pa.player_id = p_player_id and pa.response is not null
+        select jsonb_agg(jsonb_build_object('game_id', ea.event_id, 'kind', ea.event_kind, 'response', ea.response, 'schedule_key', ea.schedule_key))
+          from public.event_attendance ea
+          join app_private.schedule_share_events(s) x on x.kind = ea.event_kind and x.id = ea.event_id
+         where ea.player_id = p_player_id and ea.team_id = s.team_id and ea.response is not null
       ), '[]'::jsonb) else '[]'::jsonb end
     ));
   end if;
@@ -470,15 +536,16 @@ begin
 end;
 $$;
 
--- 出欠の保存(練習単位)。p_game_id は練習(親)のID(get_shared_schedule の events の id)。
--- 回答者が見ていた練習の schedule_key を、練習の行をロックしたうえで現在の値と照合し、違えば stale で拒否する
+-- 出欠の保存(練習・公式戦)。p_game_id は get_shared_schedule の events の id(練習のID または 公式戦のID)。
+-- 種類は共有の対象の予定から判定する(端末から種類を受け取らない)。予定の行をロックして現在の schedule_key と照合し、違えば stale で拒否する
 create or replace function public.save_shared_attendance(p_token text, p_game_id uuid, p_player_id uuid, p_response text, p_schedule_key text)
 returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   r record;
   s public.schedule_shares;
-  x public.practice_sessions;
+  x record;
+  v_key text;
   v_cutoff date := app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date);
 begin
   select * into r from app_private.schedule_share_open(p_token);
@@ -493,39 +560,36 @@ begin
   if (p_response is not null and p_response not in ('yes', 'maybe', 'no')) or p_schedule_key is null or char_length(p_schedule_key) > 300 then
     return jsonb_build_object('status', 'invalid_request');
   end if;
-  select s2.* into x from public.practice_sessions s2
-   where s2.id = p_game_id and s2.team_id = s.team_id
-     and s2.session_date between s.start_date and s.end_date
-     and (s.event_ids is null
-          or s2.id = any(s.event_ids)
-          or exists (select 1 from public.games g where g.practice_session_id = s2.id and g.id = any(s.event_ids)))
-     for share;
-  if x.id is null or x.session_date < v_cutoff then
+  select * into x from app_private.schedule_share_events(s) e where e.id = p_game_id;
+  if x.id is null or x.event_date < v_cutoff then
     return jsonb_build_object('status', 'out_of_scope');
   end if;
-  if p_schedule_key is distinct from app_private.practice_session_key(x) then
+  -- 予定の行をロックし(同時に予定が変更されても、どちらか一方の後に処理される)、ロック後の最新の内容で照合する
+  if x.kind = 'practice' then
+    select app_private.practice_session_key(ps) into v_key from public.practice_sessions ps
+     where ps.id = x.id and ps.team_id = s.team_id and ps.session_date between s.start_date and s.end_date for share;
+  else
+    select app_private.schedule_key_of(g) into v_key from public.games g
+     where g.id = x.id and g.team_id = s.team_id and g.game_type = 'official' and g.game_date between s.start_date and s.end_date for share;
+  end if;
+  if v_key is null then
+    return jsonb_build_object('status', 'out_of_scope');
+  end if;
+  if p_schedule_key is distinct from v_key then
     return jsonb_build_object('status', 'stale');
   end if;
 
-  insert into public.practice_session_attendance (team_id, session_id, player_id, response, schedule_key)
-  values (s.team_id, x.id, p_player_id, p_response, case when p_response is null then null else app_private.practice_session_key(x) end)
-  on conflict (session_id, player_id) do update set response = excluded.response, schedule_key = excluded.schedule_key
-   where public.practice_session_attendance.team_id = excluded.team_id;
+  insert into public.event_attendance (team_id, event_kind, event_id, player_id, response, schedule_key)
+  values (s.team_id, x.kind, x.id, p_player_id, p_response, case when p_response is null then null else v_key end)
+  on conflict (event_kind, event_id, player_id) do update set response = excluded.response, schedule_key = excluded.schedule_key
+   where public.event_attendance.team_id = excluded.team_id;
   return jsonb_build_object('status', 'ok');
 end;
 $$;
 
--- 置き換えた関数の実行権限を、039と同じ状態に明示する
-revoke all on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) from public, anon, authenticated, service_role;
-revoke all on function public.get_shared_schedule(text, uuid) from public, anon, authenticated, service_role;
-revoke all on function public.save_shared_attendance(text, uuid, uuid, text, text) from public, anon, authenticated, service_role;
-grant execute on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) to authenticated;
-grant execute on function public.get_shared_schedule(text, uuid) to anon, authenticated;
-grant execute on function public.save_shared_attendance(text, uuid, uuid, text, text) to anon, authenticated;
-
 -- ---------------------------------------------------------------------------
--- 6. 保存期間: 練習単位の出欠も、練習の開催日から1年(日本時間)で削除する
---    (件数確認・削除処理の関数名・引数・戻り値の形は038・039と同じ。出欠の件数は、練習単位と元の出欠の合計)
+-- 5. 保存期間: 練習・公式戦の出欠も、開催日から1年(日本時間)で削除する
+--    (件数確認・削除処理の関数名・引数・戻り値の形は038・039と同じ。出欠の件数は、新しい出欠とこれまでの出欠の合計)
 -- ---------------------------------------------------------------------------
 create or replace function app_private.count_expired_schedule_data(p_today date default (now() at time zone 'Asia/Tokyo')::date)
 returns table (cutoff_date date, availability_rows bigint, attendance_rows bigint)
@@ -534,8 +598,10 @@ language sql stable security definer set search_path = '' as $$
          (select count(*) from public.player_availability a where a.date < app_private.schedule_retention_cutoff(p_today)),
          (select count(*) from public.practice_attendance pa join public.games g on g.id = pa.game_id
            where g.game_date < app_private.schedule_retention_cutoff(p_today))
-         + (select count(*) from public.practice_session_attendance psa join public.practice_sessions s on s.id = psa.session_id
-           where s.session_date < app_private.schedule_retention_cutoff(p_today));
+         + (select count(*) from public.event_attendance ea
+              left join public.practice_sessions s on s.id = ea.session_id
+              left join public.games g on g.id = ea.game_id
+             where coalesce(s.session_date, g.game_date) < app_private.schedule_retention_cutoff(p_today));
 $$;
 revoke all on function app_private.count_expired_schedule_data(date) from public, anon, authenticated, service_role;
 
@@ -549,7 +615,7 @@ declare
   v_share_before timestamptz := ((p_today - 30)::timestamp at time zone 'Asia/Tokyo');
   v_availability integer := 0;
   v_attendance integer := 0;
-  v_session_attendance integer := 0;
+  v_event_attendance integer := 0;
   v_shares integer := 0;
   v_state text;
   v_message text;
@@ -560,10 +626,10 @@ begin
      where g.id = pa.game_id and g.game_date < v_cutoff;
     get diagnostics v_attendance = row_count;
 
-    delete from public.practice_session_attendance psa
-     using public.practice_sessions s
-     where s.id = psa.session_id and s.session_date < v_cutoff;
-    get diagnostics v_session_attendance = row_count;
+    delete from public.event_attendance ea
+     where (ea.session_id is not null and exists (select 1 from public.practice_sessions s where s.id = ea.session_id and s.session_date < v_cutoff))
+        or (ea.game_id is not null and exists (select 1 from public.games g where g.id = ea.game_id and g.game_date < v_cutoff));
+    get diagnostics v_event_attendance = row_count;
 
     delete from public.player_availability a where a.date < v_cutoff;
     get diagnostics v_availability = row_count;
@@ -579,12 +645,41 @@ begin
   end;
 
   insert into public.schedule_retention_runs(run_date, cutoff_date, availability_deleted, attendance_deleted, shares_deleted, status, triggered_by)
-  values (p_today, v_cutoff, v_availability, v_attendance + v_session_attendance, v_shares, 'ok', left(p_triggered_by, 40));
+  values (p_today, v_cutoff, v_availability, v_attendance + v_event_attendance, v_shares, 'ok', left(p_triggered_by, 40));
   return jsonb_build_object('status', 'ok', 'cutoff_date', v_cutoff, 'availability_deleted', v_availability,
-                            'attendance_deleted', v_attendance + v_session_attendance, 'session_attendance_deleted', v_session_attendance,
-                            'shares_deleted', v_shares);
+                            'attendance_deleted', v_attendance + v_event_attendance, 'event_attendance_deleted', v_event_attendance,
+                            'legacy_attendance_deleted', v_attendance, 'shares_deleted', v_shares);
 end;
 $$;
 revoke all on function app_private.purge_expired_schedule_data(date, text) from public, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 6. 既存データが変わっていないことの確認(同じ時点の内容で比べる。practice_session_id 以外が変わっていれば失敗させる)
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  v_before jsonb;
+  v_after jsonb;
+begin
+  select to_jsonb(t) into v_before from _m040_before t;
+  select to_jsonb(x) into v_after from (
+    select
+      (select md5(coalesce(string_agg((to_jsonb(g) - 'practice_session_id')::text, E'\n' order by g.id), '')) from public.games g) as games,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.stat_events x) as stat_events,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.shooting_entries x) as shooting_entries,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by to_jsonb(x)::text), '')) from public.game_lineups x) as game_lineups,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.opponent_score_events x) as opponent_score_events,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.players x) as players,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.teams x) as teams,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.tournaments x) as tournaments,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.player_id, x.date), '')) from public.player_availability x) as player_availability,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.game_id, x.player_id), '')) from public.practice_attendance x) as practice_attendance,
+      (select md5(coalesce(string_agg((to_jsonb(x) - 'event_scope' - 'official_game_ids')::text, E'\n' order by x.id), '')) from public.schedule_shares x) as schedule_shares
+  ) x;
+  if v_after is distinct from v_before then
+    raise exception '既存データが変わったため、040の適用を取り消しました(変更前: %、変更後: %)', v_before, v_after;
+  end if;
+end;
+$$;
 
 commit;

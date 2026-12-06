@@ -1,16 +1,22 @@
 #!/bin/bash
-# migration 040(練習(親)の下にスクリメージ・シューティングをまとめる構造・練習単位の出欠)の検証。ローカルのPostgreSQLで実行する(本番には接続しない)。
+# migration 040(練習(親)の下にスクリメージ・シューティングをまとめる構造・練習と公式戦の出欠)の検証。ローカルのPostgreSQLで実行する(本番には接続しない)。
 #   前提: bash tests/db/cluster.sh start
-#   確認: 既存データの移行(同じチーム・同じ開催日だけをまとめる、公式戦は含めない、ID・記録・集計が変わらない、場所・時刻の扱い、
-#         出欠の移行(すべて同じ回答だけ・分かれた回答は元のまま・再確認待ちを保つ))、再実行で重複しない、以後の整合性(トリガー)、
-#         RLS、スケジュール共有リンク(練習単位・発行済みリンクの互換性)、保存期間、実行権限、ロールバック(データを残す)・完全な削除
+#   確認: 既存データ(同じチーム・同じ開催日だけをまとめる・公式戦は含めない・既存の記録が変わらない・場所と時刻)、適用の中の自己確認、
+#         確認SQL、トリガー、練習・公式戦の出欠(重複なし・同じ日の練習と公式戦/複数の公式戦・チーム/種類/ゲストの確認・削除の連動)、
+#         廃止したメニュー単位の出欠への書き込みの拒否、共有リンク(039以前のリンクは範囲を広げない・練習と公式戦・IDの種類の混同)、
+#         緊急停止の状態を適用・ロールバックで変えない、保存期間、ロールバック中の変更と再適用、完全な削除、運用SQL、実行権限
+#   M040=<ファイル> R040=<ファイル> D040=<ファイル> で、別の版の040を検証できる(修正前の版との比較用)
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 PGPORT=${PGPORT:-55432}
 DB=practice_sessions_test
+M040=${M040:-supabase/migrations/040_practice_sessions.sql}
+R040=${R040:-supabase/rollbacks/040_practice_sessions_rollback.sql}
+D040=${D040:-supabase/rollbacks/040_practice_sessions_drop_objects.sql}
 export PGTZ=Asia/Tokyo
 cd "$REPO"
 P="psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -v ON_ERROR_STOP=1"
 T="psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -tA"
+X="psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -tA -F | -v ON_ERROR_STOP=1"
 bash tests/db/load_base.sh $DB >/dev/null 2>&1
 for f in 036_practice_schedule 037_paid_features 038_schedule_retention 039_schedule_share; do
   $P -f supabase/migrations/$f.sql 2>&1 | grep -v NOTICE
@@ -23,26 +29,29 @@ check() { total=$((total+1)); if [ "$2" = "$3" ]; then echo "PASS | $1"; else ec
 as_user() { $T -c "set role authenticated; set request.jwt.claims = '{\"sub\":\"$1\"}'; $2" 2>&1; }
 as_anon() { $T -c "set role anon; set request.jwt.claims = ''; $1" 2>&1; }
 err() { grep -o "$1" | head -1; }
+rej() { grep -qE 'row-level security|この予定には回答できません|この選手は回答できません' && echo 拒否 || echo 保存された; }
 st() { python3 -c 'import json,sys; t=sys.stdin.read().strip(); print(json.loads(t).get("status") if t.startswith("{") else t)'; }
+stopped() { $T -c "select not has_function_privilege('anon', 'public.get_shared_schedule(text, uuid)', 'execute')"; }
 
 A=aaaaaaaa-0000-0000-0000-000000000000; B=bbbbbbbb-0000-0000-0000-000000000000; C=cccccccc-0000-0000-0000-000000000000
 UA=00000000-0000-0000-0000-0000000000a1; UB=00000000-0000-0000-0000-0000000000b1; UC=00000000-0000-0000-0000-0000000000c1
-P1=aaaaaaaa-0000-0000-0000-0000000000a1; P2=aaaaaaaa-0000-0000-0000-0000000000a2; P3=aaaaaaaa-0000-0000-0000-0000000000a3; P4=aaaaaaaa-0000-0000-0000-0000000000a4
+P1=aaaaaaaa-0000-0000-0000-0000000000a1; P2=aaaaaaaa-0000-0000-0000-0000000000a2; PG=aaaaaaaa-0000-0000-0000-0000000000a9
 PB=bbbbbbbb-0000-0000-0000-0000000000b1; PC=cccccccc-0000-0000-0000-0000000000c1
 G1=00000000-0000-0000-0000-0000000000a1; G2=00000000-0000-0000-0000-0000000000a2; G3=00000000-0000-0000-0000-0000000000a3
 G4=00000000-0000-0000-0000-0000000000a4; G5=00000000-0000-0000-0000-0000000000a5; G6=00000000-0000-0000-0000-0000000000a6
-GO=00000000-0000-0000-0000-0000000000af; GB=00000000-0000-0000-0000-0000000000b1; GC=00000000-0000-0000-0000-0000000000c1
-TOUR=aaaaaaaa-1111-0000-0000-000000000000
+GO=00000000-0000-0000-0000-0000000000af; GO2=00000000-0000-0000-0000-0000000000ae; GB=00000000-0000-0000-0000-0000000000b1
+GBO=00000000-0000-0000-0000-0000000000bf; GC=00000000-0000-0000-0000-0000000000c1
+TOUR=aaaaaaaa-1111-0000-0000-000000000000; TOURB=bbbbbbbb-1111-0000-0000-000000000000
 
-# ----- 040適用前のデータ(既存のアプリで作られた状態) -----
+# ----- 040適用前のデータ(既存のアプリで作られた状態)。チームA = 動作確認用のチーム「Tokyo Comets」 -----
 $P <<SQL
-insert into teams(id, name) values ('$A', 'TEAM A'), ('$B', 'TEAM B'), ('$C', 'TEAM C');
+insert into teams(id, name) values ('$A', 'Tokyo Comets'), ('$B', 'TEAM B'), ('$C', 'TEAM C');
 insert into auth.users(id) values ('$UA'), ('$UB'), ('$UC');
 insert into team_members(team_id, user_id) values ('$A', '$UA'), ('$B', '$UB'), ('$C', '$UC');
-insert into tournaments(id, team_id, name) values ('$TOUR', '$A', '大会');
-insert into players(id, team_id, name, number) values ('$P1', '$A', 'P1', 1), ('$P2', '$A', 'P2', 2), ('$P3', '$A', 'P3', 3), ('$P4', '$A', 'P4', 4), ('$PB', '$B', 'PB', 1), ('$PC', '$C', 'PC', 1);
--- チームA: 1日目(D1)にスクリメージ2つ・シューティング1つ(場所は同じ、前後の空白違い)、2日目(D2)にスクリメージ・シューティング(場所が違う)、
---          3日目(D3)にシューティングだけ(場所・時刻なし)、D1に公式戦。チームB: D1にスクリメージ。チームC(機能利用権限なし): D1にスクリメージ
+insert into tournaments(id, team_id, name) values ('$TOUR', '$A', '大会'), ('$TOURB', '$B', '大会B');
+insert into players(id, team_id, name, number) values ('$P1', '$A', 'P1', 1), ('$P2', '$A', 'P2', 2), ('$PB', '$B', 'PB', 1), ('$PC', '$C', 'PC', 1);
+-- チームA: D1にスクリメージ2つ・シューティング1つ(場所は同じ、前後の空白違い)、D2にスクリメージ・シューティング(場所が違う)、
+--          D3にシューティングだけ、D1に公式戦2試合。チームB: D1にスクリメージ・公式戦。チームC(機能利用権限なし): D1にスクリメージ
 insert into games(id, team_id, game_type, tournament_id, opponent_name, game_date, location, start_time, end_time, status, opponent_score) values
  ('$G1', '$A', 'practice', null, '紅白戦A', current_date + 1, '体育館X', '10:00', '12:00', 'final', 5),
  ('$G2', '$A', 'practice', null, '紅白戦B', current_date + 1, '体育館X', '13:00', '15:00', 'scheduled', 0),
@@ -50,172 +59,212 @@ insert into games(id, team_id, game_type, tournament_id, opponent_name, game_dat
  ('$G4', '$A', 'practice', null, null,     current_date + 2, 'Y体育館', '18:00', '20:00', 'scheduled', 0),
  ('$G5', '$A', 'shooting', null, null,     current_date + 2, 'Z体育館', '19:00', '21:00', 'scheduled', 0),
  ('$G6', '$A', 'shooting', null, null,     current_date + 3, null, null, null, 'scheduled', 0),
- ('$GO', '$A', 'official', '$TOUR', '相手', current_date + 1, '市民体育館', null, null, 'final', 70),
+ ('$GO', '$A', 'official', '$TOUR', '相手1', current_date + 1, '市民体育館', '18:00', '20:00', 'final', 70),
+ ('$GO2', '$A', 'official', '$TOUR', '相手2', current_date + 1, '市民体育館', '20:00', '22:00', 'scheduled', 0),
  ('$GB', '$B', 'practice', null, null,     current_date + 1, '体育館X', '10:00', '12:00', 'final', 3),
+ ('$GBO', '$B', 'official', '$TOURB', 'B相手', current_date + 1, null, null, null, 'scheduled', 0),
  ('$GC', '$C', 'practice', null, null,     current_date + 1, null, null, null, 'scheduled', 0);
+insert into players(id, team_id, name, guest_game_id) values ('$PG', '$A', 'ゲスト', '$GO');
 insert into stat_events(game_id, player_id, stat_key, quarter) values
- ('$G1', '$P1', 'fg2_make', 1), ('$G1', '$P1', 'fg3_make', 2), ('$G1', '$P2', 'dreb', 1), ('$GO', '$P1', 'fg2_make', 1), ('$GB', '$PB', 'fg2_make', 1);
+ ('$G1', '$P1', 'fg2_make', 1), ('$G1', '$P1', 'fg3_make', 2), ('$G1', '$P2', 'dreb', 1), ('$GO', '$P1', 'fg2_make', 1), ('$GO', '$PG', 'fg3_make', 1), ('$GB', '$PB', 'fg2_make', 1);
 insert into shooting_entries(game_id, player_id, zone, attempts, makes) values ('$G3', '$P1', 'paint', 10, 6), ('$G3', '$P2', 'left_corner_3', 5, 2);
+insert into opponent_score_events(game_id, stat_key, quarter) values ('$GO', 'fg3_make', 1);
 insert into team_feature_grants(team_id, feature_key, grant_type, reason) values ('$A', 'schedule', 'developer', 'test'), ('$B', 'schedule', 'developer', 'test');
--- 出欠: P1 = D1の3つとも参加(一致) / P2 = D1で参加と不参加(分かれている) / P3 = D2で未定(予定変更前の回答=再確認待ち) /
---       P4 = D2で参加(今の内容)と参加(再確認待ち) / チームBのPB = 参加
+-- これまでのスクリメージ・シューティング単位の出欠(動作確認用のチームAだけ。新しい出欠へは移さない)
 insert into practice_attendance(team_id, game_id, player_id, response, schedule_key) values
  ('$A', '$G1', '$P1', 'yes', (current_date + 1)::text || '|10:00|12:00|体育館X'),
- ('$A', '$G2', '$P1', 'yes', (current_date + 1)::text || '|13:00|15:00|体育館X'),
- ('$A', '$G3', '$P1', 'yes', (current_date + 1)::text || '|||体育館X'),
- ('$A', '$G1', '$P2', 'yes', (current_date + 1)::text || '|10:00|12:00|体育館X'),
- ('$A', '$G2', '$P2', 'no',  (current_date + 1)::text || '|13:00|15:00|体育館X'),
- ('$A', '$G4', '$P3', 'maybe', 'old-key'),
- ('$A', '$G4', '$P4', 'yes', (current_date + 2)::text || '|18:00|20:00|Y体育館'),
- ('$A', '$G5', '$P4', 'yes', 'old-key'),
- ('$B', '$GB', '$PB', 'yes', (current_date + 1)::text || '|10:00|12:00|体育館X');
+ ('$A', '$G2', '$P2', 'no', 'k');
+insert into player_availability(team_id, player_id, date, hour_mask) values ('$A', '$P1', current_date + 1, 255);
 SQL
-# 発行済みの共有リンク(039で発行。予定の指定はスクリメージのID)
+# 040の前に発行した共有リンク: 予定の指定がスクリメージのID / 期間内のすべての予定 / 参加可能時間だけ
 TOK_OLD=$(as_user $UA "select token from create_schedule_share('$A', array['attendance'], current_date, current_date + 6, array['$G1']::uuid[])")
-games_md5() { $T -c "select md5(string_agg(concat_ws('|', id, team_id, tournament_id, opponent_name, game_date, location, status, opponent_score, quarter, game_type, start_time, end_time, created_at), ',' order by id)) from games"; }
-records_md5() { $T -c "select (select md5(string_agg(s::text, ',' order by s.id)) from stat_events s) || (select md5(string_agg(e::text, ',' order by e.id)) from shooting_entries e) || (select md5(string_agg(p::text, ',' order by p.id)) from players p) || (select md5(string_agg(a::text, ',' order by a.game_id, a.player_id)) from practice_attendance a)"; }
-before_games=$(games_md5); before_records=$(records_md5)
-before_counts=$($T -c "select (select count(*) from games) || '/' || (select count(*) from stat_events) || '/' || (select count(*) from shooting_entries) || '/' || (select count(*) from practice_attendance)")
+TOK_OLD_ALL=$(as_user $UA "select token from create_schedule_share('$A', array['attendance','availability'], current_date, current_date + 6)")
+TOK_OLD_AV=$(as_user $UA "select token from create_schedule_share('$A', array['availability'], current_date, current_date + 6)")
 before_users=$($T -c "select (select count(*) from auth.users) || '/' || (select count(*) from team_members)")
 
 # ----- 運営者用の確認SQL(040の前) -----
-X="psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -tA -F | -v ON_ERROR_STOP=1"
 check "確認SQL(040_applied_status): 040の適用前は未適用と表示する" "$($X -f supabase/checks/040_applied_status.sql | cut -d'|' -f1-3)" "f|f|f"
 pre=$($X -f supabase/checks/040_precheck.sql)
-check "確認SQL(040_precheck): 適用前の値(039あり・040なし・練習5つ・まとめる試合8件・練習単位になる出欠4件(チームBを含む)・分かれた出欠1件・場所が複数の日1日)" "$(echo "$pre" | cut -d'|' -f1-7)" "t|f|5|8|4|1|1"
+check "確認SQL(040_precheck): 039あり・040なし・練習5つ・まとめる試合8件・公式戦3試合・場所が複数の日1日・長い場所0" "$(echo "$pre" | cut -d'|' -f1-7)" "t|f|5|8|3|1|0"
+check "確認SQL(040_precheck): これまでの出欠はTokyo Cometsだけ(2件)・ほかのチームは0件・チーム名は1件だけ一致" "$(echo "$pre" | cut -d'|' -f8-10)" "Tokyo Comets: 2|0|1"
+check "確認SQL(040_precheck): 040の前に発行した共有リンク3件(出欠を含む有効なもの2件)・共有は稼働中" "$(echo "$pre" | cut -d'|' -f11-13)" "3|2|f"
+$P -c "insert into practice_attendance(team_id, game_id, player_id, response) values ('$B', '$GB', '$PB', 'yes')"
+check "確認SQL(040_precheck): ほかのチームに出欠があれば件数を表示する(削除せずに報告する)" "$($X -f supabase/checks/040_precheck.sql | cut -d'|' -f9)" "1"
+$P -c "delete from practice_attendance where team_id = '$B'"
 snap_before=$($X -f supabase/checks/040_integrity_snapshot.sql)
 
-# ----- 040の適用(既存データの移行を含む) -----
-$P -f supabase/migrations/040_practice_sessions.sql 2>&1 | grep -v NOTICE
-post=$($X -f supabase/checks/040_postcheck.sql)
-check "確認SQL(040_postcheck): 練習5つ・未設定0・公式戦0・チーム違い0・日付違い0・練習単位の出欠4件(precheckの数と同じ)・RLS・権限・削除処理" "$post" "5|0|0|0|0|4|t|t|5|t|t|t|f"
-check "確認SQL(040_integrity_snapshot): 040の前後で既存の記録(試合・スタッツ・シュート・ラインナップ・相手の得点・選手・出欠など)の値がすべて同じ" "$($X -f supabase/checks/040_integrity_snapshot.sql)" "$snap_before"
-check "確認SQL(040_applied_status): 040の適用後は適用済みと表示する" "$($X -f supabase/checks/040_applied_status.sql | cut -d'|' -f1-6)" "t|t|t|t|t|t"
+# ----- 適用の中の自己確認: 既存データが変わる場合は、040全体を取り消す -----
+$P -c "create function public._tamper() returns trigger language plpgsql as \$\$ begin new.location := coalesce(new.location, '') || '!'; return new; end \$\$; create trigger _tamper before update on games for each row execute function public._tamper();"
+tamper=$($P -f $M040 2>&1 | err '既存データが変わったため')
+check "自己確認: 040の処理中に既存のデータ(games の場所など)が変わった場合は失敗し、何も変更されない" "$tamper/$($T -c "select to_regclass('public.practice_sessions') is null")" "既存データが変わったため/t"
+$P -c "drop trigger _tamper on games; drop function public._tamper();"
+
+# ----- 緊急停止中に040を適用しても、停止したまま -----
+$P -f supabase/ops/039_disable_share_links.sql > /dev/null
+$P -f $M040 2>&1 | grep -v NOTICE
+snap_after=$($X -f supabase/checks/040_integrity_snapshot.sql)
+check "緊急停止: 共有を止めている状態で040を適用しても、共有は止まったまま(実行権限を変えない)" "$(stopped)/$(as_anon "select get_shared_schedule('$TOK_OLD_AV')" | err 'permission denied')" "t/permission denied"
+$P -f supabase/ops/039_enable_share_links.sql > /dev/null
+check "緊急停止: 明示的に再開すると使える" "$(stopped)/$(as_anon "select get_shared_schedule('$TOK_OLD_AV')" | st)" "f/ok"
+
 sid() { $T -c "select practice_session_id from games where id = '$1'"; }
 S1=$(sid $G1); S2=$(sid $G4); S3=$(sid $G6); SB=$(sid $GB)
+post=$($X -f supabase/checks/040_postcheck.sql)
+check "確認SQL(040_postcheck): 練習5つ・未設定0・公式戦0・チーム違い0・日付違い0・新しい出欠0・RLS・ポリシー5・メニュー単位の出欠の書き込み拒否・稼働中・権限・内部関数・削除処理・旧リンク3" "$(echo "$post" | cut -d'|' -f1-15)" "5|0|0|0|0|0|t|t|5|t|f|t|t|t|3"
+check "確認SQL(040_integrity_snapshot): 040の前後で既存の記録(試合の全列・スタッツ・シュート・ラインナップ・相手の得点・選手・集計・参加可能時間・これまでの出欠・共有リンク)が同じ" "$snap_after" "$snap_before"
+check "確認SQL(040_applied_status): 適用済み" "$($X -f supabase/checks/040_applied_status.sql | cut -d'|' -f1-8)" "t|t|t|t|t|t|t|f"
 
-check "移行: チームAの練習はD1・D2・D3の3つ、チームBは1つ、チームCは1つ" "$($T -c "select string_agg(t || ':' || n, ' ' order by t) from (select team_id::text as t, count(*) as n from practice_sessions group by team_id) x")" "$A:3 $B:1 $C:1"
-check "移行: D1のスクリメージ2つとシューティング1つが同じ練習にまとまる" "$([ "$(sid $G1)" = "$(sid $G2)" ] && [ "$(sid $G2)" = "$(sid $G3)" ] && echo same)" "same"
-check "移行: D2のスクリメージとシューティングが同じ練習にまとまり、D1・D3とは別" "$([ "$(sid $G4)" = "$(sid $G5)" ] && [ "$S1" != "$S2" ] && [ "$S2" != "$S3" ] && echo ok)" "ok"
-check "移行: 公式戦は練習に含めない" "$($T -c "select coalesce(practice_session_id::text, 'null') from games where id = '$GO'")" "null"
+# ----- 既存データ -----
+check "移行: チームAの練習はD1・D2・D3の3つ、チームB・Cは1つずつ" "$($T -c "select string_agg(t || ':' || n, ' ' order by t) from (select team_id::text as t, count(*) as n from practice_sessions group by team_id) x")" "$A:3 $B:1 $C:1"
+check "移行: D1のスクリメージ2つとシューティングが同じ練習にまとまる" "$([ "$(sid $G1)" = "$(sid $G2)" ] && [ "$(sid $G2)" = "$(sid $G3)" ] && echo same)" "same"
+check "移行: 公式戦は練習に含めない" "$($T -c "select count(*) from games where game_type = 'official' and practice_session_id is not null")" "0"
 check "移行: 別チームの同じ日の練習はまとめない" "$([ "$SB" != "$S1" ] && $T -c "select team_id from practice_sessions where id = '$SB'")" "$B"
-check "移行: 練習の開催日はスクリメージ・シューティングと同じ" "$($T -c "select bool_and(s.session_date = g.game_date) from games g join practice_sessions s on s.id = g.practice_session_id")" "t"
-check "移行: 場所が1種類なら練習の場所にする(前後の空白は除く)、開始は最も早く、終了は最も遅く" "$($T -c "select location || ' ' || start_time || ' ' || end_time from practice_sessions where id = '$S1'")" "体育館X 10:00:00 15:00:00"
-check "移行: 場所が複数ある日は練習の場所を空にする(元の場所は各行に残る)" "$($T -c "select coalesce(location, 'null') || ' ' || start_time || ' ' || end_time from practice_sessions where id = '$S2'")/$($T -c "select string_agg(location, ',' order by id) from games where id in ('$G4', '$G5')")" "null 18:00:00 21:00:00/Y体育館,Z体育館"
-check "移行: 場所・時刻のない日の練習は、場所・時刻なし" "$($T -c "select coalesce(location, 'null') || coalesce(start_time::text, 'null') || coalesce(end_time::text, 'null') from practice_sessions where id = '$S3'")" "nullnullnull"
-check "移行: 既存の games の行(ID・開催日・場所・時刻・状態・得点など)は変わらない" "$(games_md5)" "$before_games"
-check "移行: スタッツ・シュート記録・選手・元の出欠は変わらない(件数・内容)" "$(records_md5)/$($T -c "select (select count(*) from games) || '/' || (select count(*) from stat_events) || '/' || (select count(*) from shooting_entries) || '/' || (select count(*) from practice_attendance)")" "$before_records/$before_counts"
-check "移行: 練習ごとの集計(スクリメージの得点)は変わらない" "$($T -c "select string_agg(id || ':' || opponent_score, ',' order by id) from games where game_type = 'practice' and team_id = '$A'")" "$G1:5,$G2:0,$G4:0"
-# 出欠
-att() { $T -c "select coalesce(response, '-') || ' ' || (schedule_key = app_private.practice_session_key(s)) from practice_session_attendance a join practice_sessions s on s.id = a.session_id where a.player_id = '$1'"; }
-check "出欠の移行: すべて同じ回答(参加)の選手は、練習単位の参加になる(今の練習の内容への回答)" "$(att $P1)" "yes true"
-check "出欠の移行: 回答が分かれている選手は練習単位の回答を作らない(どちらも採用しない)" "$($T -c "select count(*) from practice_session_attendance where player_id = '$P2'")" "0"
-check "出欠の移行: 回答が分かれている選手の元の回答は残る" "$($T -c "select string_agg(response, ',' order by game_id) from practice_attendance where player_id = '$P2'")" "yes,no"
-check "出欠の移行: 再確認待ちだった回答は、再確認待ちのまま移す" "$(att $P3)" "maybe false"
-check "出欠の移行: 今の内容への回答と再確認待ちの回答が同じなら、今の練習への回答として移す" "$(att $P4)" "yes true"
-check "出欠の移行: 別チームの回答はそのチームの練習へ" "$($T -c "select team_id || ' ' || (session_id = '$SB') from practice_session_attendance where player_id = '$PB'")" "$B true"
+check "移行: 場所が1種類なら練習の場所、開始は最も早く、終了は最も遅く" "$($T -c "select location || ' ' || start_time || ' ' || end_time from practice_sessions where id = '$S1'")" "体育館X 10:00:00 15:00:00"
+check "移行: 場所が複数ある日は練習の場所を空にする(元の場所は各行に残る)" "$($T -c "select coalesce(location, 'null') from practice_sessions where id = '$S2'")/$($T -c "select string_agg(location, ',' order by id) from games where id in ('$G4', '$G5')")" "null/Y体育館,Z体育館"
+check "移行: これまでの出欠は新しい出欠へ移さず、そのまま残す(削除は承認後の運用SQLで行う)" "$($T -c "select count(*) from event_attendance")/$($T -c "select count(*) from practice_attendance")" "0/2"
 check "移行: auth.users・team_members は変わらない" "$($T -c "select (select count(*) from auth.users) || '/' || (select count(*) from team_members)")" "$before_users"
+snap_re=$($X -f supabase/checks/040_integrity_snapshot.sql)
+check "再実行: 040をもう一度適用しても練習は増えず、既存の記録も変わらない" "$($P -f $M040 2>&1 | err 'ERROR')$($T -c "select count(*) from practice_sessions")/$($X -f supabase/checks/040_integrity_snapshot.sql)" "5/$snap_re"
 
-# ----- 再実行で重複しない -----
-check "再実行: 移行の処理をもう一度実行しても、追加・変更はない" "$($T -c "select app_private.backfill_practice_sessions() || '/' || app_private.backfill_practice_session_attendance()")" "0/0"
-$P -f supabase/migrations/040_practice_sessions.sql 2>&1 | grep -v NOTICE
-check "再実行: 040をもう一度適用しても練習・出欠は増えない" "$($T -c "select (select count(*) from practice_sessions) || '/' || (select count(*) from practice_session_attendance)")" "5/4"
-check "再実行: 既存の games・記録は変わらない" "$(games_md5)/$(records_md5)" "$before_games/$before_records"
-
-# ----- 以後の整合性(トリガー) -----
-check "作成: 練習を指定せずに作ったスクリメージは、同じ日の練習に入る(古いバージョンのアプリ)" "$(as_user $UA "insert into games(team_id, game_type, game_date) values ('$A', 'practice', current_date + 1) returning practice_session_id = '$S1'")" "t"
-NEWG=$(as_user $UA "insert into games(team_id, game_type, game_date, location) values ('$A', 'shooting', current_date + 9, '新体育館') returning id")
-check "作成: 練習のない日に作ると、その日の練習ができる" "$($T -c "select s.session_date || ' ' || s.location from games g join practice_sessions s on s.id = g.practice_session_id where g.id = '$NEWG'")" "$($T -c "select (current_date + 9)::text") 新体育館"
-check "作成: 練習を指定して作ると、開催日は練習に合わせる(日付の再入力は不要)" "$(as_user $UA "insert into games(team_id, game_type, practice_session_id) values ('$A', 'practice', '$S2') returning game_date = (select session_date from practice_sessions where id = '$S2')")" "t"
+# ----- トリガー -----
+NEWG=$(as_user $UA "insert into games(team_id, game_type, game_date) values ('$A', 'practice', current_date + 1) returning id")
+check "作成: 練習を指定せずに作ったスクリメージは、同じ日の練習に入る(古いバージョンのアプリ)" "$(sid $NEWG)" "$S1"
 check "作成: 別チームの練習は指定できない" "$(as_user $UA "insert into games(team_id, game_type, game_date, practice_session_id) values ('$A', 'practice', current_date, '$SB')" | err 'この練習には追加できません')" "この練習には追加できません"
 check "作成: 公式戦は練習を指定しても練習に含めない" "$(as_user $UA "insert into games(team_id, game_type, tournament_id, game_date, practice_session_id) values ('$A', 'official', '$TOUR', current_date, '$S1') returning coalesce(practice_session_id::text, 'null')")" "null"
-check "練習だけを作成できる(日付だけ。スクリメージ・シューティング・出欠がなくてもよい)" "$(as_user $UA "insert into practice_sessions(team_id, session_date) values ('$A', current_date + 20) returning (select count(*) from games where practice_session_id = practice_sessions.id)")" "0"
-S20=$($T -c "select id from practice_sessions where team_id = '$A' and session_date = current_date + 20")
-as_user $UA "insert into games(team_id, game_type, practice_session_id, opponent_name) values ('$A', 'practice', '$S20', 'スクリメージ1'), ('$A', 'practice', '$S20', 'スクリメージ2'), ('$A', 'shooting', '$S20', null), ('$A', 'shooting', '$S20', null)" >/dev/null
-check "1つの練習に複数のスクリメージ・シューティングを作成できる" "$($T -c "select string_agg(game_type || ':' || n, ' ' order by game_type) from (select game_type, count(*) n from games where practice_session_id = '$S20' group by game_type) x")" "practice:2 shooting:2"
-u0=$($T -c "select updated_at from practice_sessions where id = '$S20'")
-as_user $UA "delete from games where practice_session_id = '$S20' and game_type = 'shooting'" >/dev/null
-check "スクリメージ・シューティングを削除しても、練習(親)は残り、内容も変わらない" "$($T -c "select count(*) from practice_sessions where id = '$S20'")/$($T -c "select updated_at from practice_sessions where id = '$S20'")" "1/$u0"
-as_user $UA "update practice_sessions set session_date = current_date + 21, location = '変更後' where id = '$S20'" >/dev/null
-check "練習の開催日を変えると、スクリメージ・シューティングの開催日も変わる(場所は各行の値を残す)" "$($T -c "select bool_and(game_date = current_date + 21) || ' ' || count(*) from games where practice_session_id = '$S20'")" "true 2"
-GX=$($T -c "select id from games where practice_session_id = '$S20' limit 1")
+S20=$(as_user $UA "insert into practice_sessions(team_id, session_date) values ('$A', current_date + 20) returning id")
+check "練習だけを作成できる(日付だけ。メニュー・出欠がなくてもよい)" "$($T -c "select count(*) from games where practice_session_id = '$S20'")" "0"
+as_user $UA "insert into games(team_id, game_type, practice_session_id) values ('$A', 'practice', '$S20'), ('$A', 'practice', '$S20'), ('$A', 'shooting', '$S20')" >/dev/null
+check "1つの練習に複数のスクリメージ・シューティングを作成でき、開催日は練習に合わせる" "$($T -c "select count(*) || ' ' || bool_and(game_date = current_date + 20) from games where practice_session_id = '$S20'")" "3 true"
+as_user $UA "update practice_sessions set session_date = current_date + 21 where id = '$S20'" >/dev/null
+check "練習の開催日を変えると、スクリメージ・シューティングの開催日も変わる" "$($T -c "select bool_and(game_date = current_date + 21) from games where practice_session_id = '$S20'")" "t"
+GX=$($T -c "select id from games where practice_session_id = '$S20' and game_type = 'shooting'")
 as_user $UA "update games set game_date = current_date + 22 where id = '$GX'" >/dev/null
-check "スクリメージの開催日だけを直接変えると、その日の練習へ移る(元の練習は残る)" "$($T -c "select (practice_session_id <> '$S20') || ' ' || (select session_date = current_date + 22 from practice_sessions where id = practice_session_id) from games where id = '$GX'")/$($T -c "select count(*) from practice_sessions where id = '$S20'")" "true true/1"
-as_user $UA "insert into stat_events(game_id, player_id, stat_key, quarter) select id, '$P1', 'fg2_make', 1 from games where practice_session_id = '$S20'" >/dev/null
-as_user $UA "delete from practice_sessions where id = '$S20'" >/dev/null
-check "練習を削除すると、その練習のスクリメージ・シューティングとその記録も削除される(ほかの練習・公式戦は残る)" "$($T -c "select count(*) from games where practice_session_id = '$S20'")/$($T -c "select count(*) from games where id in ('$G1', '$GO', '$GX')")" "0/3"
+check "メニューの開催日だけを直接変えると、その日の練習へ移る(元の練習は残る)" "$($T -c "select (practice_session_id <> '$S20') from games where id = '$GX'")/$($T -c "select count(*) from practice_sessions where id = '$S20'")" "t/1"
 check "練習のチームは変更できない(メンバーはRLSで、運営者の直接の変更もトリガーで拒否)" "$(as_user $UA "update practice_sessions set team_id = '$B' where id = '$S1'" | err 'row-level security')/$($T -c "update practice_sessions set team_id = '$B' where id = '$S1'" 2>&1 | err '練習のチームは変更できません')" "row-level security/練習のチームは変更できません"
 
-# ----- RLS -----
-check "RLS: 他チームのメンバーは練習を読めない" "$(as_user $UB "select count(*) from practice_sessions where team_id = '$A'")" "0"
-check "RLS: 他チームの練習は作成・変更できない" "$(as_user $UB "insert into practice_sessions(team_id, session_date) values ('$A', current_date)" | err 'row-level security')/$(as_user $UB "update practice_sessions set location = 'x' where id = '$S1' returning id" | wc -l | tr -d ' ')" "row-level security/0"
-check "RLS: anonは練習を読めない" "$(as_anon "select count(*) from practice_sessions" | err 'permission denied')" "permission denied"
-check "RLS: 練習単位の出欠は、機能利用権限のあるチームのメンバーが通常選手の分を保存できる" "$(as_user $UA "insert into practice_session_attendance(team_id, session_id, player_id, response, schedule_key) values ('$A', '$S1', '$P2', 'maybe', 'k') returning response")" "maybe"
-check "RLS: 機能利用権限のないチームは練習単位の出欠を保存できない" "$(as_user $UC "insert into practice_session_attendance(team_id, session_id, player_id, response) values ('$C', (select practice_session_id from games where id = '$GC'), '$PC', 'yes')" | err 'row-level security')" "row-level security"
-check "RLS: 他チームの選手・他チームの練習の出欠は保存できない" "$(as_user $UA "insert into practice_session_attendance(team_id, session_id, player_id, response) values ('$A', '$S1', '$PB', 'yes')" | err 'row-level security')/$(as_user $UA "insert into practice_session_attendance(team_id, session_id, player_id, response) values ('$A', '$SB', '$P1', 'yes')" | err 'row-level security')" "row-level security/row-level security"
-check "RLS: 他チームのメンバーは練習単位の出欠を読めない" "$(as_user $UB "select count(*) from practice_session_attendance where team_id = '$A'")" "0"
-as_user $UA "delete from practice_session_attendance where player_id = '$P2'" >/dev/null
+# ----- 出欠(練習・公式戦) -----
+key_s() { $T -c "select app_private.practice_session_key(s) from practice_sessions s where id = '$1'"; }
+ins() { as_user $1 "insert into event_attendance(team_id, event_kind, event_id, player_id, response, schedule_key) values ('$2', '$3', '$4', '$5', '$6', 'k') returning response"; }
+check "出欠: 練習に1回だけ回答できる(スクリメージ・シューティングが複数あっても練習単位)" "$(ins $UA $A practice $S1 $P1 yes)/$($T -c "select count(*) from event_attendance where player_id = '$P1'")" "yes/1"
+check "出欠: 同じ選手・同じ練習への2回目は重複せず、1件のまま更新する" "$(as_user $UA "insert into event_attendance(team_id, event_kind, event_id, player_id, response) values ('$A', 'practice', '$S1', '$P1', 'no') on conflict (event_kind, event_id, player_id) do update set response = excluded.response returning response")/$($T -c "select count(*) from event_attendance where player_id = '$P1'")" "no/1"
+check "出欠: 公式戦ごとに回答できる(同じ日の公式戦2試合と練習は別々)" "$(ins $UA $A official $GO $P1 yes)/$(ins $UA $A official $GO2 $P1 maybe)/$($T -c "select count(*) from event_attendance where player_id = '$P1'")" "yes/maybe/3"
+check "出欠: スクリメージ・シューティングへは回答できない(公式戦として指定しても拒否)" "$(ins $UA $A official $G1 $P1 yes | rej)" "拒否"
+check "出欠: 公式戦のIDを練習として指定しても拒否(種類の混同を防ぐ)" "$(ins $UA $A practice $GO $P1 yes | rej)" "拒否"
+check "出欠: 他チームの練習・公式戦、他チームの選手、ゲスト選手は回答できない" "$(ins $UA $A practice $SB $P1 yes | rej)/$(ins $UA $A official $GBO $P1 yes | rej)/$(ins $UA $A practice $S1 $PB yes | rej)/$(ins $UA $A practice $S1 $PG yes | rej)" "拒否/拒否/拒否/拒否"
+check "出欠: 運営者の直接の書き込みでも、チーム違い・種類違い・ゲストは拒否する(トリガー)" "$($T -c "insert into event_attendance(team_id, event_kind, event_id, player_id) values ('$A', 'official', '$G1', '$P1')" 2>&1 | err 'この予定には回答できません')/$($T -c "insert into event_attendance(team_id, event_kind, event_id, player_id) values ('$A', 'practice', '$S1', '$PG')" 2>&1 | err 'この選手は回答できません')" "この予定には回答できません/この選手は回答できません"
+check "出欠: 機能利用権限のないチームは回答できない" "$(ins $UC $C practice "$(sid $GC)" $PC yes | rej)" "拒否"
+check "出欠: 他チームのメンバーは読めない" "$(as_user $UB "select count(*) from event_attendance where team_id = '$A'")" "0"
+check "出欠: メニューを追加しても、練習の出欠(回答と照合のキー)は変わらない" "$(K0=$(key_s $S1); as_user $UA "insert into games(team_id, game_type, practice_session_id) values ('$A', 'shooting', '$S1')" >/dev/null; [ "$(key_s $S1)" = "$K0" ] && echo same)/$($T -c "select response from event_attendance where event_kind = 'practice' and event_id = '$S1' and player_id = '$P1'")" "same/no"
+TMPG=$(as_user $UA "insert into games(team_id, game_type, tournament_id, game_date) values ('$A', 'official', '$TOUR', current_date + 5) returning id")
+ins $UA $A official $TMPG $P2 yes >/dev/null
+as_user $UA "delete from games where id = '$TMPG'" >/dev/null
+check "削除: 公式戦を削除すると、その公式戦の出欠も削除される" "$($T -c "select count(*) from event_attendance where event_id = '$TMPG'")" "0"
+TMPS=$(as_user $UA "insert into practice_sessions(team_id, session_date) values ('$A', current_date + 6) returning id")
+ins $UA $A practice $TMPS $P2 yes >/dev/null
+as_user $UA "insert into games(team_id, game_type, practice_session_id) values ('$A', 'practice', '$TMPS')" >/dev/null
+as_user $UA "delete from games where practice_session_id = '$TMPS'" >/dev/null
+check "削除: メニューを削除しても、練習とその出欠は残る" "$($T -c "select count(*) from practice_sessions where id = '$TMPS'")/$($T -c "select count(*) from event_attendance where event_id = '$TMPS'")" "1/1"
+as_user $UA "delete from practice_sessions where id = '$TMPS'" >/dev/null
+check "削除: 練習を削除すると、その練習の出欠も削除される" "$($T -c "select count(*) from event_attendance where event_id = '$TMPS'")" "0"
 
-# ----- 実行権限 -----
-check "実行権限: 新しい内部の関数は anon・authenticated・service_role から実行できない" "$($T -c "select bool_or(has_function_privilege(r, f, 'execute')) from unnest(array['anon','authenticated','service_role']) r, unnest(array['app_private.practice_session_for(uuid, date, text, time, time)'::regprocedure, 'app_private.games_practice_session()'::regprocedure, 'app_private.practice_session_date_sync()'::regprocedure, 'app_private.backfill_practice_sessions()'::regprocedure, 'app_private.backfill_practice_session_attendance()'::regprocedure, 'app_private.schedule_share_sessions(public.schedule_shares)'::regprocedure, 'app_private.practice_session_key(public.practice_sessions)'::regprocedure]) f")" "f"
-check "実行権限: 共有リンクの関数は039と同じ(PUBLIC/anon/authenticated/service_role)" "$($T -c "select string_agg(p.proname || ':' || (exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'))::int || has_function_privilege('anon', p.oid, 'execute')::int || has_function_privilege('authenticated', p.oid, 'execute')::int || has_function_privilege('service_role', p.oid, 'execute')::int || p.prosecdef::int, ' ' order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('create_schedule_share','list_schedule_shares','manage_schedule_share','get_shared_schedule','save_shared_availability','save_shared_attendance')")" "create_schedule_share:00101 get_shared_schedule:01101 list_schedule_shares:00101 manage_schedule_share:00101 save_shared_attendance:01101 save_shared_availability:01101"
-check "実行権限: 削除処理・件数確認は PUBLIC・anon・authenticated・service_role から実行できない" "$($T -c "select bool_or(has_function_privilege(r, f, 'execute')) from unnest(array['public','anon','authenticated','service_role']) r, unnest(array['app_private.purge_expired_schedule_data(date, text)'::regprocedure, 'app_private.count_expired_schedule_data(date)'::regprocedure]) f")" "f"
+# ----- 廃止したスクリメージ・シューティング単位の出欠への書き込み(古いバージョンのアプリ) -----
+check "旧版: メニュー単位の出欠(practice_attendance)への新しい回答・変更はDBで拒否する(保存できたように見せない)" "$(as_user $UA "insert into practice_attendance(team_id, game_id, player_id, response) values ('$A', '$G4', '$P1', 'yes')" | err 'row-level security')/$(as_user $UA "update practice_attendance set response = 'maybe' where game_id = '$G1' returning response" | wc -l | tr -d ' ')" "row-level security/0"
+check "旧版: メニュー単位の出欠の読み取りはそのまま(旧版の画面が止まらない)" "$(as_user $UA "select count(*) from practice_attendance")" "2"
+check "旧版: 練習・試合・スタッツの記録は旧版からもこれまでどおりできる" "$(as_user $UA "insert into stat_events(game_id, player_id, stat_key, quarter) values ('$G2', '$P2', 'fg2_make', 1) returning stat_key")" "fg2_make"
 
-# ----- スケジュール共有リンク(練習単位) -----
-key() { $T -c "select app_private.practice_session_key(s) from practice_sessions s where id = '$1'"; }
-TOK=$(as_user $UA "select token from create_schedule_share('$A', array['availability','attendance'], current_date, current_date + 6)")
+# ----- 共有リンク -----
+key_g() { $T -c "select app_private.schedule_key_of(g) from games g where id = '$1'"; }
+check "旧リンク: 予定の指定がスクリメージのIDのリンクは、出欠の対象を持たない(練習全体へ広げない)" "$(as_anon "select get_shared_schedule('$TOK_OLD')" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["events"]))')/$(as_anon "select save_shared_attendance('$TOK_OLD', '$S1', '$P2', 'yes', \$k\$$(key_s $S1)\$k\$)" | st)" "0/out_of_scope"
+check "旧リンク: 期間内のすべての予定のリンクも、公式戦や練習へ広げない(再発行が必要)" "$(as_anon "select get_shared_schedule('$TOK_OLD_ALL')" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["events"]))')/$(as_anon "select save_shared_attendance('$TOK_OLD_ALL', '$GO', '$P2', 'yes', \$k\$$(key_g $GO)\$k\$)" | st)" "0/out_of_scope"
+check "旧リンク: 参加可能時間はそのまま使える" "$(as_anon "select save_shared_availability('$TOK_OLD_AV', '$P2', jsonb_build_array(jsonb_build_object('date', current_date + 1, 'hour_mask', 3)))" | st)" "ok"
+TOK=$(as_user $UA "select token from create_schedule_share('$A', array['attendance','availability'], current_date, current_date + 6)")
 j=$(as_anon "select get_shared_schedule('$TOK', '$P1')")
-check "共有: 予定は練習(親)単位で、これまでと同じ形で返る(D1・D2・D3の3件)" "$(echo "$j" | python3 -c 'import json,sys; d=json.load(sys.stdin); e=d["events"]; print(len(e), sorted(e[0].keys()), e[0]["game_type"])')" "3 ['end_time', 'game_date', 'game_type', 'id', 'location', 'opponent_name', 'start_time'] practice"
-check "共有: 本人の出欠は練習単位の回答を返す" "$(echo "$j" | python3 -c 'import json,sys; a=json.load(sys.stdin)["member"]["attendance"]; print(len(a), a[0]["game_id"][-4:] if a else "", a[0]["response"] if a else "")')" "1 ${S1: -4} yes"
-check "共有: 練習の現在の内容で回答でき、練習単位で保存される" "$(as_anon "select save_shared_attendance('$TOK', '$S2', '$P2', 'no', \$k\$$(key $S2)\$k\$)" | st)/$($T -c "select response from practice_session_attendance where session_id = '$S2' and player_id = '$P2'")" "ok/no"
-check "共有: 古い内容を見た回答は stale で拒否" "$(as_anon "select save_shared_attendance('$TOK', '$S2', '$P2', 'yes', 'old')" | st)/$($T -c "select response from practice_session_attendance where session_id = '$S2' and player_id = '$P2'")" "stale/no"
-check "共有: スクリメージのIDを指定しても回答できない(練習のIDだけ)" "$(as_anon "select save_shared_attendance('$TOK', '$G1', '$P2', 'yes', 'x')" | st)" "out_of_scope"
-check "共有: 他チームの練習には回答できない" "$(as_anon "select save_shared_attendance('$TOK', '$SB', '$P1', 'yes', \$k\$$(key $SB)\$k\$)" | st)" "out_of_scope"
-$P -c "update practice_sessions set session_date = current_date + 30 where id = '$S3'"
-check "共有: 共有期間外へ移された練習は表示も回答もできない" "$(as_anon "select get_shared_schedule('$TOK')" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["events"]))')/$(as_anon "select save_shared_attendance('$TOK', '$S3', '$P1', 'yes', \$k\$$(key $S3)\$k\$)" | st)" "2/out_of_scope"
-$P -c "update practice_sessions set session_date = current_date + 3 where id = '$S3'"
-check "共有(発行済みのリンクの互換性): 予定の指定がスクリメージのIDでも、その練習が対象になる" "$(as_anon "select get_shared_schedule('$TOK_OLD')" | python3 -c 'import json,sys; print([e["id"] for e in json.load(sys.stdin)["events"]])')" "['$S1']"
-check "共有(発行済みのリンクの互換性): その練習に回答できる" "$(as_anon "select save_shared_attendance('$TOK_OLD', '$S1', '$P3', 'maybe', \$k\$$(key $S1)\$k\$)" | st)" "ok"
-check "共有(発行済みのリンクの互換性): 指定していない練習には回答できない" "$(as_anon "select save_shared_attendance('$TOK_OLD', '$S2', '$P3', 'maybe', \$k\$$(key $S2)\$k\$)" | st)" "out_of_scope"
-check "共有: 新しく発行するリンクは練習のIDで予定を選ぶ(共有期間外の練習は選べない)" "$(as_user $UA "select count(*) from create_schedule_share('$A', array['attendance'], current_date, current_date + 6, array['$S2']::uuid[])")/$(as_user $UA "select create_schedule_share('$A', array['attendance'], current_date, current_date + 1, array['$S2']::uuid[])" | err '共有する期間内にありません')" "1/共有する期間内にありません"
-TOK_RO=$($T -c "select 1" >/dev/null; as_user $UA "select token from create_schedule_share('$A', array['events'], current_date, current_date + 6)")
-check "共有: 閲覧専用リンク(練習予定のみ)は、練習を表示するが回答はできない" "$(as_anon "select get_shared_schedule('$TOK_RO', '$P1')" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["events"]), len(d["roster"]), "member" in d)')/$(as_anon "select save_shared_attendance('$TOK_RO', '$S1', '$P1', 'yes', \$k\$$(key $S1)\$k\$)" | st)" "3 0 False/forbidden"
+check "新しいリンク: 期間内の練習と公式戦を共有する(練習3つ・公式戦3試合。トリガーの確認で作った今日の公式戦を含む)" "$(echo "$j" | python3 -c 'import json,sys; e=json.load(sys.stdin)["events"]; print(sum(x["kind"]=="practice" for x in e), sum(x["kind"]=="official" for x in e))')" "3 3"
+check "新しいリンク: 本人の練習・公式戦の出欠を返す(ほかのメンバーの回答は返さない)" "$(echo "$j" | python3 -c 'import json,sys; a=json.load(sys.stdin)["member"]["attendance"]; print(sorted(x["kind"] for x in a))')" "['official', 'official', 'practice']"
+check "新しいリンク: 練習に回答できる(現在の内容で)" "$(as_anon "select save_shared_attendance('$TOK', '$S2', '$P2', 'yes', \$k\$$(key_s $S2)\$k\$)" | st)/$($T -c "select response from event_attendance where event_kind = 'practice' and event_id = '$S2' and player_id = '$P2'")" "ok/yes"
+check "新しいリンク: 公式戦に回答できる(現在の内容で)" "$(as_anon "select save_shared_attendance('$TOK', '$GO2', '$P2', 'no', \$k\$$(key_g $GO2)\$k\$)" | st)/$($T -c "select response from event_attendance where event_kind = 'official' and event_id = '$GO2' and player_id = '$P2'")" "ok/no"
+check "新しいリンク: 古い内容を見た回答は stale で拒否(練習・公式戦とも)" "$(as_anon "select save_shared_attendance('$TOK', '$S2', '$P2', 'no', 'old')" | st)/$(as_anon "select save_shared_attendance('$TOK', '$GO2', '$P2', 'yes', 'old')" | st)" "stale/stale"
+check "新しいリンク: スクリメージのIDには回答できない" "$(as_anon "select save_shared_attendance('$TOK', '$G1', '$P2', 'yes', \$k\$$(key_g $G1)\$k\$)" | st)" "out_of_scope"
+check "新しいリンク: 他チームの公式戦・練習には回答できない" "$(as_anon "select save_shared_attendance('$TOK', '$GBO', '$P2', 'yes', \$k\$$(key_g $GBO)\$k\$)" | st)/$(as_anon "select save_shared_attendance('$TOK', '$SB', '$P2', 'yes', \$k\$$(key_s $SB)\$k\$)" | st)" "out_of_scope/out_of_scope"
+$P -c "update games set game_date = current_date + 30 where id = '$GO2'"
+check "新しいリンク: 共有期間外へ移された公式戦は表示も回答もできない" "$(as_anon "select get_shared_schedule('$TOK')" | python3 -c 'import json,sys; print(sum(x["kind"]=="official" for x in json.load(sys.stdin)["events"]))')/$(as_anon "select save_shared_attendance('$TOK', '$GO2', '$P2', 'yes', \$k\$$(key_g $GO2)\$k\$)" | st)" "2/out_of_scope"
+$P -c "update games set game_date = current_date + 1 where id = '$GO2'"
+TOK_SEL=$(as_user $UA "select token from create_schedule_share('$A', array['attendance'], current_date, current_date + 6, array['$GO', '$S2']::uuid[])")
+check "予定を選んだリンク: 選んだ公式戦と練習だけ(練習のIDと公式戦のIDは別々に保存)" "$(as_anon "select get_shared_schedule('$TOK_SEL')" | python3 -c 'import json,sys; print(sorted((x["kind"], x["id"][-2:]) for x in json.load(sys.stdin)["events"]))')/$($T -c "select array_length(event_ids, 1) || ' ' || array_length(official_game_ids, 1) || ' ' || event_scope from schedule_shares where token_hash = encode(extensions.digest('$TOK_SEL', 'sha256'), 'hex')")" "[('official', 'af'), ('practice', '${S2: -2}')]/1 1 2"
+TOK_OFF=$(as_user $UA "select token from create_schedule_share('$A', array['attendance'], current_date, current_date + 6, array['$GO']::uuid[])")
+check "予定を選んだリンク: 公式戦だけを選ぶと、練習は含めない" "$(as_anon "select get_shared_schedule('$TOK_OFF')" | python3 -c 'import json,sys; print([x["kind"] for x in json.load(sys.stdin)["events"]])')/$(as_anon "select save_shared_attendance('$TOK_OFF', '$S1', '$P2', 'yes', \$k\$$(key_s $S1)\$k\$)" | st)" "['official']/out_of_scope"
+check "発行: スクリメージ・他チームの公式戦・期間外の予定は選べない" "$(as_user $UA "select create_schedule_share('$A', array['attendance'], current_date, current_date + 6, array['$G1']::uuid[])" | err '選んだ予定が')/$(as_user $UA "select create_schedule_share('$A', array['attendance'], current_date, current_date + 6, array['$GBO']::uuid[])" | err '選んだ予定が')" "選んだ予定が/選んだ予定が"
+TOK_RO=$(as_user $UA "select token from create_schedule_share('$A', array['events'], current_date, current_date + 6)")
+check "閲覧専用リンク: 予定は表示するが回答はできない" "$(as_anon "select get_shared_schedule('$TOK_RO', '$P1')" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d["events"]), "member" in d)')/$(as_anon "select save_shared_attendance('$TOK_RO', '$GO', '$P1', 'yes', \$k\$$(key_g $GO)\$k\$)" | st)" "6 False/forbidden"
 check "共有: リンクを開いても auth.users・team_members は増えない" "$($T -c "select (select count(*) from auth.users) || '/' || (select count(*) from team_members)")" "$before_users"
-$P -f supabase/ops/039_disable_share_links.sql > /dev/null
-check "緊急停止(039の運用SQL): 040の関数も止まる" "$(as_anon "select get_shared_schedule('$TOK')" | err 'permission denied')/$(as_anon "select save_shared_attendance('$TOK', '$S1', '$P1', 'yes', 'x')" | err 'permission denied')" "permission denied/permission denied"
+check "実行権限: 共有リンクの関数は039と同じ(PUBLIC/anon/authenticated/service_role)" "$($T -c "select string_agg(p.proname || ':' || (exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'))::int || has_function_privilege('anon', p.oid, 'execute')::int || has_function_privilege('authenticated', p.oid, 'execute')::int || has_function_privilege('service_role', p.oid, 'execute')::int || p.prosecdef::int, ' ' order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname in ('create_schedule_share','list_schedule_shares','manage_schedule_share','get_shared_schedule','save_shared_availability','save_shared_attendance')")" "create_schedule_share:00101 get_shared_schedule:01101 list_schedule_shares:00101 manage_schedule_share:00101 save_shared_attendance:01101 save_shared_availability:01101"
+check "実行権限: 新しい内部の関数は anon・authenticated・service_role から実行できない" "$($T -c "select bool_or(has_function_privilege(r, f, 'execute')) from unnest(array['anon','authenticated','service_role']) r, unnest(array['app_private.practice_session_for(uuid, date, text, time, time)'::regprocedure, 'app_private.games_practice_session()'::regprocedure, 'app_private.practice_session_date_sync()'::regprocedure, 'app_private.backfill_practice_sessions()'::regprocedure, 'app_private.event_belongs_to_team(uuid, text, uuid)'::regprocedure, 'app_private.event_attendance_validate()'::regprocedure, 'app_private.schedule_share_events(public.schedule_shares)'::regprocedure, 'app_private.practice_session_key(public.practice_sessions)'::regprocedure, 'app_private.purge_expired_schedule_data(date, text)'::regprocedure, 'app_private.count_expired_schedule_data(date)'::regprocedure]) f")" "f"
+check "実行権限: security definer の関数はすべて search_path が空" "$($T -c "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.prosecdef and n.nspname in ('public','app_private') and (p.proname like '%practice_session%' or p.proname like '%event_attendance%' or p.proname like '%team_event%' or p.proname like '%shared%' or p.proname like '%schedule_share%') and coalesce(array_to_string(p.proconfig, ','), '') <> 'search_path=\"\"'")" "0"
+check "緊急停止(039の運用SQL): 練習・公式戦の出欠の共有も止まる" "$($P -f supabase/ops/039_disable_share_links.sql > /dev/null; as_anon "select save_shared_attendance('$TOK', '$GO', '$P1', 'yes', 'x')" | err 'permission denied')" "permission denied"
 $P -f supabase/ops/039_enable_share_links.sql > /dev/null
-check "再開(039の運用SQL): 040の関数が使えるようになる" "$(as_anon "select get_shared_schedule('$TOK')" | st)" "ok"
 
 # ----- 保存期間 -----
 $P <<SQL
 insert into practice_sessions(id, team_id, session_date) values ('99999999-0000-0000-0000-000000000001', '$A', current_date - 400), ('99999999-0000-0000-0000-000000000002', '$A', current_date - 364);
-insert into practice_session_attendance(team_id, session_id, player_id, response) values ('$A', '99999999-0000-0000-0000-000000000001', '$P1', 'yes'), ('$A', '99999999-0000-0000-0000-000000000002', '$P1', 'no');
+insert into games(id, team_id, game_type, tournament_id, game_date) values ('99999999-0000-0000-0000-0000000000f1', '$A', 'official', '$TOUR', current_date - 400);
+insert into event_attendance(team_id, event_kind, event_id, player_id, response) values
+ ('$A', 'practice', '99999999-0000-0000-0000-000000000001', '$P1', 'yes'), ('$A', 'practice', '99999999-0000-0000-0000-000000000002', '$P1', 'no'),
+ ('$A', 'official', '99999999-0000-0000-0000-0000000000f1', '$P1', 'yes');
 SQL
-check "保存期間: 件数確認に、1年を過ぎた練習単位の出欠も含める" "$($T -c "select attendance_rows from app_private.count_expired_schedule_data(current_date)")" "1"
+check "保存期間: 件数確認に、1年を過ぎた練習・公式戦の出欠を含める" "$($T -c "select attendance_rows from app_private.count_expired_schedule_data(current_date)")" "2"
 r=$($T -c "select app_private.purge_expired_schedule_data(current_date, 'test')")
-check "保存期間: 練習の開催日から1年を過ぎた練習単位の出欠だけを削除し、練習(親)は残す" "$(echo "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["status"], d["session_attendance_deleted"], d["attendance_deleted"])')/$($T -c "select count(*) from practice_session_attendance where session_id::text like '99999999%'")/$($T -c "select count(*) from practice_sessions where id::text like '99999999%'")" "ok 1 1/1/2"
-check "保存期間: 実行記録に削除件数が残る(出欠は練習単位と元の出欠の合計)" "$($T -c "select attendance_deleted from schedule_retention_runs order by ran_at desc limit 1")" "1"
-check "保存期間: 040は自動削除のジョブを登録しない" "$(grep -ciE 'cron\.(schedule|unschedule)|create extension' supabase/migrations/040_practice_sessions.sql)" "0"
+check "保存期間: 1年を過ぎた練習・公式戦の出欠だけを削除し、練習・公式戦(記録本体)は残す" "$(echo "$r" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["status"], d["event_attendance_deleted"], d["attendance_deleted"])')/$($T -c "select count(*) from event_attendance where event_id::text like '99999999%'")/$($T -c "select count(*) from practice_sessions where id::text like '99999999%'")/$($T -c "select count(*) from games where id::text like '99999999%'")" "ok 2 2/1/2/1"
+check "保存期間: 実行記録に削除件数が残る" "$($T -c "select attendance_deleted from schedule_retention_runs order by ran_at desc limit 1")" "2"
+check "保存期間の状況確認SQL: pg_cron が未インストールでもエラーにならない" "$($X -f supabase/ops/040_retention_status.sql | cut -d'|' -f1-2)" "f|"
+check "保存期間: 040は自動削除のジョブを登録しない" "$(grep -ciE 'cron\.(schedule|unschedule)|create extension' $M040)" "0"
 
-# ----- ロールバック(データは残す) -----
+# ----- ロールバック(緊急停止中に実行しても停止したまま。データは残す) -----
+answers_before=$($T -c "select count(*) from event_attendance")
 sessions_before=$($T -c "select count(*) from practice_sessions")
-$P -f supabase/rollbacks/040_practice_sessions_rollback.sql 2>&1 | grep -v NOTICE
-check "ロールバック: 練習・練習単位の出欠・スクリメージとの対応は残る(データを失わない)" "$($T -c "select count(*) from practice_sessions")/$($T -c "select count(*) > 0 from practice_session_attendance")/$($T -c "select count(*) > 0 from games where practice_session_id is not null")" "$sessions_before/t/t"
-check "ロールバック: 既存の games・記録は変わらない(移行前と同じ)" "$($T -c "select (select count(*) from stat_events where game_id in ('$G1','$G2','$G3','$GO','$GB')) || '/' || (select count(*) from shooting_entries)")/$($T -c "select md5(string_agg(a::text, ',' order by a.game_id, a.player_id)) from practice_attendance a")" "5/2/$($T -c "select md5(string_agg(a::text, ',' order by a.game_id, a.player_id)) from practice_attendance a")"
-check "ロールバック: 共有リンクの関数・削除処理は039の定義に戻る" "$($T -c "select (pg_get_functiondef('public.get_shared_schedule(text, uuid)'::regprocedure) like '%schedule_share_games%') || ' ' || (pg_get_functiondef('app_private.purge_expired_schedule_data(date, text)'::regprocedure) not like '%practice_session_attendance%')")" "true true"
-check "ロールバック: 039の共有リンクがそのまま使える(スクリメージ単位)" "$(as_anon "select get_shared_schedule('$TOK_OLD')" | python3 -c 'import json,sys; print([e["id"] for e in json.load(sys.stdin)["events"]])')" "['$G1']"
-check "ロールバック: 練習の自動の割り当てが止まる(039以前のアプリと同じ動き)" "$(as_user $UA "insert into games(team_id, game_type, game_date) values ('$A', 'practice', current_date + 40) returning coalesce(practice_session_id::text, 'null')")" "null"
-# 再適用: 残っているデータを使って再開でき、ロールバック中に作られたスクリメージも練習に入る
-$P -f supabase/migrations/040_practice_sessions.sql 2>&1 | grep -v NOTICE
-check "ロールバック後の再適用: 練習は重複せず、ロールバック中に作られたスクリメージも練習に入る" "$($T -c "select count(*) from practice_sessions")/$($T -c "select count(*) from games where game_type in ('practice','shooting') and practice_session_id is null")" "$((sessions_before + 1))/0"
+$P -f supabase/ops/039_disable_share_links.sql > /dev/null
+$P -f $R040 2>&1 | grep -v NOTICE
+check "ロールバック(緊急停止中): 共有は止まったまま" "$(stopped)" "t"
+$P -f supabase/ops/039_enable_share_links.sql > /dev/null
+$P -f $R040 2>&1 | grep -v NOTICE
+check "ロールバック(稼働中): 共有は稼働したまま(実行権限を変えない)" "$(stopped)" "f"
+check "ロールバック: 練習・新しい出欠・メニューとの対応は残る(新しく記録したデータを失わない)" "$($T -c "select count(*) from practice_sessions")/$($T -c "select count(*) from event_attendance")/$($T -c "select count(*) > 0 from games where practice_session_id is not null")" "$sessions_before/$answers_before/t"
+check "ロールバック: 共有リンクの関数は039の定義に戻り、保存期間の関数は新しい出欠も削除する定義のまま" "$($T -c "select (pg_get_functiondef('public.get_shared_schedule(text, uuid)'::regprocedure) like '%schedule_share_games%') || ' ' || (pg_get_functiondef('app_private.purge_expired_schedule_data(date, text)'::regprocedure) like '%event_attendance%')")" "true true"
+check "ロールバック: 039以前のアプリのSCHEDULEがメニュー単位の出欠を保存できる" "$(as_user $UA "insert into practice_attendance(team_id, game_id, player_id, response) values ('$A', '$G4', '$P1', 'yes') returning response")" "yes"
+check "ロールバック: 039の共有リンク(スクリメージ単位)が使える" "$(as_anon "select get_shared_schedule('$TOK_OLD')" | python3 -c 'import json,sys; print([e["id"][-2:] for e in json.load(sys.stdin)["events"]])')" "['a1']"
+check "ロールバック: 040以降に発行したリンクは、039の関数では予定が一致せず範囲は広がらない" "$(as_anon "select get_shared_schedule('$TOK_SEL')" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["events"]))')" "0"
+# ロールバック中のアプリの操作(039以前のアプリ): 練習を指定しないスクリメージの作成・メニューの開催日の変更・メニューの削除・共有リンクの発行
+RBG=$(as_user $UA "insert into games(team_id, game_type, game_date) values ('$A', 'practice', current_date + 40) returning coalesce(practice_session_id::text, 'null') || ' ' || id")
+check "ロールバック中: 練習の自動の割り当ては止まる(039以前のアプリと同じ動き)" "$(echo "$RBG" | cut -d' ' -f1)" "null"
+RBG_ID=$(echo "$RBG" | cut -d' ' -f2)
+as_user $UA "update games set game_date = current_date + 41 where id = '$G6'" >/dev/null
+as_user $UA "delete from games where id = '$G5'" >/dev/null
+TOK_RB=$(as_user $UA "select token from create_schedule_share('$A', array['attendance'], current_date, current_date + 6)")
+check "ロールバック中: 開催日を変えたメニューは、古い練習の参照が残る(再適用で整える)" "$($T -c "select practice_session_id = '$S3' from games where id = '$G6'")" "t"
+check "ロールバック中: 保存期間の削除処理は新しい出欠も対象にする" "$($T -c "select attendance_rows >= 0 from app_private.count_expired_schedule_data(current_date)")/$($T -c "select pg_get_functiondef('app_private.purge_expired_schedule_data(date, text)'::regprocedure) like '%event_attendance%'")" "t/t"
+
+# ----- 再適用: ロールバック中の変更を整え、重複・誤った紐づけをしない -----
+$P -f $M040 2>&1 | grep -v NOTICE
+check "再適用: ロールバック中に作られたスクリメージは、その日の練習に入る" "$($T -c "select s.session_date = current_date + 40 from games g join practice_sessions s on s.id = g.practice_session_id where g.id = '$RBG_ID'")" "t"
+check "再適用: ロールバック中に開催日を変えたメニューは、新しい日の練習へ移る(古い練習は残る)" "$($T -c "select s.session_date = current_date + 41 from games g join practice_sessions s on s.id = g.practice_session_id where g.id = '$G6'")/$($T -c "select count(*) from practice_sessions where id = '$S3'")" "t/1"
+check "再適用: 開催日・チームが練習と合わないメニュー・練習に入った公式戦はない" "$($T -c "select count(*) from games g left join practice_sessions s on s.id = g.practice_session_id where (g.game_type in ('practice','shooting') and (s.id is null or s.session_date <> g.game_date or s.team_id <> g.team_id)) or (g.game_type = 'official' and g.practice_session_id is not null)")" "0"
+check "再適用: 練習は重複しない(同じチーム・同じ日の新しい練習は1つだけ)" "$($T -c "select count(*) from practice_sessions where team_id = '$A' and session_date = current_date + 40")" "1"
+check "再適用: 新しい出欠はそのまま残る" "$($T -c "select count(*) from event_attendance")" "$answers_before"
+check "再適用: ロールバック中に039の関数で発行したリンクは039以前の形(予定は表示されない)" "$($T -c "select event_scope from schedule_shares where token_hash = encode(extensions.digest('$TOK_RB', 'sha256'), 'hex')")/$(as_anon "select get_shared_schedule('$TOK_RB')" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["events"]))')" "1/0"
+check "再適用: 040以降のリンクは再び使える" "$(as_anon "select get_shared_schedule('$TOK_SEL')" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["events"]))')" "2"
+
+# ----- 運用SQL: 動作確認用のチームのメニュー単位の出欠を削除(承認後に実行) -----
+$T -c "insert into practice_attendance(team_id, game_id, player_id, response) values ('$B', '$GB', '$PB', 'yes')" >/dev/null
+check "運用SQL: ほかのチームの出欠があるときは、何も削除せずに止まる" "$($P -f supabase/ops/040_delete_test_practice_attendance.sql 2>&1 | err 'ほかのチームの出欠が 1 件あります')/$($T -c "select count(*) from practice_attendance")" "ほかのチームの出欠が 1 件あります/4"
+$T -c "delete from practice_attendance where team_id = '$B'" >/dev/null
+check "運用SQL: 動作確認用のチームのメニュー単位の出欠だけを削除し、参加可能時間・新しい出欠は残す" "$($P -f supabase/ops/040_delete_test_practice_attendance.sql 2>&1 | grep -c ERROR)/$($T -c "select count(*) from practice_attendance")/$($T -c "select count(*) > 0 from player_availability")/$($T -c "select count(*) from event_attendance")" "0/0/t/$answers_before"
 
 # ----- 完全な削除(元に戻せない操作。ロールバックの後にだけ実行できる) -----
-check "完全な削除: ロールバックの前には実行できない" "$($P -f supabase/rollbacks/040_practice_sessions_drop_objects.sql 2>&1 | err '先に 040_practice_sessions_rollback.sql')" "先に 040_practice_sessions_rollback.sql"
-$P -f supabase/rollbacks/040_practice_sessions_rollback.sql 2>&1 | grep -v NOTICE
-$P -f supabase/rollbacks/040_practice_sessions_drop_objects.sql 2>&1 | grep -v NOTICE
+check "完全な削除: ロールバックの前には実行できない" "$($P -f $D040 2>&1 | err '先に 040_practice_sessions_rollback.sql')" "先に 040_practice_sessions_rollback.sql"
+$P -f $R040 2>&1 | grep -v NOTICE
+$P -f $D040 2>&1 | grep -v NOTICE
 schema > /tmp/ps_schema_after.sql
 check "完全な削除: スキーマが040適用前と一致する" "$(diff /tmp/ps_schema_before.sql /tmp/ps_schema_after.sql > /dev/null && echo same || (diff /tmp/ps_schema_before.sql /tmp/ps_schema_after.sql | head -5))" "same"
-check "完全な削除: 既存のスクリメージ・シューティング・公式戦とその記録は残る" "$($T -c "select (select count(*) from games where id in ('$G1','$G2','$G3','$G4','$G5','$G6','$GO','$GB','$GC')) || '/' || (select count(*) from stat_events where game_id in ('$G1','$GO','$GB')) || '/' || (select count(*) from shooting_entries)")" "9/5/2"
+check "完全な削除: 既存のスクリメージ・シューティング・公式戦とその記録は残る" "$($T -c "select (select count(*) from games where id in ('$G1','$G2','$G3','$G4','$G6','$GO','$GO2','$GB','$GC')) || '/' || (select count(*) from stat_events where game_id in ('$G1','$GO','$GB')) || '/' || (select count(*) from shooting_entries)")" "9/6/2"
 
 echo "TOTAL $total / FAIL $fail"
 [ $fail = 0 ] && echo "PRACTICE_SESSIONS: すべてPASS" || echo "PRACTICE_SESSIONS: FAILあり"

@@ -5,7 +5,7 @@ import { parseLocalDate, toDateStr } from '@/lib/dates'
 import { useAvailability } from '@/hooks/useAvailability'
 import { useAttendance } from '@/hooks/useAttendance'
 import { attendingByDate, hourCounts, maxConcurrent } from '@/lib/schedule'
-import { sessionAsEvent, sessionHeld } from '@/lib/practiceSessions'
+import { officialAsEvent, sessionAsEvent, sessionHeld } from '@/lib/practiceSessions'
 
 // 日本のカレンダーアプリと同じ日曜始まりにする(見慣れた並びと揃えるため)
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
@@ -23,7 +23,7 @@ function sundayOf(d) {
 //   予定 = まだ記録のない練習・公式戦(今後の予定や、予定として作っただけのもの)。点線の枠(練習の塗りつぶし・公式戦の点と併用)
 //   今日 = 枠線(ほかの表示と併用)
 // 各日付の人数バッジ:
-//   練習予定がある日 = その日の練習に「参加」と回答した人数(練習単位の出欠。同じ日に練習が複数あっても同じメンバーは1人として数える)
+//   練習・公式戦がある日 = その日の練習・公式戦に「参加」と回答した人数(同じ日に予定が複数あっても同じメンバーは1人として数える)
 //   練習予定がない今日以降の日 = 参加可能日時から求めた「同じ時間帯に参加できる最大人数」(時間帯の違う人を足し合わせない)
 // availabilityBackend: 参加可能人数・出欠を表示するときのデータ取得先('supabase' | 'demo')。
 // 有料機能を利用できないチームでは null を渡し、人数は表示しない(カレンダー自体は無料)
@@ -35,10 +35,14 @@ export function PracticeHeatmap({ sessions, officialGames = [], heldIds, teamId,
   const monthFrom = toDateStr(monthFirst)
   const monthTo = toDateStr(new Date(monthFirst.getFullYear(), monthFirst.getMonth() + 1, 0))
   const { byDate: availabilityByDate } = useAvailability(availabilityBackend, teamId, monthFrom, monthTo, roster)
-  // 表示中の月の練習と、その出欠(SCHEDULEと同じ取得・集計。仮の練習(040の適用前)には出欠がない)
+  // 表示中の月の練習・公式戦と、その出欠(SCHEDULEと同じ取得・集計。仮の練習(040の適用前)には出欠がない)。
+  // 同じ日に練習と公式戦、複数の公式戦があっても、日付の参加人数では同じ選手を1人として数える
   const monthEvents = useMemo(
-    () => sessions.filter((s) => !s.virtual && s.session_date >= monthFrom && s.session_date <= monthTo).map(sessionAsEvent),
-    [sessions, monthFrom, monthTo]
+    () => [
+      ...sessions.filter((s) => !s.virtual && s.session_date >= monthFrom && s.session_date <= monthTo).map(sessionAsEvent),
+      ...officialGames.filter((g) => g.game_date >= monthFrom && g.game_date <= monthTo).map(officialAsEvent),
+    ],
+    [sessions, officialGames, monthFrom, monthTo]
   )
   const { byEvent: attendanceByEvent } = useAttendance(availabilityBackend, teamId, monthEvents, roster)
   const attendingMap = useMemo(() => attendingByDate(monthEvents, attendanceByEvent, roster), [monthEvents, attendanceByEvent, roster])
