@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { ArrowLeftRight, ChevronDown, LogOut, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { discardOutboxForTeam } from '@/lib/availabilityOutbox'
+import { forgetLinksForTeam } from '@/lib/scheduleShare'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
 import { useGames } from '@/hooks/useGames'
@@ -129,6 +130,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
       navigate('/team', { replace: true })
       return
     }
+    forgetLinksForTeam(team.id)
     setConfirmDelete(false)
     setOpen(false)
     await onTeamUpdated()
@@ -453,8 +455,9 @@ export function TeamSettings({ team, teams = [], onTeamUpdated, onSwitchTeam }) 
       console.error('チームの退出に失敗しました', error)
       return
     }
-    // このチームのスケジュールの未送信分は送れなくなるので破棄する
+    // このチームのスケジュールの未送信分は送れなくなるので破棄する。この端末で発行した共有リンクのURLも消す
     discardOutboxForTeam(leavingTeamId)
+    forgetLinksForTeam(leavingTeamId)
     setConfirmLeave(false)
     await onTeamUpdated()
   }

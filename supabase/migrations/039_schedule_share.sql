@@ -6,9 +6,11 @@
 --   ・共有リンクは共有専用の256bitのランダムなトークン。DBにはSHA-256のハッシュだけを保存し、平文は発行時に1回だけ返す。
 --   ・リンクを開いた人はログインしない(Supabaseの anon ロールのまま)。auth.users・team_members は作らず、既存のRLSも変えない。
 --     閲覧・保存は、トークンを引数にとる下の3つの関数(security definer)だけで行い、呼ばれるたびに次を確認する:
---       トークンのハッシュの一致 → 無効化されていない → 有効期限内 → チームの機能利用権限(team_feature_active)
---       → 1日の呼び出し回数の上限 → 操作が共有内容に含まれる → 期間・対象の予定の範囲 → 選手がそのチームの通常選手
---       → 保存期間の基準日(038と同じ。日本時間の今日の1年前)以降
+--       トークンのハッシュの一致(同時に呼び出し回数を数え、行ロックを取る) → 無効化されていない → 有効期限内
+--       → チームの機能利用権限(team_feature_active) → 1日の呼び出し回数の上限 → 操作が共有内容に含まれる
+--       → 期間・対象の予定の範囲 → 選手がそのチームの通常選手 → 保存期間の基準日(038と同じ。日本時間の今日の1年前)以降
+--   ・リンク用の関数は、拒否するときも例外を出さずに { status } を返す(トランザクションを取り消さないため、
+--     拒否されたリクエストも呼び出し回数に数えられる)。入力の形式の誤りも関数の中で受け止めて status を返す。
 --   ・回答は既存の player_availability・practice_attendance にそのまま保存する(共有用に二重に持たない)。
 --     出欠の schedule_key は端末から受け取らず、予定の行から作る(アプリと同じ形式。予定変更時の再確認判定を保つ)。
 --   ・返すのは回答に必要な最小限のデータだけ: 共有の設定、対象の予定、メンバーの選択肢、指定した1人の回答。
@@ -19,6 +21,8 @@
 -- テーブル1つ(schedule_shares)、関数6つ:
 --   メンバー用(authenticated): create_schedule_share / list_schedule_shares / manage_schedule_share
 --   リンク用(anon・authenticated): get_shared_schedule / save_shared_availability / save_shared_attendance
+--   (内部の関数は app_private に置き、一般ユーザー・service_role は実行できない)
+-- 自動削除は開始しない(pg_cron には触れない。038の運用SQLで開始するまで、削除処理は誰も実行しない)。
 --
 -- 全体を1つのトランザクションで実行する。途中で失敗した場合は何も変更されない。
 
@@ -55,7 +59,7 @@ create table if not exists schedule_shares (
   expires_at timestamptz not null,                                         -- リンクの有効期限
   revoked_at timestamptz,                                                  -- 無効化した日時
   created_at timestamptz not null default now(),
-  last_used_at timestamptz,
+  last_used_at timestamptz,                                                -- 最後に呼ばれた日時(拒否された呼び出しを含む)
   calls_on date,                                                           -- 呼び出し回数の上限用(日本時間の日付)
   calls_today integer not null default 0,
   check (end_date >= start_date and end_date - start_date <= 61),
@@ -74,21 +78,29 @@ revoke all on table schedule_shares from public, anon, authenticated, service_ro
 -- 内部の関数(app_private: APIに公開されない。一般ユーザーは実行できない)
 -- ---------------------------------------------------------------------------
 
--- トークンから共有を引き、使える状態かを確認する。使える場合だけ呼び出し回数を数える。
+-- トークンから共有を引き、使える状態かを確認する。
+-- 最初に UPDATE で呼び出し回数を数える。これにより
+--   ・その共有の行ロックを取り、無効化・削除と同時に実行されても、どちらか一方の後に順番に処理される
+--     (判定には、ロックを取った時点の最新の行を使う。無効化が先に確定していれば、この呼び出しは拒否される)
+--   ・同時に呼ばれても回数を数え漏らさない(上限を超えて通ることがない)
+-- 回数は、無効化・期限切れ・権限なし・上限超過で拒否される呼び出しも含めて数える(不明なトークンは行がないため数えない)。
 -- status: ok / invalid(不明なトークン) / revoked / expired / unavailable(機能利用権限なし) / rate_limited
 create or replace function app_private.schedule_share_open(p_token text, out share public.schedule_shares, out status text)
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   v_today date := (now() at time zone 'Asia/Tokyo')::date;
-  v_calls integer;
 begin
   -- トークンの形式(base64url 43文字)でなければ照合しない
   if p_token is null or p_token !~ '^[A-Za-z0-9_-]{43}$' then
     status := 'invalid';
     return;
   end if;
-  select * into share from public.schedule_shares s
-   where s.token_hash = encode(extensions.digest(p_token, 'sha256'), 'hex');
+  update public.schedule_shares s
+     set calls_today = case when s.calls_on = v_today then least(s.calls_today + 1, 1000000) else 1 end,
+         calls_on = v_today,
+         last_used_at = now()
+   where s.token_hash = encode(extensions.digest(p_token, 'sha256'), 'hex')
+  returning s.* into share;
   if not found then
     share := null;
     status := 'invalid';
@@ -107,13 +119,7 @@ begin
     return;
   end if;
   -- 1つの共有につき、1日(日本時間)5000回まで(閲覧・保存の合計。通常の使い方では届かない値)
-  update public.schedule_shares s
-     set calls_today = case when s.calls_on = v_today then s.calls_today + 1 else 1 end,
-         calls_on = v_today,
-         last_used_at = now()
-   where s.id = share.id
-  returning s.calls_today into v_calls;
-  if v_calls > 5000 then
+  if share.calls_today > 5000 then
     status := 'rate_limited';
     return;
   end if;
@@ -140,23 +146,9 @@ language sql immutable set search_path = '' as $$
       || coalesce(left(p_game.end_time::text, 5), '') || '|' || btrim(coalesce(p_game.location, ''));
 $$;
 
--- リンク用の関数で、使えない状態のときに返すエラー。権限の問題(42501)として返し、端末の未送信の変更は破棄される。
--- 呼び出し回数の上限だけは一時的なもの(54000)として返す
-create or replace function app_private.schedule_share_raise(p_status text)
-returns void
-language plpgsql set search_path = '' as $$
-begin
-  if p_status = 'rate_limited' then
-    raise exception 'share_rate_limited' using errcode = '54000';
-  end if;
-  raise exception 'share_%', p_status using errcode = '42501';
-end;
-$$;
-
-revoke all on function app_private.schedule_share_open(text) from public, anon, authenticated;
-revoke all on function app_private.schedule_share_games(public.schedule_shares) from public, anon, authenticated;
-revoke all on function app_private.schedule_key_of(public.games) from public, anon, authenticated;
-revoke all on function app_private.schedule_share_raise(text) from public, anon, authenticated;
+revoke all on function app_private.schedule_share_open(text) from public, anon, authenticated, service_role;
+revoke all on function app_private.schedule_share_games(public.schedule_shares) from public, anon, authenticated, service_role;
+revoke all on function app_private.schedule_key_of(public.games) from public, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- メンバー用(アプリ内。authenticated)
@@ -216,7 +208,8 @@ begin
   if v_expires > now() + interval '120 days' then
     raise exception 'リンクの有効期限が発行から120日を超えるため発行できません。期間の終了日を近くしてください' using errcode = '22023';
   end if;
-  -- 有効な共有はチームごとに100件まで(大量の発行を防ぐ)
+  -- 有効な共有はチームごとに100件まで(大量の発行を防ぐ)。同じチームの発行は1件ずつ順番に処理し、同時に発行しても上限を超えない
+  perform pg_advisory_xact_lock(hashtextextended('schedule_shares:' || p_team_id::text, 0));
   if (select count(*) from public.schedule_shares s
        where s.team_id = p_team_id and s.revoked_at is null and s.expires_at > now()) >= 100 then
     raise exception '有効な共有リンクが多すぎます。不要なリンクを無効化してください' using errcode = '54000';
@@ -342,8 +335,9 @@ end;
 $$;
 
 -- 参加可能時間の保存。p_changes: [{ "date": "YYYY-MM-DD", "hour_mask": 0〜16777215 または null(未入力) }](62日分まで)
+-- 戻り値: { status: ok / invalid / revoked / expired / unavailable / rate_limited / forbidden / out_of_scope / invalid_request, saved }
 create or replace function public.save_shared_availability(p_token text, p_player_id uuid, p_changes jsonb)
-returns integer
+returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   r record;
@@ -353,49 +347,56 @@ declare
 begin
   select * into r from app_private.schedule_share_open(p_token);
   if r.status <> 'ok' then
-    perform app_private.schedule_share_raise(r.status);
+    return jsonb_build_object('status', r.status);
   end if;
   s := r.share;
-  if not ('availability' = any(s.kinds)) then
-    perform app_private.schedule_share_raise('forbidden');
+  if not ('availability' = any(s.kinds))
+     or not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
+    return jsonb_build_object('status', 'forbidden');
   end if;
-  if not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
-    perform app_private.schedule_share_raise('forbidden');
+  -- (配列でない値に jsonb_array_length を使うと例外になるため、先に型だけを確かめる)
+  if jsonb_typeof(p_changes) is distinct from 'array' then
+    return jsonb_build_object('status', 'invalid_request');
   end if;
-  if jsonb_typeof(p_changes) is distinct from 'array' or jsonb_array_length(p_changes) not between 1 and 62 then
-    raise exception 'share_invalid_changes' using errcode = '22023';
+  if jsonb_array_length(p_changes) not between 1 and 62 then
+    return jsonb_build_object('status', 'invalid_request');
   end if;
-  -- 日付は共有期間内かつ保存期間の基準日以降、値は24時間分のビットか null
-  if exists (
-    select 1 from jsonb_array_elements(p_changes) c
-     where jsonb_typeof(c) <> 'object'
-        or (c->>'date') is null or (c->>'date') !~ '^\d{4}-\d{2}-\d{2}$'
-        or (c->>'date')::date not between greatest(s.start_date, v_cutoff) and s.end_date
-        or (jsonb_typeof(c->'hour_mask') not in ('null', 'number'))
-        or (jsonb_typeof(c->'hour_mask') = 'number' and ((c->>'hour_mask') !~ '^\d+$' or (c->>'hour_mask')::bigint > 16777215))
-  ) then
-    perform app_private.schedule_share_raise('out_of_scope');
-  end if;
+  begin
+    -- 日付は共有期間内かつ保存期間の基準日以降、値は24時間分のビットか null
+    if exists (
+      select 1 from jsonb_array_elements(p_changes) c
+       where jsonb_typeof(c) <> 'object'
+          or (c->>'date') is null or (c->>'date') !~ '^\d{4}-\d{2}-\d{2}$'
+          or (c->>'date')::date not between greatest(s.start_date, v_cutoff) and s.end_date
+          or (jsonb_typeof(c->'hour_mask') not in ('null', 'number'))
+          or (jsonb_typeof(c->'hour_mask') = 'number' and ((c->>'hour_mask') !~ '^\d+$' or (c->>'hour_mask')::bigint > 16777215))
+    ) then
+      return jsonb_build_object('status', 'out_of_scope');
+    end if;
 
-  -- 同じ日付が複数あるときは後の値を使う
-  insert into public.player_availability (team_id, player_id, date, hour_mask)
-  select s.team_id, p_player_id, x.d, x.m
-    from (
-      select distinct on ((c.value->>'date')::date) (c.value->>'date')::date as d,
-             case when jsonb_typeof(c.value->'hour_mask') = 'number' then (c.value->>'hour_mask')::integer end as m
-        from jsonb_array_elements(p_changes) with ordinality as c(value, ord)
-       order by (c.value->>'date')::date, c.ord desc
-    ) x
-  on conflict (player_id, date) do update set hour_mask = excluded.hour_mask
-   where public.player_availability.team_id = excluded.team_id;
-  get diagnostics v_count = row_count;
-  return v_count;
+    -- 同じ日付が複数あるときは後の値を使う
+    insert into public.player_availability (team_id, player_id, date, hour_mask)
+    select s.team_id, p_player_id, x.d, x.m
+      from (
+        select distinct on ((c.value->>'date')::date) (c.value->>'date')::date as d,
+               case when jsonb_typeof(c.value->'hour_mask') = 'number' then (c.value->>'hour_mask')::integer end as m
+          from jsonb_array_elements(p_changes) with ordinality as c(value, ord)
+         order by (c.value->>'date')::date, c.ord desc
+      ) x
+    on conflict (player_id, date) do update set hour_mask = excluded.hour_mask
+     where public.player_availability.team_id = excluded.team_id;
+    get diagnostics v_count = row_count;
+  exception when data_exception then
+    -- 実在しない日付(2026-02-30 など)・桁あふれなど、入力の形式の誤り。保存は取り消し、呼び出し回数は残す
+    return jsonb_build_object('status', 'invalid_request');
+  end;
+  return jsonb_build_object('status', 'ok', 'saved', v_count);
 end;
 $$;
 
--- 出欠の保存。p_response: yes / maybe / no、null = 回答の取り消し
+-- 出欠の保存。p_response: yes / maybe / no、null = 回答の取り消し。戻り値は save_shared_availability と同じ形
 create or replace function public.save_shared_attendance(p_token text, p_game_id uuid, p_player_id uuid, p_response text)
-returns boolean
+returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   r record;
@@ -405,41 +406,42 @@ declare
 begin
   select * into r from app_private.schedule_share_open(p_token);
   if r.status <> 'ok' then
-    perform app_private.schedule_share_raise(r.status);
+    return jsonb_build_object('status', r.status);
   end if;
   s := r.share;
-  if not ('attendance' = any(s.kinds)) then
-    perform app_private.schedule_share_raise('forbidden');
+  if not ('attendance' = any(s.kinds))
+     or not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
+    return jsonb_build_object('status', 'forbidden');
   end if;
   if p_response is not null and p_response not in ('yes', 'maybe', 'no') then
-    raise exception 'share_invalid_response' using errcode = '22023';
+    return jsonb_build_object('status', 'invalid_request');
   end if;
   select * into g from app_private.schedule_share_games(s) x where x.id = p_game_id;
   if g.id is null or g.game_date < v_cutoff then
-    perform app_private.schedule_share_raise('out_of_scope');
-  end if;
-  if not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
-    perform app_private.schedule_share_raise('forbidden');
+    return jsonb_build_object('status', 'out_of_scope');
   end if;
 
   insert into public.practice_attendance (team_id, game_id, player_id, response, schedule_key)
   values (s.team_id, g.id, p_player_id, p_response, case when p_response is null then null else app_private.schedule_key_of(g) end)
   on conflict (game_id, player_id) do update set response = excluded.response, schedule_key = excluded.schedule_key
    where public.practice_attendance.team_id = excluded.team_id;
-  return true;
+  return jsonb_build_object('status', 'ok');
 end;
 $$;
 
-revoke all on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) from public, anon;
-revoke all on function public.list_schedule_shares(uuid) from public, anon;
-revoke all on function public.manage_schedule_share(uuid, text) from public, anon;
+-- 実行権限は明示する(Supabaseの既定では、新しい関数に PUBLIC・anon・authenticated・service_role の実行権限が付く)。
+-- いったんすべて外し、必要なロールにだけ付ける。service_role(サーバー)はどれも使わない
+revoke all on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) from public, anon, authenticated, service_role;
+revoke all on function public.list_schedule_shares(uuid) from public, anon, authenticated, service_role;
+revoke all on function public.manage_schedule_share(uuid, text) from public, anon, authenticated, service_role;
+revoke all on function public.get_shared_schedule(text, uuid) from public, anon, authenticated, service_role;
+revoke all on function public.save_shared_availability(text, uuid, jsonb) from public, anon, authenticated, service_role;
+revoke all on function public.save_shared_attendance(text, uuid, uuid, text) from public, anon, authenticated, service_role;
+-- メンバー用(アプリ内のログイン済みセッション)
 grant execute on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) to authenticated;
 grant execute on function public.list_schedule_shares(uuid) to authenticated;
 grant execute on function public.manage_schedule_share(uuid, text) to authenticated;
-
-revoke all on function public.get_shared_schedule(text, uuid) from public;
-revoke all on function public.save_shared_availability(text, uuid, jsonb) from public;
-revoke all on function public.save_shared_attendance(text, uuid, uuid, text) from public;
+-- リンク用(ログインしない anon。共有リンクを開いた端末にログイン済みのセッションがあっても使えるよう authenticated にも付ける)
 grant execute on function public.get_shared_schedule(text, uuid) to anon, authenticated;
 grant execute on function public.save_shared_availability(text, uuid, jsonb) to anon, authenticated;
 grant execute on function public.save_shared_attendance(text, uuid, uuid, text) to anon, authenticated;

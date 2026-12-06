@@ -125,7 +125,11 @@ export function buildShareMessage({ teamName, kinds, start, end, title, events =
   return lines.join('\n')
 }
 
-// --- 発行したURLの端末内の保存(同じ端末から同じURLを再コピーするため。サーバーには平文を保存しない) ---
+// --- 発行したURLの端末内の保存 ---
+// 同じ端末から同じURLを再コピーするため、発行した端末の localStorage(scheduleShareLinks:v1)にだけ保存する。サーバーには平文を保存しない。
+//   保存するもの: 共有ID → { url, expiresAt, teamId }(メッセージ本文は保存しない)
+//   消すとき: 有効期限を過ぎたもの(SCHEDULEを開いたとき・共有シートを開いたとき)、無効化・削除したもの、チームから退出・チームを削除したとき
+//   ページの計測(page_views)はパスだけを送り、エラーの記録にもURLの # 以降・この保存内容は含めない
 const LINKS_KEY = 'scheduleShareLinks:v1'
 
 function loadLinks() {
@@ -139,7 +143,8 @@ function loadLinks() {
 
 function saveLinks(links) {
   try {
-    localStorage.setItem(LINKS_KEY, JSON.stringify(links))
+    if (Object.keys(links).length === 0) localStorage.removeItem(LINKS_KEY)
+    else localStorage.setItem(LINKS_KEY, JSON.stringify(links))
   } catch {
     // 保存できない環境では、再コピーできないだけ(別の端末と同じく新しく発行する)
   }
@@ -159,14 +164,21 @@ export function savedLinks(now = Date.now()) {
   return links
 }
 
-export function rememberLink(id, url, expiresAt) {
+export function rememberLink(id, url, expiresAt, teamId) {
   const links = savedLinks()
-  links[id] = { url, expiresAt }
+  links[id] = { url, expiresAt, teamId }
   saveLinks(links)
 }
 
 export function forgetLink(id) {
   const links = savedLinks()
   delete links[id]
+  saveLinks(links)
+}
+
+// チームから退出・チームを削除したときに、そのチームのリンクを消す
+export function forgetLinksForTeam(teamId) {
+  const links = savedLinks()
+  for (const [id, l] of Object.entries(links)) if (l.teamId === teamId) delete links[id]
   saveLinks(links)
 }

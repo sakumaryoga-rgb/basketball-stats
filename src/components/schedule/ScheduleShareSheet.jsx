@@ -99,8 +99,9 @@ function IssuedLinks({ teamId, refreshKey, onNotice }) {
       onNotice('操作できませんでした。通信状況を確認してください')
       return
     }
+    // 無効化・削除したリンクのURLは、この端末からも消す
+    forgetLink(id)
     if (action === 'delete') {
-      forgetLink(id)
       setList((prev) => prev.filter((s) => s.id !== id))
     } else {
       setList((prev) => prev.map((s) => (s.id === id ? { ...s, revoked_at: new Date().toISOString() } : s)))
@@ -180,7 +181,6 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   const singleEvent = !!initial?.singleEvent
   const usesEvents = kinds.includes('events') || kinds.includes('attendance')
   const { events: periodEvents } = usePracticeEvents(backend, teamId, period.start, period.end)
-  // 予定を選んで開いた場合(練習予定の詳細から)は、その予定を期間外でも一覧に含める
   const events = useMemo(() => periodEvents.filter((e) => !e.demo), [periodEvents])
   const selectedEvents = usesEvents ? (eventIds ? events.filter((e) => eventIds.includes(e.id)) : events) : []
   const settings = { start: period.start, end: period.end, kinds: [...kinds].sort(), eventIds: usesEvents && eventIds ? [...eventIds].sort() : null, deadline: deadline || null }
@@ -248,7 +248,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
       return
     }
     const url = shareUrl(row.token)
-    rememberLink(row.id, url, row.expires_at)
+    rememberLink(row.id, url, row.expires_at, teamId)
     setLink({ key: settingsKey, id: row.id, url, expiresAt: row.expires_at })
     setIssuedVersion((v) => v + 1)
   }

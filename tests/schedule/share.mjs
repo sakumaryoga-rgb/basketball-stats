@@ -278,8 +278,9 @@ try {
   await ro.getByTestId('shared-event').first().waitFor({ timeout: 15000 })
   await shot(ro, 'share-readonly')
   check('閲覧専用リンク: 練習予定だけを表示し、メンバー選択・入力欄を出さない', (await ro.getByTestId('shared-member').count()) === 0 && (await ro.locator('[data-block]').count()) === 0 && (await ro.getByRole('button', { name: /: 参加$/ }).count()) === 0)
-  const roWrite = await rest('/rpc/save_shared_attendance', { method: 'POST', body: JSON.stringify({ p_token: roShare.token, p_game_id: game.id, p_player_id: P1, p_response: 'yes' }) }, ANON)
-  check('閲覧専用リンク: 直接リクエストしても回答は保存できない', roWrite.status >= 400 && roWrite.data?.message === 'share_forbidden', roWrite)
+  const roBefore = JSON.stringify(await dbResponse())
+  const roWrite = await rest('/rpc/save_shared_attendance', { method: 'POST', body: JSON.stringify({ p_token: roShare.token, p_game_id: game.id, p_player_id: P1, p_response: 'no' }) }, ANON)
+  check('閲覧専用リンク: 直接リクエストしても回答は保存できない', roWrite.data?.status === 'forbidden' && JSON.stringify(await dbResponse()) === roBefore, roWrite)
 
   // ===== 6. 無効化: 送信待ちの変更は保存されず、画面は無効の表示になる =====
   ctl.writeDelays = [2500]

@@ -100,9 +100,18 @@ try {
   for (let i = 0; i < 40 && (await rest(`/practice_attendance?select=response&team_id=eq.${TEAM}&player_id=eq.aaaaaaaa-0000-0000-0000-0000000000a1&response=eq.maybe`)).data.length === 0; i++) await a.waitForTimeout(150)
   await a.waitForTimeout(500)
   check('参加 → 未定: 1人減る', await waitBadge(a, D10, 0), await badgeNum(a, D10))
+  // 人数の表示の変化をすべて記録し、古い取得結果で人数が戻る(2→1、1→0 など)ことがないかを確かめる
+  await a.evaluate((id) => {
+    const read = () => Number(document.querySelector(`[data-testid="heatmap"] [data-testid="${id}"]`)?.textContent ?? 0)
+    window.__badge = [read()]
+    new MutationObserver(() => { const v = read(); if (window.__badge.at(-1) !== v) window.__badge.push(v) }).observe(document.querySelector('[data-testid="heatmap"]'), { subtree: true, childList: true, characterData: true })
+  }, `attending-${D10}`)
   await respond(a, 'syncA', 'A選手', '参加')
   await respond(a, 'syncA', 'A選手2', '参加')
   check('複数メンバーの回答を集計する(2人)', await waitBadge(a, D10, 2), await badgeNum(a, D10))
+  await a.waitForTimeout(800)
+  const badgeLog = await a.evaluate(() => window.__badge)
+  check('人数の表示は 0→1→2(または 0→2)の順にだけ変わり、古い値に戻らない', ['[0,1,2]', '[0,2]'].includes(JSON.stringify(badgeLog)), badgeLog)
   check('SCHEDULEの予定ごとの参加人数とカレンダーの人数が一致する', Number(await a.getByTestId('schedule-yes-syncA').textContent()) === (await badgeNum(a, D10)))
   // 同じ回答の再保存(DBは予定×メンバーで1行。upsertで重複しない)
   await rest('/practice_attendance?on_conflict=game_id,player_id', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=representation' }, body: JSON.stringify([{ team_id: TEAM, game_id: (await rest(`/games?select=id&opponent_name=eq.syncA`)).data[0].id, player_id: 'aaaaaaaa-0000-0000-0000-0000000000a1', response: 'yes', schedule_key: `${D10}|19:00|21:00|` }]) })

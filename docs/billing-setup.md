@@ -141,8 +141,10 @@ LINE等で送るリンク(`https://basketball-stats-mu.vercel.app/s#トークン
 
 共有リンクの運用:
 - 発行・無効化・削除はアプリ内(SCHEDULEの共有アイコン →「発行済みのリンク」)で、チームのメンバーが行う
-- 緊急時にチームの全リンクを止める: `update schedule_shares set revoked_at = now() where team_id = '<team id>' and revoked_at is null;`
-  (全チーム分を止める場合は where を外す。機能利用権限を外したチームのリンクも、その時点で使えなくなる)
+- 緊急停止(全チーム・データは残す): `supabase/ops/039_disable_share_links.sql`(共有用の関数6つの実行権限を外す。
+  リンクの閲覧・回答・発行がすぐに止まり、SCHEDULEの共有アイコンも消える)。再開は `supabase/ops/039_enable_share_links.sql`
+- 特定のチームのリンクだけを止める: `update schedule_shares set revoked_at = now() where team_id = '<team id>' and revoked_at is null;`
+  (無効化したリンクは再開できない。機能利用権限を外したチームのリンクも、その時点で使えなくなる)
 - 共有リンク経由の利用は匿名ユーザーを作らないため、管理ダッシュボードのDAU・WAU・MAUには含まれない
 
 ### 2-4. アプリの公開と初期設定

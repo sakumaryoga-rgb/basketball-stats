@@ -94,10 +94,23 @@ export function fetchSharedSchedule(playerId = null) {
   return sharedInFlight.get(key)
 }
 
+// 共有用の関数の結果(status)をエラーに変える。上限超過(rate_limited)だけは一時的なもの(54000: 入力を残して後で送り直す)、
+// それ以外(無効化・期限切れ・範囲外など)は送り直しても通らないもの(42501: 未送信の変更を破棄してDBの値に戻す)
+function shareStatusError(status) {
+  return Object.assign(new Error(`share_${status ?? 'invalid'}`), { code: status === 'rate_limited' ? '54000' : '42501', shareStatus: status })
+}
+
+async function callShareSave(fn, args) {
+  const { data, error } = await shareClient().rpc(fn, { p_token: shareToken, ...args })
+  if (error) throw error
+  if (data?.status !== 'ok') throw shareStatusError(data?.status)
+  return data
+}
+
 async function sharedMember(playerId) {
   const data = await fetchSharedSchedule(playerId)
   // リンクが無効になった(期限切れ・無効化など)場合は、権限のエラーとして扱う
-  if (data?.status !== 'ok') throw Object.assign(new Error(`share_${data?.status ?? 'invalid'}`), { code: '42501', shareStatus: data?.status })
+  if (data?.status !== 'ok') throw shareStatusError(data?.status)
   return data.member ?? { availability: [], attendance: [] }
 }
 
@@ -225,8 +238,7 @@ export async function saveAvailability(backend, teamId, changes) {
     }
     for (const [playerId, list] of byPlayer) {
       for (let i = 0; i < list.length; i += 62) {
-        const { error } = await shareClient().rpc('save_shared_availability', { p_token: shareToken, p_player_id: playerId, p_changes: list.slice(i, i + 62) })
-        if (error) throw error
+        await callShareSave('save_shared_availability', { p_player_id: playerId, p_changes: list.slice(i, i + 62) })
       }
     }
     return
@@ -318,8 +330,7 @@ export async function fetchAttendance(backend, teamId, events, rosterIds) {
 export async function saveAttendance(backend, teamId, event, playerId, response) {
   if (backend === 'share') {
     // schedule_key はサーバーが予定の行から作る
-    const { error } = await shareClient().rpc('save_shared_attendance', { p_token: shareToken, p_game_id: event.id, p_player_id: playerId, p_response: response })
-    if (error) throw error
+    await callShareSave('save_shared_attendance', { p_game_id: event.id, p_player_id: playerId, p_response: response })
     return
   }
   const row = { response, schedule_key: response ? scheduleKey(event) : null }

@@ -41,6 +41,7 @@ import { ScheduleDataNotice } from '@/components/schedule/ScheduleDataNotice'
 import { SaveIndicator } from '@/components/schedule/SaveIndicator'
 import { ScheduleShareSheet } from '@/components/schedule/ScheduleShareSheet'
 import { useShareAvailable } from '@/hooks/useShareAvailable'
+import { savedLinks } from '@/lib/scheduleShare'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { Button } from '@/components/ui/button'
 import { positionColor } from '@/lib/positionStyle'
@@ -124,6 +125,10 @@ export function PracticeSchedule({ teamId, teamName }) {
   const [create, setCreate] = useState(null) // { type: 'practice'|'shooting', defaults }
   const [shareInitial, setShareInitial] = useState(null) // 共有シートの初期値(開いている間だけ)
   const shareAvailable = useShareAvailable(detected, teamId, entitled)
+  // この端末に保存した共有リンクのURLのうち、有効期限を過ぎたものを消す
+  useEffect(() => {
+    savedLinks()
+  }, [])
 
   // 決済から戻った直後は、Webhookの反映まで利用状況を取り直す(最大約1分)
   const { refresh: refreshEntitlements } = entitlements

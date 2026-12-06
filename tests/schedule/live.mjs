@@ -36,7 +36,7 @@ const bits = (...h) => h.reduce((m, x) => m | (1 << x), 0)
 const FULL = (1 << 24) - 1
 
 // --- 通信を操作できる中継(ブラウザ → この中継 → PostgREST) ---
-const ctl = { writeDelays: [], failWrites: 0, getDelays: [], writes: [] }
+const ctl = { writeDelays: [], failWrites: 0, failPermanent: 0, getDelays: [], writes: [] }
 const isWrite = (req) => req.method !== 'GET' && /player_availability|practice_attendance/.test(req.url)
 const isScheduleGet = (req) => req.method === 'GET' && /player_availability|practice_attendance/.test(req.url)
 const proxy = http.createServer(async (req, res) => {
@@ -47,6 +47,13 @@ const proxy = http.createServer(async (req, res) => {
   if (isWrite(req)) {
     delay = ctl.writeDelays.length ? ctl.writeDelays.shift() : 0
     ctl.writes.push({ url: req.url, body: body.toString() })
+    if (ctl.failPermanent > 0) {
+      // 送り直しても通らない失敗(権限エラー)
+      ctl.failPermanent--
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: '42501', message: 'テスト用の権限エラー' }))
+      return
+    }
     if (ctl.failWrites > 0) {
       ctl.failWrites--
       await sleep(delay)
@@ -128,8 +135,9 @@ try {
   const a = await openDevice()
 
   // 0. 座標を指定したタッチ操作(DOM要素の指定ではなく、指が触れた位置で判定されること)
+  // ブロックの縦の位置は日の列の中での位置で比べる(日付の見出しの高さは、時刻未定の予定の表示などで変わるため)。
   // 終日ボタンは日付の見出し(スクロールしても上に固定)の中にあるため、縦の位置は比べない
-  const rects = () => a.evaluate((iso) => [...document.querySelectorAll(`[data-block^="${iso}|"], button[aria-label$="を終日参加可能にする"]`)].map((el) => { const g = document.querySelector('[data-testid="week-grid"]').getBoundingClientRect(); const r = el.getBoundingClientRect(); return [r.x - g.x, el.dataset.block ? r.y - g.y : 'sticky', r.width, r.height].map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(',') }), D)
+  const rects = () => a.evaluate((iso) => [...document.querySelectorAll(`[data-block^="${iso}|"], button[aria-label$="を終日参加可能にする"]`)].map((el) => { const g = document.querySelector('[data-testid="week-grid"]').getBoundingClientRect(); const c = el.parentElement.getBoundingClientRect(); const r = el.getBoundingClientRect(); return [r.x - g.x, el.dataset.block ? r.y - c.y : 'sticky', r.width, r.height].map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(',') }), D)
   // 横の隣の列(同じ週の前後の日)
   const nb = await a.evaluate((iso) => { const cols = [...document.querySelectorAll('[data-block$="|8"]')].map((el) => el.dataset.block.split('|')[0]); const i = cols.indexOf(iso); return cols[i + 1] ?? cols[i - 1] }, D)
   // この画面はbodyが縦スクロールする。測る前に、対象のブロックを画面の中央付近へ動かす(画面外の座標をタップしないように)
@@ -319,6 +327,26 @@ try {
   await a.getByRole('button', { name: /保存できませんでした/ }).tap()
   await saved(a)
   check('保存の失敗 → 再試行: 保存され、DBも一致', (await dbMask()) === FULL)
+
+  // 8b. 送り直しても通らない失敗(権限エラー): 入力を取り消してDBの値に戻し、エラーを表示する。その後の入力・オフライン時の再試行は従来どおり
+  const before8b = await dbMask()
+  ctl.failPermanent = 1
+  await block(a, 4).tap() // 8〜10時を解除(DBでは選択済み)
+  check('権限エラー: 押した瞬間は表示が変わる', !(await pressed(a, 4)))
+  await a.getByText('保存できませんでした').waitFor({ timeout: 10000 })
+  await sleep(300)
+  check('権限エラー: 入力を取り消してDBの値に戻し、エラーを表示する', (await pressed(a, 4)) && (await dbMask()) === before8b, { db: await dbMask() })
+  check('権限エラー: 送信待ちに残さない(再試行しても送らない)', await a.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('scheduleAvailabilityOutbox:v2') || '{}')).length === 0))
+  ctl.failWrites = 1 // 続けて一時的な失敗 → 入力は残り、再試行で保存される(既存の動き)
+  await block(a, 4).tap()
+  await a.getByRole('button', { name: /保存できませんでした/ }).waitFor({ timeout: 10000 })
+  await sleep(300)
+  check('権限エラーの後の一時的な失敗: 入力は残る(オフライン入力・再試行は従来どおり)', !(await pressed(a, 4)) && (await a.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('scheduleAvailabilityOutbox:v2') || '{}')).length === 1)))
+  await a.getByRole('button', { name: /保存できませんでした/ }).tap()
+  await saved(a)
+  check('再試行で保存される', (await dbMask()) === (before8b & ~bits(8, 9)), await dbMask())
+  await block(a, 4).tap() // 元に戻す
+  await saved(a); await sleep(300)
 
   // 9. 再読み込み後もDBと一致
   await a.reload()
