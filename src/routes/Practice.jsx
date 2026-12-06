@@ -1,61 +1,29 @@
 import { useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { CalendarClock, ChevronRight, Lock, Swords, Target, X } from 'lucide-react'
-import { useGames } from '@/hooks/useGames'
-import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
+import { CalendarClock, CalendarPlus, ChevronRight, Dumbbell, Lock, X } from 'lucide-react'
 import { PageHeader } from '@/components/fun/PageHeader'
 import { EmptyState } from '@/components/fun/EmptyState'
 import { LoadingState } from '@/components/fun/LoadingState'
-import { GameScoreCard } from '@/components/fun/GameScoreCard'
 import { PracticeHeatmap } from '@/components/fun/PracticeHeatmap'
-import { WinRing } from '@/components/fun/WinRing'
-import { DateTile } from '@/components/fun/DateTile'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
-import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
+import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
-import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
-import { formatEventTime, practiceDayAction, todayStr } from '@/lib/schedule'
+import { usePracticeSessions } from '@/hooks/usePracticeSessions'
+import { useAttendance } from '@/hooks/useAttendance'
+import { useLegacyAttendance } from '@/hooks/useLegacyAttendance'
+import { formatEventTime, practiceDayAction } from '@/lib/schedule'
+import { createPracticeSession, sessionAsEvent, sessionHeld, sessionPlace } from '@/lib/practiceSessions'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
+import { PracticeSessionCard } from '@/components/practice/PracticeSessionCard'
+import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
+import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatDate } from '@/lib/format'
-import { cn } from '@/lib/utils'
 
-// 一覧の行に重ねて表示する参加選手アイコンの最大数。これを超える分は「+N」で示す
-const MAX_VISIBLE_AVATARS = 3
-
-// 左のアイコンが一番上に来るよう(左→右で徐々に奥へ)重ねて表示する
-function ParticipantAvatars({ players }) {
-  if (players.length === 0) return null
-  const visible = players.slice(0, MAX_VISIBLE_AVATARS)
-  const overflow = players.length - visible.length
-
-  return (
-    <div className="flex items-center shrink-0">
-      {visible.map((p, i) => (
-        <Avatar
-          key={p.id}
-          size="sm"
-          className={cn('ring-2 ring-background', i > 0 && '-ml-2')}
-          style={{ zIndex: visible.length - i }}
-        >
-          <AvatarImage src={p.photo_url} alt={p.name} />
-          <AvatarFallback className="text-[10px]">{p.number ?? p.name?.[0] ?? '-'}</AvatarFallback>
-        </Avatar>
-      ))}
-      {overflow > 0 && (
-        <div
-          className="flex size-6 items-center justify-center rounded-full bg-muted text-[10px] text-muted-foreground ring-2 ring-background -ml-2"
-          style={{ zIndex: 0 }}
-        >
-          +{overflow}
-        </div>
-      )}
-    </div>
-  )
-}
+const PAGE = 10
 
 function SectionHeader({ icon: Icon, title, sub, children }) {
   return (
@@ -74,58 +42,59 @@ function SectionHeader({ icon: Icon, title, sub, children }) {
   )
 }
 
-// 成功率に応じてリングの色を変える(よく入った日は金色でちょっと特別感を出す)
-function ringColor(rate) {
-  if (rate == null) return 'var(--muted-foreground)'
-  if (rate >= 0.5) return 'var(--chart-3)'
-  if (rate >= 0.35) return 'var(--primary)'
-  return 'var(--secondary)'
-}
-
+// PRACTICE: 練習(親。開催日・場所・時刻)ごとに、その日のスクリメージ・シューティングの結果を並べる。
+// 練習を作成するときに入力するのは日付と場所(と任意の時刻)だけで、スクリメージ・シューティングは練習の画面から追加する。
+// 出欠は任意(スタッツの記録には使わない)。回答がある練習だけ、回答した人と回答を表示する
 export function Practice({ teamId }) {
   const location = useLocation()
   const navigate = useNavigate()
-  // スケジュール調整(有料拡張)を使えるチームだけ、カレンダーに参加可能人数を出す
+  // スケジュール調整(有料拡張)を使えるチームだけ、カレンダーに参加可能人数・出欠を出す
   const { backend: scheduleBackend } = useScheduleBackend()
   const { feature } = useEntitlements(teamId, scheduleBackend)
   const scheduleFeature = feature('schedule')
   const scheduleEntitled = !!scheduleFeature?.active
-  const { games: scrimmages, loading: scrimmagesLoading, createGame: createScrimmage } = useGames(teamId, 'practice')
-  const { games: shootingSessions, loading: shootingLoading, createGame: createShooting } = useGames(teamId, 'shooting')
-  const { players: allPlayers, addPlayer } = usePlayers(teamId)
-  // usePlayersは過去の試合のゲストも含むため、シューティングの選手選択や新しい試合の
-  // 初期ロスターにはチームの恒久的なロスターだけを渡す
+  const attendanceBackend = scheduleEntitled ? scheduleBackend : null
+  const { sessions, officialGames, loading, available, refresh } = usePracticeSessions(teamId)
+  const { players: allPlayers } = usePlayers(teamId)
   const players = useMemo(() => teamRoster(allPlayers), [allPlayers])
-  const [scrimmageLineupWarning, setScrimmageLineupWarning] = useState('')
-  // useGamesは日付の新しい順に返すため、先頭5件が直近のワークアウトになる。
-  // スケジュール画面で予定として作っただけの未来のシューティング(記録なし)は、予定なのでここには出さない
-  const heldShootingIds = useHeldSessions(shootingSessions)
-  const today = todayStr()
-  const recentShootingSessions = shootingSessions
-    .filter((s) => s.game_date <= today || heldShootingIds.has(s.id))
-    .slice(0, 5)
-  // 追加時に選んだだけの選手ではなく、実際にshooting_entriesへ記録がある選手だけを参加者とする
-  const summaryByGame = useShootingParticipants(recentShootingSessions.map((s) => s.id))
+  const practiceGames = useMemo(() => sessions.flatMap((s) => s.games), [sessions])
+  const heldIds = useHeldSessions(practiceGames)
+  const [shown, setShown] = useState(PAGE)
+  const visible = sessions.slice(0, shown)
+  const visibleGames = visible.flatMap((s) => s.games)
   const scrimmageScores = useTeamScoresByGame(
-    scrimmages.map((g) => g.id),
+    visibleGames.filter((g) => g.game_type === 'practice').map((g) => g.id),
     'player_practice_game_stats'
   )
-  const playersById = new Map(players.map((p) => [p.id, p]))
+  const shootingSummaries = useShootingParticipants(visibleGames.filter((g) => g.game_type === 'shooting').map((g) => g.id))
+  // 表示中の練習の出欠(回答した人がいる練習だけ表示する)
+  const visibleEvents = useMemo(() => visible.filter((s) => !s.virtual).map(sessionAsEvent), [visible])
+  const attendance = useAttendance(attendanceBackend, teamId, visibleEvents, players)
+  const legacyAttendance = useLegacyAttendance(attendanceBackend, teamId, visibleEvents, attendance.byEvent)
   // シューティング画面で「ワークアウトを完了する」を押した直後だけ表示する完了メッセージ
   const [flashMessage, setFlashMessage] = useState(location.state?.flashMessage ?? null)
-  // 同じ日に練習予定が複数あるとき、どの予定の出欠を入力するかを選ぶ
-  const [eventChoice, setEventChoice] = useState(null) // { date, events }
+  const [creating, setCreating] = useState(false)
+  // 同じ日に練習が複数あるとき、どの練習を開くかを選ぶ
+  const [dayChoice, setDayChoice] = useState(null) // { date, sessions }
 
-  // カレンダーの日付をタップしたとき(スケジュール調整を使えるチーム):
-  // 練習予定がある日 → その予定の出欠入力画面(複数あれば先に選ぶ)/ ない日 → メンバーを選んでからその日の参加可能時間の入力
+  function openSession(session) {
+    navigate(`/practice/sessions/${encodeURIComponent(session.id)}`)
+  }
+
+  // カレンダーの日付をタップしたとき:
+  //   スケジュール調整を使えるチーム: 練習がある日 → その練習の出欠入力 / ない日 → メンバーを選んでからその日の参加可能時間の入力
+  //   それ以外: 練習がある日 → その練習の画面 / ない日 → SCHEDULEの紹介
   function handleDayClick(date) {
-    if (!scheduleEntitled) {
-      navigate(`/practice/schedule?date=${date}`)
+    const daySessions = sessions.filter((s) => s.session_date === date)
+    if (scheduleEntitled) {
+      const action = practiceDayAction(date, daySessions.filter((s) => !s.virtual).map(sessionAsEvent))
+      if (action.type === 'choose') setDayChoice({ date, sessions: daySessions, schedule: true })
+      else navigate(action.url)
       return
     }
-    const action = practiceDayAction(date, [...scrimmages, ...shootingSessions])
-    if (action.type === 'choose') setEventChoice({ date, events: action.events })
-    else navigate(action.url)
+    if (daySessions.length === 1) openSession(daySessions[0])
+    else if (daySessions.length > 1) setDayChoice({ date, sessions: daySessions, schedule: false })
+    else navigate(`/practice/schedule?date=${date}`)
   }
 
   return (
@@ -147,36 +116,37 @@ export function Practice({ teamId }) {
       </div>
 
       <PracticeHeatmap
-        sessions={[...scrimmages, ...shootingSessions]}
+        sessions={sessions}
+        officialGames={officialGames}
+        heldIds={heldIds}
         teamId={teamId}
         roster={players}
-        availabilityBackend={scheduleEntitled ? scheduleBackend : null}
+        availabilityBackend={attendanceBackend}
         onDayClick={handleDayClick}
       />
 
-      <Dialog open={!!eventChoice} onOpenChange={(next) => !next && setEventChoice(null)}>
+      <Dialog open={!!dayChoice} onOpenChange={(next) => !next && setDayChoice(null)}>
         <DialogContent>
-          {eventChoice && (
+          {dayChoice && (
             <>
               <DialogHeader>
-                <DialogTitle>{formatDate(eventChoice.date)} の練習予定</DialogTitle>
-                <DialogDescription>出欠を入力する予定を選んでください</DialogDescription>
+                <DialogTitle>{formatDate(dayChoice.date)} の練習</DialogTitle>
+                <DialogDescription>{dayChoice.schedule ? '出欠を入力する練習を選んでください' : '開く練習を選んでください'}</DialogDescription>
               </DialogHeader>
               <ul className="flex flex-col gap-2">
-                {eventChoice.events.map((e) => (
-                  <li key={e.id}>
+                {dayChoice.sessions.map((s) => (
+                  <li key={s.id}>
                     <button
                       type="button"
-                      onClick={() => navigate(`/practice/schedule?date=${eventChoice.date}&event=${e.id}`)}
+                      onClick={() => (dayChoice.schedule && !s.virtual ? navigate(`/practice/schedule?date=${dayChoice.date}&event=${s.id}`) : openSession(s))}
                       className="press flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-left hover:bg-muted"
                     >
-                      <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg text-white', e.game_type === 'shooting' ? 'bg-[oklch(0.5_0.11_75)]' : 'bg-primary')}>
-                        {e.game_type === 'shooting' ? <Target className="size-4" /> : <Swords className="size-4" />}
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-white">
+                        <Dumbbell className="size-4" />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">{e.game_type === 'shooting' ? 'SHOOTING' : 'SCRIMMAGE'}</span>
-                        <span className="block truncate font-bold tabular-nums">{formatEventTime(e)}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{e.location || e.opponent_name || '場所未定'}</span>
+                        <span className="block truncate font-bold tabular-nums">{formatEventTime(s)}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{sessionPlace(s) || '場所未定'}</span>
                       </span>
                       <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
                     </button>
@@ -218,94 +188,57 @@ export function Practice({ teamId }) {
       )}
 
       <div className="flex flex-col gap-3">
-        <SectionHeader icon={Swords} title="SCRIMMAGE" sub="スクリメージ">
-          <CreateScrimmageDialog teamId={teamId} createGame={createScrimmage} players={players} addPlayer={addPlayer} onLineupWarning={setScrimmageLineupWarning} />
+        <SectionHeader icon={Dumbbell} title="PRACTICE" sub="練習(スクリメージ・シューティング)">
+          <Button size="sm" onClick={() => setCreating(true)} disabled={available === false}>
+            <CalendarPlus className="size-4" />
+            練習を作成
+          </Button>
         </SectionHeader>
-        {scrimmageLineupWarning && (
-          <p className="rounded-xl bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive">{scrimmageLineupWarning}</p>
+        {available === false && (
+          <p className="rounded-xl border border-dashed px-3 py-2 text-xs text-muted-foreground" data-testid="sessions-unavailable">
+            練習の作成・日付や場所の変更は、データベースの更新(Migration 040)の適用後に使えます。表示中の練習は、これまでの記録を開催日ごとにまとめたものです。
+          </p>
         )}
-        {scrimmages.length === 0 && scrimmagesLoading ? (
+        {loading && sessions.length === 0 ? (
           <LoadingState />
-        ) : scrimmages.length === 0 ? (
-          <EmptyState title="まだスクリメージが登録されていません" description="紅白戦や練習試合もGAME同様に記録できます" />
+        ) : sessions.length === 0 ? (
+          <EmptyState title="まだ練習が登録されていません" description="日付と場所を決めて練習を作成し、その中でスクリメージやシューティングを記録しよう" />
         ) : (
-          <ul className="flex flex-col gap-2">
-            {scrimmages.map((game, i) => (
-              <li key={game.id}>
-                <GameScoreCard
-                  game={game}
-                  teamScore={scrimmageScores[game.id]}
-                  to={`/games/${game.id}`}
-                  title={game.opponent_name ? `vs ${game.opponent_name}` : 'スクリメージ'}
-                  index={i}
-                />
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="flex flex-col gap-2.5">
+              {visible.map((s, i) => (
+                <li key={s.id}>
+                  <PracticeSessionCard
+                    session={s}
+                    index={i}
+                    held={sessionHeld(s, heldIds)}
+                    scores={scrimmageScores}
+                    shootingSummaries={shootingSummaries}
+                    roster={players}
+                    responses={s.virtual ? null : attendance.byEvent.get(s.id)}
+                    legacy={s.virtual ? null : legacyAttendance.get(s.id)}
+                  />
+                </li>
+              ))}
+            </ul>
+            {sessions.length > shown && (
+              <Button variant="outline" className="h-11 rounded-xl" onClick={() => setShown((n) => n + PAGE)}>
+                さらに表示
+              </Button>
+            )}
+          </>
         )}
       </div>
 
-      <div className="flex flex-col gap-3">
-        <SectionHeader icon={Target} title="SHOOTING" sub="シューティング(直近5件)">
-          <CreateShootingDialog teamId={teamId} createGame={createShooting} players={players} />
-        </SectionHeader>
-        {recentShootingSessions.length === 0 && shootingLoading ? (
-          <LoadingState />
-        ) : recentShootingSessions.length === 0 ? (
-          <EmptyState title="まだシューティング記録がありません" description="コートをタップしてゾーンごとの成功数を記録しよう" />
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {recentShootingSessions.map((session, i) => {
-              const summary = summaryByGame[session.id]
-              const participants = (summary?.participants ?? []).map((id) => playersById.get(id)).filter(Boolean)
-              const rate = summary?.attempts ? summary.makes / summary.attempts : null
-              return (
-                <li key={session.id}>
-                  <Link
-                    to={`/shooting/${session.id}`}
-                    className="press animate-rise-in flex items-center gap-3 rounded-xl border bg-card p-2.5 shadow-xs hover:shadow-md"
-                    style={{ '--i': i }}
-                  >
-                    <DateTile date={session.game_date} />
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium truncate">{session.opponent_name || 'シューティング'}</p>
-                      {(session.start_time || session.location) && (
-                        <p className="truncate text-[11px] text-muted-foreground tabular-nums">
-                          {session.start_time ? formatEventTime(session) : ''}
-                          {session.start_time && session.location ? ' ・ ' : ''}
-                          {session.location ?? ''}
-                        </p>
-                      )}
-                      <p className="text-xs text-muted-foreground tabular-nums">
-                        {summary?.attempts ? (
-                          <>
-                            <span className="font-heading text-sm text-foreground">{summary.makes}</span>
-                            <span className="mx-0.5">/</span>
-                            {summary.attempts} 本成功
-                          </>
-                        ) : (
-                          'まだ記録がありません'
-                        )}
-                      </p>
-                      <div className="mt-1.5">
-                        <ParticipantAvatars players={participants} />
-                      </div>
-                    </div>
-                    <WinRing value={rate} size={52} stroke={5} color={ringColor(rate)} track="var(--foreground)">
-                      <span className="font-heading text-sm tabular-nums">
-                        {rate == null ? '-' : Math.round(rate * 100)}
-                        {rate != null && <span className="text-[8px]">%</span>}
-                      </span>
-                      <span className="font-heading text-[7px] tracking-widest text-muted-foreground">FG</span>
-                    </WinRing>
-                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                  </Link>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
+      <PracticeSessionSheet
+        open={creating}
+        onOpenChange={setCreating}
+        onSave={async (form) => {
+          const session = await createPracticeSession(teamId, form)
+          await refresh()
+          openSession(session)
+        }}
+      />
     </div>
   )
 }

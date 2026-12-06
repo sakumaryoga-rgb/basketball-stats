@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ChevronLeft, Share2, ChevronRight, CloudOff, Loader2, MapPin, Plus, Users, UserRound } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
-import { useGames } from '@/hooks/useGames'
 import { teamRoster } from '@/lib/roster'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements, writeDemoPlan } from '@/hooks/useEntitlements'
@@ -11,6 +10,7 @@ import { PaidFeatureIntro, EntitlementNote } from '@/components/billing/PaidFeat
 import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { useAttendance } from '@/hooks/useAttendance'
+import { useLegacyAttendance } from '@/hooks/useLegacyAttendance'
 import { useScheduleMember } from '@/hooks/useScheduleMember'
 import { subscribeSchedule } from '@/lib/scheduleApi'
 import {
@@ -42,7 +42,8 @@ import { SaveIndicator } from '@/components/schedule/SaveIndicator'
 import { ScheduleShareSheet } from '@/components/schedule/ScheduleShareSheet'
 import { useShareAvailable } from '@/hooks/useShareAvailable'
 import { savedLinks } from '@/lib/scheduleShare'
-import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
+import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
+import { createPracticeSession } from '@/lib/practiceSessions'
 import { Button } from '@/components/ui/button'
 import { positionColor } from '@/lib/positionStyle'
 import { cn } from '@/lib/utils'
@@ -101,28 +102,27 @@ export function PracticeSchedule({ teamId, teamName }) {
     setReadOnlyNotice('Preview版では、開発・テスト専用チーム以外のスケジュールは変更できません(閲覧のみ)')
     return true
   }
-  const { players, addPlayer } = usePlayers(teamId)
+  const { players } = usePlayers(teamId)
   const roster = useMemo(() => teamRoster(players), [players])
   const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
   const { member, select: selectMember } = useScheduleMember(teamId, roster)
   const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
   const { events, error: eventsError, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
   const attendance = useAttendance(backend, teamId, events, roster)
+  const legacyAttendance = useLegacyAttendance(backend, teamId, events, attendance.byEvent)
   const loadFailed = !!(availability.loadError || eventsError || attendance.error)
   function reloadAll() {
     availability.refresh()
     refreshEvents()
     attendance.refresh()
   }
-  const { createGame: createScrimmage } = useGames(teamId, 'practice')
-  const { createGame: createShooting } = useGames(teamId, 'shooting')
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [openEventId, setOpenEventId] = useState(null)
   const [dayMenu, setDayMenu] = useState(null) // 1日分の入力画面を開いている日付
   const [pendingDayInput, setPendingDayInput] = useState(null) // メンバーを選んだ後に入力画面を開く日付
   const [selectedCell, setSelectedCell] = useState(null)
-  const [create, setCreate] = useState(null) // { type: 'practice'|'shooting', defaults }
+  const [create, setCreate] = useState(null) // 練習の作成({ defaults: 日付・時刻 })
   const [shareInitial, setShareInitial] = useState(null) // 共有シートの初期値(開いている間だけ)
   const shareAvailable = useShareAvailable(detected, teamId, entitled)
   // この端末に保存した共有リンクのURLのうち、有効期限を過ぎたものを消す
@@ -474,19 +474,14 @@ export function PracticeSchedule({ teamId, teamName }) {
             <p className="text-xs font-bold text-muted-foreground">未入力</p>
             <PlayerChips players={atHour.unset} />
           </div>
-          <div className="grid grid-cols-2 gap-2 border-t pt-3">
-            {[
-              { type: 'practice', label: 'スクリメージ' },
-              { type: 'shooting', label: 'シューティング' },
-            ].map((t) => (
+          {backend === 'supabase' && (
+            <div className="border-t pt-3">
               <Button
-                key={t.type}
                 variant="outline"
-                className="h-11 rounded-xl text-xs"
+                className="h-11 w-full rounded-xl text-xs"
                 onClick={() =>
                   !blockedInPreview() &&
                   setCreate({
-                    type: t.type,
                     defaults: {
                       date: activeCell.date,
                       start: `${String(activeCell.hour).padStart(2, '0')}:00`,
@@ -496,10 +491,10 @@ export function PracticeSchedule({ teamId, teamName }) {
                 }
               >
                 <Plus className="size-4" />
-                この時間に{t.label}
+                この時間に練習を作成
               </Button>
-            ))}
-          </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -529,7 +524,7 @@ export function PracticeSchedule({ teamId, teamName }) {
                     <span
                       className={cn(
                         'flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5 text-white',
-                        e.game_type === 'shooting' ? 'bg-[oklch(0.5_0.11_75)]' : 'bg-primary'
+                        'bg-primary'
                       )}
                     >
                       <span className="text-[10px] font-bold leading-none">{DAY_LABELS[parseLocalDate(e.game_date).getDay()]}</span>
@@ -537,7 +532,7 @@ export function PracticeSchedule({ teamId, teamName }) {
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
-                        {e.game_type === 'shooting' ? 'SHOOTING' : 'SCRIMMAGE'}
+                        PRACTICE
                       </span>
                       <span className="block truncate font-bold tabular-nums">{formatEventTime(e)}</span>
                       <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
@@ -603,6 +598,7 @@ export function PracticeSchedule({ teamId, teamName }) {
         roster={roster}
         masksByPlayer={availability.byDate.get(openEvent?.game_date) ?? new Map()}
         responses={attendance.byEvent.get(openEventId) ?? new Map()}
+        legacy={legacyAttendance.get(openEventId)}
         member={member}
         onRespond={(...args) => (blockedInPreview() ? false : attendance.respond(...args))}
         onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event.id, patch))}
@@ -647,28 +643,15 @@ export function PracticeSchedule({ teamId, teamName }) {
         saveIndicator={<SaveIndicator state={availability.saveState} message={availability.saveError} onRetry={availability.retry} />}
       />
 
-      {create?.type === 'practice' && (
-        <CreateScrimmageDialog
-          teamId={teamId}
-          createGame={createScrimmage}
-          players={roster}
-          addPlayer={addPlayer}
+      {create && (
+        <PracticeSessionSheet
           open
           onOpenChange={(next) => !next && setCreate(null)}
           defaults={create.defaults}
-          onCreated={() => refreshEvents()}
-        />
-      )}
-      {create?.type === 'shooting' && (
-        <CreateShootingDialog
-          teamId={teamId}
-          createGame={createShooting}
-          players={roster}
-          open
-          planned
-          onOpenChange={(next) => !next && setCreate(null)}
-          defaults={create.defaults}
-          onCreated={() => refreshEvents()}
+          onSave={async (form) => {
+            await createPracticeSession(teamId, form)
+            await refreshEvents()
+          }}
         />
       )}
     </div>

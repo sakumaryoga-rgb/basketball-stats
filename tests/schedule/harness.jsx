@@ -24,7 +24,7 @@ const roster = [
 const crowd = Array.from({ length: 120 }, (_, i) => `c${i}`)
 const events = [
   { id: 'e1', game_date: '2026-12-09', game_type: 'practice', start_time: '18:00:00', end_time: '20:00:00', location: '区民体育館', opponent_name: '紅白戦' },
-  { id: 'e2', game_date: '2026-12-09', game_type: 'shooting', start_time: '19:00:00', end_time: '21:00:00', location: '第二体育館', opponent_name: null },
+  { id: 'e2', game_date: '2026-12-09', game_type: 'practice', start_time: '19:00:00', end_time: '21:00:00', location: '第二体育館', opponent_name: null },
   { id: 'e3', game_date: '2026-12-10', game_type: 'practice', start_time: null, end_time: null, location: null, opponent_name: '時間未定の練習' },
 ]
 

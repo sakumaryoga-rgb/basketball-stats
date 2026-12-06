@@ -8,6 +8,7 @@
 // Productionでは、エラーやmigration未適用でも絶対にデモモードへ切り替えない(実データとダミーの混同を防ぐ)。
 import { supabase } from '@/supabaseClient'
 import { shareClient } from '@/lib/shareClient'
+import { sessionAsEvent } from '@/lib/practiceSessions'
 import { FULL_MASK, addDays, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
 
 const DEMO_FORCE_KEY = 'scheduleDemoForced'
@@ -47,12 +48,14 @@ export function detectScheduleBackend({ retry = false } = {}) {
     backendPromise = (async () => {
       if (demoForced()) return 'demo'
       try {
-        const [a, g] = await Promise.all([
+        // 練習(親)と練習単位の出欠(migration 040)も必要。未適用の本番DBにつながるPreviewではデモで確認する
+        const [a, g, s] = await Promise.all([
           supabase.from('player_availability').select('player_id').limit(1),
           supabase.from('games').select('start_time').limit(1),
+          supabase.from('practice_session_attendance').select('session_id').limit(1),
         ])
-        if (isMissingRelation(a.error) || isMissingRelation(g.error)) return demoAllowed() ? 'demo' : 'missing'
-        if (a.error || g.error) return 'error'
+        if (isMissingRelation(a.error) || isMissingRelation(g.error) || isMissingRelation(s.error)) return demoAllowed() ? 'demo' : 'missing'
+        if (a.error || g.error || s.error) return 'error'
         return 'supabase'
       } catch {
         return 'error'
@@ -166,11 +169,12 @@ function seededMask(playerId, date) {
 
 function demoEvents(teamId) {
   const week = weekStartOf(todayStr())
+  // 練習(親)のダミー
   const base = [
-    { id: 'demo-1', game_type: 'practice', opponent_name: '紅白戦', game_date: addDays(week, 3), start_time: '19:00', end_time: '21:00', location: '区民体育館' },
-    { id: 'demo-2', game_type: 'shooting', opponent_name: '朝練シュート', game_date: addDays(week, 6), start_time: '09:00', end_time: '11:00', location: '第二小学校 体育館' },
-    { id: 'demo-3', game_type: 'practice', opponent_name: '練習試合', game_date: addDays(week, 9), start_time: '18:00', end_time: '20:30', location: '総合体育館 サブアリーナ' },
-    { id: 'demo-4', game_type: 'shooting', opponent_name: null, game_date: addDays(week, 12), start_time: null, end_time: null, location: null },
+    { id: 'demo-1', game_type: 'practice', opponent_name: null, game_date: addDays(week, 3), start_time: '19:00', end_time: '21:00', location: '区民体育館' },
+    { id: 'demo-2', game_type: 'practice', opponent_name: null, game_date: addDays(week, 6), start_time: '09:00', end_time: '11:00', location: '第二小学校 体育館' },
+    { id: 'demo-3', game_type: 'practice', opponent_name: null, game_date: addDays(week, 9), start_time: '18:00', end_time: '20:30', location: '総合体育館 サブアリーナ' },
+    { id: 'demo-4', game_type: 'practice', opponent_name: null, game_date: addDays(week, 12), start_time: null, end_time: null, location: null },
   ]
   const overrides = loadDemo(teamId).events
   return base.map((e) => ({ ...e, team_id: teamId, demo: true, status: 'scheduled', ...(overrides[e.id] ?? {}) }))
@@ -257,22 +261,20 @@ export async function saveAvailability(backend, teamId, changes) {
 
 // --- 練習予定(スクリメージ・シューティング) ---
 
+// 練習予定 = 練習(親。migration 040 の practice_sessions)。これまでの予定と同じ形({ id, game_type, game_date, start_time, end_time, location })で返す。
+// デモモードでは本番のデータを読まず、ダミーの練習だけを表示する
 export async function fetchPracticeEvents(backend, teamId, from, to) {
-  const { data, error } = await supabase
-    .from('games')
-    .select('*')
-    .eq('team_id', teamId)
-    .in('game_type', ['practice', 'shooting'])
-    .gte('game_date', from)
-    .lte('game_date', to)
-  if (error) throw error
-  let events = data ?? []
   if (backend === 'demo') {
-    const overrides = loadDemo(teamId).events
-    events = events.map((e) => ({ ...e, ...(overrides[e.id] ?? {}) }))
-    events = [...events, ...demoEvents(teamId)].filter((e) => e.game_date >= from && e.game_date <= to)
+    return demoEvents(teamId).filter((e) => e.game_date >= from && e.game_date <= to)
   }
-  return events
+  const { data, error } = await supabase
+    .from('practice_sessions')
+    .select('id, team_id, session_date, start_time, end_time, location')
+    .eq('team_id', teamId)
+    .gte('session_date', from)
+    .lte('session_date', to)
+  if (error) throw error
+  return (data ?? []).map(sessionAsEvent)
 }
 
 // 開催日・時刻・場所の変更。デモモードでは本番の試合データを書き換えず、この端末にだけ保存する
@@ -283,7 +285,13 @@ export async function updatePracticeEvent(backend, teamId, eventId, patch) {
     saveDemo(teamId, data)
     return
   }
-  const { error } = await supabase.from('games').update(patch).eq('id', eventId).eq('team_id', teamId)
+  // 練習(親)の開催日・時刻・場所を変える(開催日を変えると、その練習のスクリメージ・シューティングの開催日もDBで合わせる)
+  const row = {}
+  if ('game_date' in patch) row.session_date = patch.game_date
+  if ('start_time' in patch) row.start_time = patch.start_time
+  if ('end_time' in patch) row.end_time = patch.end_time
+  if ('location' in patch) row.location = patch.location
+  const { error } = await supabase.from('practice_sessions').update(row).eq('id', eventId).eq('team_id', teamId)
   if (error) throw error
 }
 
@@ -314,17 +322,41 @@ export async function fetchAttendance(backend, teamId, events, rosterIds) {
     }
     return rows
   }
+  // 練習単位の出欠(migration 040)。予定のIDは練習(親)のID。これまでと同じく game_id として返す
   return fetchAllPages((rangeFrom, rangeTo) =>
     supabase
-      .from('practice_attendance')
-      .select('game_id, player_id, response, schedule_key')
+      .from('practice_session_attendance')
+      .select('game_id:session_id, player_id, response, schedule_key')
       .eq('team_id', teamId)
-      .in('game_id', ids)
+      .in('session_id', ids)
       .not('response', 'is', null)
-      .order('game_id')
+      .order('session_id')
       .order('player_id')
       .range(rangeFrom, rangeTo)
   )
+}
+
+// 練習単位にまとめる前の出欠のうち、同じ練習のスクリメージ・シューティングで回答が分かれていたもの(migration 040 で練習単位にしなかった回答)。
+// 練習単位の回答がない選手の分だけを返す。戻り値: Map(sessionId -> Map(playerId -> [{ game_id, game_type, opponent_name, response }]))
+export async function fetchLegacyAttendance(backend, teamId, sessionIds, answeredBySession = new Map()) {
+  const result = new Map()
+  if (backend !== 'supabase' || sessionIds.length === 0) return result
+  const { data, error } = await supabase
+    .from('practice_attendance')
+    .select('game_id, player_id, response, games!inner(practice_session_id, game_type, opponent_name)')
+    .eq('team_id', teamId)
+    .in('games.practice_session_id', sessionIds)
+    .not('response', 'is', null)
+  if (error) throw error
+  for (const r of data ?? []) {
+    const sessionId = r.games.practice_session_id
+    if (answeredBySession.get(sessionId)?.has(r.player_id)) continue
+    if (!result.has(sessionId)) result.set(sessionId, new Map())
+    const byPlayer = result.get(sessionId)
+    if (!byPlayer.has(r.player_id)) byPlayer.set(r.player_id, [])
+    byPlayer.get(r.player_id).push({ game_id: r.game_id, game_type: r.games.game_type, opponent_name: r.games.opponent_name, response: r.response })
+  }
+  return result
 }
 
 export async function saveAttendance(backend, teamId, event, playerId, response) {
@@ -342,8 +374,8 @@ export async function saveAttendance(backend, teamId, event, playerId, response)
     return
   }
   const { error } = await supabase
-    .from('practice_attendance')
-    .upsert({ team_id: teamId, game_id: event.id, player_id: playerId, ...row }, { onConflict: 'game_id,player_id' })
+    .from('practice_session_attendance')
+    .upsert({ team_id: teamId, session_id: event.id, player_id: playerId, ...row }, { onConflict: 'session_id,player_id' })
   if (error) throw error
 }
 

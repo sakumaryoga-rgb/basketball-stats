@@ -103,7 +103,10 @@ check('共有: リンクの有効期限は終了日と回答期限の遅い方�
 check('共有: 場所の前後の全角スペースは、出欠の照合に使う schedule_key から取り除く(DBと同じ)', S.scheduleKey({ game_date: '2026-12-09', start_time: '10:00:00', end_time: '12:00:00', location: '\u3000区民体育館\u3000' }) === '2026-12-09|10:00|12:00|区民体育館')
 const shareEvents = [{ id: 'e1', game_type: 'practice', game_date: '2026-12-13', start_time: '19:00:00', end_time: '21:00:00', location: '高円寺体育館' }, { id: 'e2', game_type: 'shooting', game_date: '2026-12-20', start_time: '17:00', end_time: '19:00', location: null }]
 const m1 = H.buildShareMessage({ teamName: 'WEST PALACE', kinds: ['events'], start: '2026-12-01', end: '2026-12-31', title: '12月', events: shareEvents, url: 'https://x/s#t' })
-check('共有メッセージ: 練習予定', m1 === '【WEST PALACE｜12月の練習予定】\n\n12/13(日)19:00〜21:00\nSCRIMMAGE\n高円寺体育館\n\n12/20(日)17:00〜19:00\nSHOOTING\n\n練習予定の確認をお願いします。\n\nhttps://x/s#t', m1)
+check('共有メッセージ: 練習予定(以前の閲覧専用リンクの文面。練習(親)単位なので種類の行はない)', m1 === '【WEST PALACE｜12月の練習予定】\n\n12/13(日)19:00〜21:00\n高円寺体育館\n\n12/20(日)17:00〜19:00\n\n練習予定の確認をお願いします。\n\nhttps://x/s#t', m1)
+check('共有内容の選択肢は「参加可能時間」「出欠回答」の2つ', JSON.stringify(H.SHARE_KINDS.map((k) => k.label)) === JSON.stringify(['参加可能時間', '出欠回答']) && H.KIND_LABELS.events === '練習予定')
+const m5 = H.buildShareMessage({ teamName: 'T', kinds: ['attendance'], start: '2026-12-06', end: '2026-12-12', title: '今週', events: shareEvents, url: 'u' })
+check('共有メッセージ: 出欠回答では、対象の練習予定の日付・時間・場所を載せる', m5.includes('12/13(日)19:00〜21:00\n高円寺体育館') && m5.includes('練習の出欠の回答をお願いします。'), m5)
 const m2 = H.buildShareMessage({ teamName: 'WEST PALACE', kinds: ['availability'], start: '2026-12-06', end: '2026-12-12', title: '今週', url: 'https://x/s#t' })
 check('共有メッセージ: 参加可能時間の入力依頼', m2 === '【WEST PALACE｜今週のスケジュール確認】\n\n対象期間:12/6〜12/12\n\n参加できる時間帯の入力をお願いします。\n\nhttps://x/s#t', m2)
 const m3 = H.buildShareMessage({ teamName: 'T', kinds: ['availability', 'attendance'], start: '2026-12-06', end: '2026-12-12', title: '', events: [shareEvents[0]], deadline: '2026-12-10' })

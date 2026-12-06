@@ -740,7 +740,9 @@ export function GameDetail({ teamId }) {
   }
 
   // 公式試合は大会(tournament)配下の試合一覧に、スクリメージはPRACTICE一覧に戻る
-  const listPath = game.game_type === 'official' ? `/games/t/${game.tournament_id}` : '/practice'
+  // スクリメージは、その練習(親)の画面へ戻る(練習が未設定のときはPRACTICEへ)
+  const listPath =
+    game.game_type === 'official' ? `/games/t/${game.tournament_id}` : game.practice_session_id ? `/practice/sessions/${game.practice_session_id}` : '/practice'
 
   async function handleConfirmDelete() {
     await deleteGame(game.id)

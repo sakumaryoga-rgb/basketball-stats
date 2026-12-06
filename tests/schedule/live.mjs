@@ -37,8 +37,8 @@ const FULL = (1 << 24) - 1
 
 // --- 通信を操作できる中継(ブラウザ → この中継 → PostgREST) ---
 const ctl = { writeDelays: [], failWrites: 0, failPermanent: 0, getDelays: [], writes: [] }
-const isWrite = (req) => req.method !== 'GET' && /player_availability|practice_attendance/.test(req.url)
-const isScheduleGet = (req) => req.method === 'GET' && /player_availability|practice_attendance/.test(req.url)
+const isWrite = (req) => req.method !== 'GET' && /player_availability|practice_session_attendance/.test(req.url)
+const isScheduleGet = (req) => req.method === 'GET' && /player_availability|practice_session_attendance/.test(req.url)
 const proxy = http.createServer(async (req, res) => {
   const chunks = []
   for await (const c of req) chunks.push(c)
@@ -84,11 +84,14 @@ const today = new Date()
 const D = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
 await rest('/team_feature_grants', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, feature_key: 'schedule', grant_type: 'developer', reason: '入力テスト' }]) })
 await rest(`/player_availability?team_id=eq.${TEAM}`, { method: 'DELETE' })
-await rest(`/practice_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
+await rest(`/practice_session_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
 await rest(`/games?team_id=eq.${TEAM}&opponent_name=like.live*`, { method: 'DELETE' })
 const game = (await rest('/games', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, game_type: 'practice', opponent_name: 'live練習', game_date: D, status: 'scheduled', start_time: '06:00', end_time: '07:00' }]) })).data[0]
 const dbMask = async () => (await rest(`/player_availability?select=hour_mask&player_id=eq.${P1}&date=eq.${D}`)).data[0]?.hour_mask ?? null
-const dbResponse = async () => (await rest(`/practice_attendance?select=response&game_id=eq.${game.id}&player_id=eq.${P1}`)).data[0]?.response ?? null
+// スクリメージは同じ日の練習(親)にまとまる(DBのトリガー)。出欠・予定は練習単位なので、練習の時刻を設定する
+const sessionId = game.practice_session_id
+await rest(`/practice_sessions?id=eq.${sessionId}`, { method: 'PATCH', body: JSON.stringify({ start_time: '06:00', end_time: '07:00', location: null }) })
+const dbResponse = async () => (await rest(`/practice_session_attendance?select=response&session_id=eq.${sessionId}&player_id=eq.${P1}`)).data[0]?.response ?? null
 
 const envDir = mkdtempSync(path.join(tmpdir(), 'live-env-'))
 writeFileSync(path.join(envDir, '.env'), `VITE_SUPABASE_URL=http://localhost:5313\nVITE_SUPABASE_ANON_KEY=${USER}\n`)
@@ -363,7 +366,7 @@ try {
   check('複数端末: もう一方の端末で解除したブロックが反映される', !(await pressed(a, 5)) && (await dbMask()) === (FULL & ~bits(10, 11)))
 
   // ===== 出欠(参加・未定・不参加) =====
-  await a.getByRole('button', { name: /SCRIM 06:00〜07:00/ }).tap()
+  await a.getByRole('button', { name: /練習 06:00〜07:00/ }).tap()
   const dialog = a.getByRole('dialog')
   await dialog.getByTestId('event-sheet-member').waitFor()
   const btn = (label) => dialog.getByRole('button', { name: `A選手: ${label}` })

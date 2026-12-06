@@ -62,9 +62,18 @@ async function createWithTimes(createGame, teamId, { opponentName, place }) {
   return game
 }
 
+// 練習(親)の中に作る。開催日・場所・時刻は練習のものを使うため、ここでは入力しない。
+// 仮の練習(migration 040 の適用前)では、その日の日付で従来どおり作る
+function createInSession(createGame, session, { opponentName, type }) {
+  return session.virtual
+    ? createGame({ opponentName, gameDate: session.session_date, type })
+    : createGame({ opponentName, gameDate: session.session_date, practiceSessionId: session.id, type })
+}
+
+// session を渡すと、その練習の中に作る(開催日・場所の入力欄は出さない)。
 // open/onOpenChangeを渡すと外から開閉できる(スケジュール画面から日時を入れた状態で開く)。
 // 渡さない場合は従来どおり「スクリメージを追加」ボタンを表示する
-export function CreateScrimmageDialog({ teamId, createGame, players, addPlayer, onLineupWarning, open: openProp, onOpenChange, defaults, onCreated }) {
+export function CreateScrimmageDialog({ teamId, createGame, players, addPlayer, onLineupWarning, open: openProp, onOpenChange, defaults, onCreated, session }) {
   const [openState, setOpenState] = useState(false)
   const controlled = openProp !== undefined
   const open = controlled ? openProp : openState
@@ -104,7 +113,7 @@ export function CreateScrimmageDialog({ teamId, createGame, players, addPlayer, 
       setError(draft.startersError)
       return
     }
-    const timeError = validateTimes(place.start, place.end)
+    const timeError = session ? null : validateTimes(place.start, place.end)
     if (timeError) {
       setError(timeError)
       return
@@ -112,7 +121,9 @@ export function CreateScrimmageDialog({ teamId, createGame, players, addPlayer, 
     setSaving(true)
     setError('')
     try {
-      const game = await createWithTimes(createGame, teamId, { opponentName, place })
+      const game = session
+        ? await createInSession(createGame, session, { opponentName, type: 'practice' })
+        : await createWithTimes(createGame, teamId, { opponentName, place })
       // 作成画面で追加したゲストの登録と、変更したSTARTING FIVEの反映
       const warning = await finishGameSetup({
         gameId: game.id,
@@ -162,9 +173,11 @@ export function CreateScrimmageDialog({ teamId, createGame, players, addPlayer, 
             placeholder="例: 紅白戦"
           />
         </SetupSection>
-        <SetupSection icon={CalendarDays} title="DATE & PLACE" sub="時刻を入れると練習スケジュールの週間表示にも表示されます">
-          <DatePlaceFields idPrefix="scrimmage" value={place} onChange={setPlace} />
-        </SetupSection>
+        {!session && (
+          <SetupSection icon={CalendarDays} title="DATE & PLACE" sub="時刻を入れると練習スケジュールの週間表示にも表示されます">
+            <DatePlaceFields idPrefix="scrimmage" value={place} onChange={setPlace} />
+          </SetupSection>
+        )}
         <SetupSection icon={Shirt} title="LINEUP" sub="このスクリメージのSTARTING FIVE(PLAYERSタブの設定が初期値)とゲスト">
           <LineupEditor players={draft.editorPlayers} value={draft.lineup} onChange={draft.setLineupDraft} scrollRef={bodyRef} />
           <GuestDraftField guests={draft.draftGuests} onAdd={draft.addGuest} onRemove={draft.removeGuest} />
@@ -176,7 +189,7 @@ export function CreateScrimmageDialog({ teamId, createGame, players, addPlayer, 
 
 // planned=true(スケジュール画面から予定として作る)のときは、作成後に記録画面へ移動せず、
 // 参加する選手の選択も任意にする(当日に記録画面で追加できる)
-export function CreateShootingDialog({ teamId, createGame, players, open: openProp, onOpenChange, defaults, planned = false, onCreated }) {
+export function CreateShootingDialog({ teamId, createGame, players, open: openProp, onOpenChange, defaults, planned = false, onCreated, session }) {
   const navigate = useNavigate()
   const [openState, setOpenState] = useState(false)
   const controlled = openProp !== undefined
@@ -218,7 +231,7 @@ export function CreateShootingDialog({ teamId, createGame, players, open: openPr
       setError('シューティングを行う選手を選択してください')
       return
     }
-    const timeError = validateTimes(place.start, place.end)
+    const timeError = session ? null : validateTimes(place.start, place.end)
     if (timeError) {
       setError(timeError)
       return
@@ -226,7 +239,9 @@ export function CreateShootingDialog({ teamId, createGame, players, open: openPr
     setSaving(true)
     setError('')
     try {
-      const game = await createWithTimes(createGame, teamId, { opponentName: memo, place })
+      const game = session
+        ? await createInSession(createGame, session, { opponentName: memo, type: 'shooting' })
+        : await createWithTimes(createGame, teamId, { opponentName: memo, place })
       // 参加メンバーを保存しておき、記録画面を開き直してもこのメンバーだけを表示する
       if (selectedPlayerIds.length > 0) saveShootingParticipants(game.id, selectedPlayerIds)
       handleOpenChange(false)
@@ -259,8 +274,8 @@ export function CreateShootingDialog({ teamId, createGame, players, open: openPr
         saving={saving}
         error={error}
       >
-        <SetupSection icon={CalendarDays} title="DATE & PLACE" sub="時刻を入れると練習スケジュールの週間表示にも表示されます">
-          <DatePlaceFields idPrefix="shooting" value={place} onChange={setPlace} />
+        <SetupSection icon={CalendarDays} title={session ? 'MEMO' : 'DATE & PLACE'} sub={session ? undefined : '時刻を入れると練習スケジュールの週間表示にも表示されます'}>
+          {!session && <DatePlaceFields idPrefix="shooting" value={place} onChange={setPlace} />}
           <SetupField id="shooting-memo" label="メモ (任意)">
             <Input id="shooting-memo" value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="例: 朝練シュート" className="h-11 rounded-xl text-base" />
           </SetupField>

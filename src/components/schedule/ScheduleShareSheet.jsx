@@ -8,6 +8,7 @@ import { supabase } from '@/supabaseClient'
 import { formatEventTime, todayStr } from '@/lib/schedule'
 import {
   PERIODS,
+  KIND_LABELS,
   SHARE_KINDS,
   buildShareMessage,
   dateWithDay,
@@ -132,7 +133,7 @@ function IssuedLinks({ teamId, refreshKey, onNotice }) {
                     {s.title ? `${s.title} ` : ''}
                     {shortDate(s.start_date)}〜{shortDate(s.end_date)}
                   </span>
-                  <span className="shrink-0 text-[10px] text-muted-foreground">{s.kinds.map((k) => SHARE_KINDS.find((x) => x.key === k)?.label.replace('の入力', '')).join('・')}</span>
+                  <span className="shrink-0 text-[10px] text-muted-foreground">{s.kinds.map((k) => KIND_LABELS[k] ?? k).join('・')}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {usable && saved && (
@@ -180,7 +181,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
 
   const period = resolvePeriod(periodKey, today, custom)
   const singleEvent = !!initial?.singleEvent
-  const usesEvents = kinds.includes('events') || kinds.includes('attendance')
+  const usesEvents = kinds.includes('attendance')
   const { events: periodEvents } = usePracticeEvents(backend, teamId, period.start, period.end)
   const events = useMemo(() => periodEvents.filter((e) => !e.demo), [periodEvents])
   const selectedEvents = usesEvents ? (eventIds ? events.filter((e) => eventIds.includes(e.id)) : events) : []
@@ -316,7 +317,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
                     <span className="min-w-0 flex-1 truncate text-sm font-bold tabular-nums">
                       {dateWithDay(e.game_date)} {formatEventTime(e)}
                     </span>
-                    <span className="shrink-0 font-heading text-[10px] tracking-wider text-muted-foreground">{e.game_type === 'shooting' ? 'SHOOT' : 'SCRIM'}</span>
+                    <span className="min-w-0 max-w-[40%] shrink truncate text-[11px] text-muted-foreground">{e.location || ''}</span>
                   </button>
                 </li>
               )

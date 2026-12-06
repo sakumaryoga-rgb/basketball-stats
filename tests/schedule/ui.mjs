@@ -42,8 +42,8 @@ try {
   check('1. 終日参加可能の一括設定は維持', (await state()).masks['2026-12-06'] === (1 << 24) - 1)
 
   // ===== 2. 練習予定のブロック =====
-  const e1 = page.getByRole('button', { name: /SCRIM 18:00〜20:00/ })
-  const e2 = page.getByRole('button', { name: /SHOOT 19:00〜21:00/ })
+  const e1 = page.getByRole('button', { name: /練習 18:00〜20:00/ })
+  const e2 = page.getByRole('button', { name: /練習 19:00〜21:00/ })
   const box1 = await e1.boundingBox()
   const box2 = await e2.boundingBox()
   const block9 = await page.locator('[data-block="2026-12-09|9"]').boundingBox()
@@ -52,14 +52,14 @@ try {
   const geo = (loc) => loc.evaluate((el) => ({ top: el.offsetTop, height: el.offsetHeight, left: el.offsetLeft, width: el.offsetWidth, col: el.parentElement.offsetWidth }))
   meGeo = { e1: await geo(e1), e2: await geo(e2) }
   check('1(予定). 重なる2つの予定は、列の幅を2等分した大きさで表示する(つぶれない)', meGeo.e1.width >= meGeo.e1.col / 2 - 3 && meGeo.e2.width >= meGeo.e2.col / 2 - 3, meGeo)
-  check('2. スクリメージとシューティングを色で区別する', (await e1.evaluate((el) => getComputedStyle(el).backgroundColor)) !== (await e2.evaluate((el) => getComputedStyle(el).backgroundColor)))
+  check('2. 練習予定は練習(親)単位で同じ色・「練習」と表示する(スクリメージ・シューティングの区分はない)', (await e1.evaluate((el) => getComputedStyle(el).backgroundColor)) === (await e2.evaluate((el) => getComputedStyle(el).backgroundColor)) && (await e1.textContent()).includes('練習'))
   check('2. 時刻未定の予定も日付の下に表示する', await page.getByRole('button', { name: /時間未定の練習予定/ }).isVisible())
 
   // ===== 2+3. 予定のタップ → 既存の出欠入力画面、メンバーの切り替え =====
   const masksBeforeEventTap = JSON.stringify((await state()).masks)
   await e1.tap()
   await page.getByTestId('event-sheet-member').waitFor()
-  check('2. 予定ブロックのタップで既存の出欠入力画面を開く', (await page.getByRole('dialog').textContent()).includes('紅白戦'))
+  check('2. 予定ブロックのタップで既存の出欠入力画面を開く', (await page.getByRole('dialog').textContent()).includes('18:00〜20:00'))
   check('1(予定). 予定のタップでは参加可能時間を変えない(2時間ブロックの入力と干渉しない)', JSON.stringify((await state()).masks) === masksBeforeEventTap)
   check('3. 入力中のメンバー(名前・背番号)を表示する', (await page.getByTestId('event-sheet-member').textContent()) === '#4 山田')
   await page.getByRole('button', { name: '山田: 参加' }).tap()
@@ -137,8 +137,8 @@ try {
   await p2.goto('http://localhost:5310/tests/schedule/harness.html?mode=team')
   await p2.getByTestId('week-grid').waitFor()
   const teamGeo = {
-    e1: await geo(p2.getByRole('button', { name: /SCRIM 18:00〜20:00/ })),
-    e2: await geo(p2.getByRole('button', { name: /SHOOT 19:00〜21:00/ })),
+    e1: await geo(p2.getByRole('button', { name: /練習 18:00〜20:00/ })),
+    e2: await geo(p2.getByRole('button', { name: /練習 19:00〜21:00/ })),
   }
   check('1(予定). 自分の予定とチーム全体で、予定ブロックの位置・高さ・幅が同じ', JSON.stringify(teamGeo) === JSON.stringify(meGeo), { meGeo, teamGeo })
   const hourCell = await p2.getByRole('button', { name: /^2026-12-09 18:00〜19:00/ }).evaluate((el) => ({ top: el.offsetTop, height: el.offsetHeight }))

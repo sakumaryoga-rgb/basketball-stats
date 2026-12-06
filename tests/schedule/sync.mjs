@@ -29,21 +29,24 @@ const rest = async (p, init = {}) => {
 const results = []
 const check = (label, ok, detail) => results.push(`${ok ? 'PASS' : 'FAIL'} | ${label}${ok ? '' : ` | ${JSON.stringify(detail)}`}`)
 
-// テスト用データ: チームAに無料開放と、今月の練習予定(10日に1件、20日に2件)
+// テスト用データ: チームAに無料開放と、今月の練習(10日に1つ。20日はスクリメージ+シューティングの練習と、別にもう1つの練習)
 const now = new Date()
 const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 const D10 = `${ym}-10`
 const D20 = `${ym}-20`
 await rest('/team_feature_grants', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, feature_key: 'schedule', grant_type: 'developer', reason: '同期テスト' }]) })
-await rest(`/practice_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
+await rest(`/practice_session_attendance?team_id=eq.${TEAM}`, { method: 'DELETE' })
+await rest(`/practice_sessions?team_id=eq.${TEAM}&session_date=in.(${D10},${D20})`, { method: 'DELETE' })
 await rest(`/games?team_id=eq.${TEAM}&opponent_name=like.sync*`, { method: 'DELETE' })
+// 他の練習(seed)の日付と重ならないよう、seedの練習は今月以外へ移す
+await rest(`/games?team_id=eq.${TEAM}&game_type=in.(practice,shooting)`, { method: 'PATCH', body: JSON.stringify({ game_date: '2000-01-01' }) })
+// スクリメージ・シューティングを作ると、同じ日の練習(親)にまとまる(DBのトリガー)
 await rest('/games', { method: 'POST', body: JSON.stringify([
   { team_id: TEAM, game_type: 'practice', opponent_name: 'syncA', game_date: D10, status: 'scheduled', start_time: '19:00', end_time: '21:00' },
   { team_id: TEAM, game_type: 'practice', opponent_name: 'syncB', game_date: D20, status: 'scheduled', start_time: '09:00', end_time: '11:00' },
   { team_id: TEAM, game_type: 'shooting', opponent_name: 'syncC', game_date: D20, status: 'scheduled', start_time: '13:00', end_time: '15:00' },
 ]) })
-// 他の練習予定(seed)の日付と重ならないよう、seedの練習は今月以外へ移す
-await rest(`/games?team_id=eq.${TEAM}&opponent_name=not.like.sync*&game_type=in.(practice,shooting)`, { method: 'PATCH', body: JSON.stringify({ game_date: '2000-01-01' }) })
+await rest('/practice_sessions', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, session_date: D20, location: 'sync2', start_time: '18:00', end_time: '20:00' }]) })
 
 // 一時的な環境変数(接続先をローカルのPostgRESTへの中継にする)
 const envDir = mkdtempSync(path.join(tmpdir(), 'sync-env-'))
@@ -79,7 +82,7 @@ async function respond(page, event, member, label) {
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })
 }
-const dbYes = async (date) => (await rest(`/practice_attendance?select=player_id,response,games!inner(game_date)&team_id=eq.${TEAM}&games.game_date=eq.${date}&response=eq.yes`)).data
+const dbYes = async (date) => (await rest(`/practice_session_attendance?select=player_id,response,practice_sessions!inner(session_date)&team_id=eq.${TEAM}&practice_sessions.session_date=eq.${date}&response=eq.yes`)).data
 
 try {
   const a = await (await browser.newContext(device)).newPage()
@@ -97,7 +100,7 @@ try {
   await respond(a, 'syncA', 'A選手', '参加')
   await respond(a, 'syncA', 'A選手', '未定')
   // 直前も0人のため、保存が終わってから確かめる(途中の「参加」の反映を、次の確認に持ち越さない)
-  for (let i = 0; i < 40 && (await rest(`/practice_attendance?select=response&team_id=eq.${TEAM}&player_id=eq.aaaaaaaa-0000-0000-0000-0000000000a1&response=eq.maybe`)).data.length === 0; i++) await a.waitForTimeout(150)
+  for (let i = 0; i < 40 && (await rest(`/practice_session_attendance?select=response&team_id=eq.${TEAM}&player_id=eq.aaaaaaaa-0000-0000-0000-0000000000a1&response=eq.maybe`)).data.length === 0; i++) await a.waitForTimeout(150)
   await a.waitForTimeout(500)
   check('参加 → 未定: 1人減る', await waitBadge(a, D10, 0), await badgeNum(a, D10))
   // 人数の表示の変化をすべて記録し、古い取得結果で人数が戻る(2→1、1→0 など)ことがないかを確かめる
@@ -114,16 +117,18 @@ try {
   check('人数の表示は 0→1→2(または 0→2)の順にだけ変わり、古い値に戻らない', ['[0,1,2]', '[0,2]'].includes(JSON.stringify(badgeLog)), badgeLog)
   check('SCHEDULEの予定ごとの参加人数とカレンダーの人数が一致する', Number(await a.getByTestId('schedule-yes-syncA').textContent()) === (await badgeNum(a, D10)))
   // 同じ回答の再保存(DBは予定×メンバーで1行。upsertで重複しない)
-  await rest('/practice_attendance?on_conflict=game_id,player_id', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=representation' }, body: JSON.stringify([{ team_id: TEAM, game_id: (await rest(`/games?select=id&opponent_name=eq.syncA`)).data[0].id, player_id: 'aaaaaaaa-0000-0000-0000-0000000000a1', response: 'yes', schedule_key: `${D10}|19:00|21:00|` }]) })
+  await rest('/practice_session_attendance?on_conflict=session_id,player_id', { method: 'POST', headers: { prefer: 'resolution=merge-duplicates,return=representation' }, body: JSON.stringify([{ team_id: TEAM, session_id: (await rest(`/games?select=practice_session_id&opponent_name=eq.syncA`)).data[0].practice_session_id, player_id: 'aaaaaaaa-0000-0000-0000-0000000000a1', response: 'yes', schedule_key: `${D10}|19:00|21:00|` }]) })
   check('同じ回答を繰り返しても重複して数えない(DB上も1行)', (await dbYes(D10)).filter((r) => r.player_id === 'aaaaaaaa-0000-0000-0000-0000000000a1').length === 1)
 
-  // 同じ日の2つの予定
-  await respond(a, 'syncB', 'A選手', '参加')
-  await respond(a, 'syncC', 'A選手', '参加')
-  check('同じ日に2つの予定: 同じメンバーが両方に参加しても日付の人数は1人', await waitBadge(a, D20, 1), await badgeNum(a, D20))
-  await respond(a, 'syncC', 'A選手2', '参加')
-  check('同じ日に2つの予定: 別のメンバーが片方に参加すると2人', await waitBadge(a, D20, 2), await badgeNum(a, D20))
-  check('予定ごとの集計は別々(syncB 1人・syncC 2人)', (await a.getByTestId('schedule-yes-syncB').textContent()) === '1' && (await a.getByTestId('schedule-yes-syncC').textContent()) === '2')
+  // 練習(親)単位: 同じ日のスクリメージとシューティングは1つの練習(1つの予定)
+  check('同じ日のスクリメージとシューティングは1つの練習として表示される(予定は1件)', (await a.getByRole('button', { name: 'open syncB+syncC' }).count()) === 1 && (await a.getByRole('button', { name: /open syncC$/ }).count()) === 0)
+  // 同じ日に別の練習がもう1つある場合
+  await respond(a, 'syncB+syncC', 'A選手', '参加')
+  await respond(a, 'sync2', 'A選手', '参加')
+  check('同じ日に2つの練習: 同じメンバーが両方に参加しても日付の人数は1人', await waitBadge(a, D20, 1), await badgeNum(a, D20))
+  await respond(a, 'sync2', 'A選手2', '参加')
+  check('同じ日に2つの練習: 別のメンバーが片方に参加すると2人', await waitBadge(a, D20, 2), await badgeNum(a, D20))
+  check('練習ごとの集計は別々(syncB+syncC 1人・sync2 2人)', (await a.getByTestId('schedule-yes-syncB+syncC').textContent()) === '1' && (await a.getByTestId('schedule-yes-sync2').textContent()) === '2')
 
   // 別の端末: アプリに戻ったとき(既存の同期)に反映
   await b.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))

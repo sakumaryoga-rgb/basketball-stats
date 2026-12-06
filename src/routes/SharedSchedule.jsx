@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronLeft, ChevronRight, CloudOff, Link2Off, MapPin, UserRound } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CloudOff, Link2Off, Loader2, MapPin, Send, UserRound } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { fetchSharedSchedule, setShareToken } from '@/lib/scheduleApi'
 import { setOutboxShareActor } from '@/lib/availabilityOutbox'
@@ -60,24 +60,61 @@ function Center({ icon: Icon, title, children }) {
   )
 }
 
-// この端末(通常のアプリ)が、すでにそのチームに参加しているか。端末のセッションを読むだけで、作成・更新はしない
+// この端末(通常のアプリ)が、そのチームに参加しているかをサーバーで確かめる。
+// 端末に保存されたログイン状態(セッション)を使って team_members を読み、RLS(自分が所属するチームの行だけが見える)で判定する。
+// セッションの作成・匿名サインイン・チームへの参加はしない。セッションがない・無効・別のチームだけに所属している場合は false
+async function checkJoinedTeam(teamId) {
+  try {
+    const { data } = await supabase.auth.getSession()
+    const userId = data.session?.user?.id
+    if (!userId || !teamId) return false
+    const { data: rows, error } = await supabase.from('team_members').select('team_id').eq('team_id', teamId).eq('user_id', userId).limit(1)
+    return !error && rows?.length === 1 && rows[0].team_id === teamId
+  } catch {
+    return false
+  }
+}
+
 function useJoinedTeam(teamId) {
   const [joined, setJoined] = useState(false)
   useEffect(() => {
     if (!teamId) return
     let cancelled = false
-    ;(async () => {
-      const { data } = await supabase.auth.getSession()
-      const userId = data.session?.user?.id
-      if (!userId) return
-      const { data: rows } = await supabase.from('team_members').select('team_id').eq('team_id', teamId).eq('user_id', userId).limit(1)
-      if (!cancelled && rows?.length) setJoined(true)
-    })().catch(() => {})
+    checkJoinedTeam(teamId).then((ok) => !cancelled && setJoined(ok))
     return () => {
       cancelled = true
     }
   }, [teamId])
   return joined
+}
+
+// 通常のアプリの、そのチームの画面へ移る(参加を確かめた後だけ呼ぶ)。行き先はアプリ内の固定のパスで、共有リンクのトークンは引き継がない
+function openTeamApp(teamId, path = '/practice') {
+  try {
+    localStorage.setItem('activeTeamId', teamId)
+  } catch {
+    // 保存できない場合は、アプリで最後に表示していたチームが開く
+  }
+  window.location.replace(new URL(path, window.location.origin).href)
+}
+
+const COMPLETE_DELAY_MS = 3000
+
+// 提出の完了(画面中央のポップアップ)
+function CompletePopup() {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6" role="dialog" aria-modal="true" aria-labelledby="shared-complete-title">
+      <div className="flex w-full max-w-xs flex-col items-center gap-2 rounded-3xl bg-card px-6 py-7 text-center shadow-xl animate-in fade-in zoom-in-95 duration-200">
+        <span className="flex size-14 items-center justify-center rounded-full bg-emerald-500 text-white">
+          <Check className="size-8" strokeWidth={3} />
+        </span>
+        <p id="shared-complete-title" className="mt-1 text-lg font-bold">
+          ご回答ありがとうございます
+        </p>
+        <p className="text-sm text-muted-foreground">スケジュールの提出が完了しました。</p>
+      </div>
+    </div>
+  )
 }
 
 // スケジュール共有リンク(/s#トークン)の画面。ログインせず(匿名ユーザーを作らず)、チームにも参加しない。
@@ -199,12 +236,48 @@ function SharedContent({ meta, today, onReload }) {
     if (Object.keys(inRange).length) availability.setDays(member.id, inRange)
   }
 
+  // 提出: 回答は押した時点で自動で保存している。提出では、未送信・保存中の回答の保存が終わるまで待ち、
+  // すべて保存できたら完了のポップアップを出す(未回答の予定があっても提出できる)。3秒後、このチームに参加済みの端末だけ通常のアプリへ移る
+  const [submit, setSubmit] = useState({ state: 'idle', error: '' }) // idle | submitting | popup | done
+  const submitting = useRef(false)
+  async function handleSubmit() {
+    if (submitting.current) return
+    submitting.current = true
+    setSubmit({ state: 'submitting', error: '' })
+    try {
+      const results = await Promise.all([has('availability') ? availability.flush() : true, has('attendance') ? attendance.flush() : true])
+      if (results.includes(false)) {
+        setSubmit({ state: 'idle', error: '保存できていない回答があります。通信状況を確認して、もう一度「スケジュールを提出する」を押してください' })
+        return
+      }
+      setSubmit({ state: 'popup', error: '' })
+      const [joinedNow] = await Promise.all([checkJoinedTeam(teamId), new Promise((r) => setTimeout(r, COMPLETE_DELAY_MS))])
+      if (joinedNow) openTeamApp(teamId)
+      else setSubmit({ state: 'done', error: '' })
+    } finally {
+      submitting.current = false
+    }
+  }
+
   const pastDeadline = share.deadline && today > share.deadline
   const heading = share.title ? `${share.title}の${writable ? 'スケジュール確認' : '練習予定'}` : writable ? 'スケジュール確認' : '練習予定'
   const weekEvents = events.filter((e) => e.game_date >= dates[0] && e.game_date <= dates[6])
 
+  if (submit.state === 'done') {
+    // 通常のアプリへ移れない端末(チームに未参加・別の端末・LINE内ブラウザなど)は、ここで終える
+    return (
+      <Center icon={Check} title="ご回答ありがとうございます">
+        <p className="text-sm text-muted-foreground">スケジュールの提出が完了しました。</p>
+        <Button variant="ghost" className="text-xs" onClick={() => setSubmit({ state: 'idle', error: '' })}>
+          回答を見直す
+        </Button>
+      </Center>
+    )
+  }
+
   return (
     <Shell>
+      {submit.state === 'popup' && <CompletePopup />}
       <header className="flex flex-col gap-1">
         <p className="font-heading text-[10px] tracking-[0.2em] text-primary">BASKETBALL STATS</p>
         <h1 className="truncate font-heading text-3xl leading-none tracking-wide" data-testid="shared-team">
@@ -261,14 +334,13 @@ function SharedContent({ meta, today, onReload }) {
                 return (
                   <li key={e.id} id={`shared-event-${e.id}`} className="flex flex-col gap-2 rounded-2xl border bg-card p-3 shadow-xs" data-testid="shared-event">
                     <div className="flex items-center gap-3">
-                      <span className={cn('flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5 text-white', e.game_type === 'shooting' ? 'bg-[oklch(0.5_0.11_75)]' : 'bg-primary')}>
+                      <span className="flex w-12 shrink-0 flex-col items-center rounded-xl bg-primary py-1.5 text-white">
                         <span className="text-[10px] font-bold leading-none">{DAY_LABELS[d.getDay()]}</span>
                         <span className="font-heading text-lg leading-none tabular-nums">{d.getDate()}</span>
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
-                          {e.game_type === 'shooting' ? 'SHOOTING' : 'SCRIMMAGE'}
-                          {e.opponent_name ? ` ・ ${e.opponent_name}` : ''}
+                          PRACTICE
                         </span>
                         <span className="block truncate font-bold tabular-nums">
                           {shortDate(e.game_date)} {formatEventTime(e)}
@@ -332,18 +404,28 @@ function SharedContent({ meta, today, onReload }) {
         </Button>
       )}
 
+      {writable && member && (
+        <div className="mt-2 flex flex-col gap-2">
+          {submit.error && (
+            <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs font-bold text-destructive">
+              {submit.error}
+            </p>
+          )}
+          <Button className="h-12 rounded-xl text-base font-bold" disabled={submit.state !== 'idle'} onClick={handleSubmit}>
+            {submit.state === 'submitting' ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+            {submit.state === 'submitting' ? '保存しています...' : 'スケジュールを提出する'}
+          </Button>
+        </div>
+      )}
+
       <footer className="mt-4 flex flex-col items-center gap-3 border-t pt-4 text-center">
         {joined && (
           <Button
             variant="outline"
             className="h-11 w-full rounded-xl"
-            onClick={() => {
-              try {
-                localStorage.setItem('activeTeamId', teamId)
-              } catch {
-                // 保存できない場合は、アプリで最後に表示していたチームが開く
-              }
-              window.location.assign(`/practice/schedule?date=${share.start_date}`)
+            onClick={async () => {
+              // 押した時点で、もう一度サーバーで参加を確かめる
+              if (await checkJoinedTeam(teamId)) openTeamApp(teamId, `/practice/schedule?date=${share.start_date}`)
             }}
           >
             アプリで開く

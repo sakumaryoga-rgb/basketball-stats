@@ -147,6 +147,24 @@ LINE等で送るリンク(`https://basketball-stats-mu.vercel.app/s#トークン
   (無効化したリンクは再開できない。機能利用権限を外したチームのリンクも、その時点で使えなくなる)
 - 共有リンク経由の利用は匿名ユーザーを作らないため、管理ダッシュボードのDAU・WAU・MAUには含まれない
 
+### 2-3d. 練習(親)の下にスクリメージ・シューティングをまとめる構造(migration 040)
+
+PRACTICEで「練習(日付・場所・任意の時刻)」を作り、その中でスクリメージ・シューティングを記録する構造にする。
+既存のスクリメージ・シューティングは、同じチーム・同じ開催日ごとに1つの練習にまとめる(games の行・ID・記録は変更しない)。
+出欠は練習単位になる(同じ練習で回答が分かれていた選手は練習単位にせず、元の回答を残して画面に表示する)。
+スケジュール共有リンクの関数・保存期間の関数も、練習単位に置き換える(シグネチャ・実行権限・緊急停止SQLは039と同じ)。
+自動削除(pg_cron)は開始しない。順番: 036 → 037 → 038 → 039 → 040。
+
+1. **適用状況の確認**(読み取りのみ): `supabase/checks/040_applied_status.sql`(未適用なら practice_sessions_table = false)
+2. **実行前の確認**: `supabase/checks/040_precheck.sql`(has_039 = true、already_040 = false。まとめる練習の数・出欠の扱いの件数を控える)と
+   `supabase/checks/040_integrity_snapshot.sql`(結果を保存する)
+3. **バックアップ**(2-2 と同じ。public スキーマ全体)
+4. **適用**(SQL Editor): `supabase/migrations/040_practice_sessions.sql`
+5. **実行後の確認**: `supabase/checks/040_postcheck.sql`(期待値はファイル内のコメント)と、`040_integrity_snapshot.sql` をもう一度実行し、2 の結果と全列が同じこと
+6. **アプリの公開**: 040 の適用後に main へマージする(040 の適用前に公開すると、練習の作成・SCHEDULEが使えない。PRACTICEは開催日ごとにまとめた表示になる)
+7. **ロールバック**: `supabase/rollbacks/040_practice_sessions_rollback.sql`(トリガーを止め、関数を039に戻す。練習・練習単位の出欠・対応関係のデータは残す)。
+   完全に取り除く場合だけ、バックアップを取ってから `040_practice_sessions_drop_objects.sql`(元に戻せない)
+
 ### 2-4. アプリの公開と初期設定
 
 承認後に main へマージしてProductionに反映し、本番の /admin で次を行う

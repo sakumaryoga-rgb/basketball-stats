@@ -14,7 +14,9 @@ for f in supabase/migrations/036_practice_schedule.sql supabase/migrations/037_p
   $P -f $f 2>&1 | grep -v NOTICE
 done
 # WITH_039=1: 039(共有リンク)で置き換えた削除処理でも、参加可能時間・出欠の削除が038と同じになることを確認する
-[ "${WITH_039:-0}" = "1" ] && $P -f supabase/migrations/039_schedule_share.sql 2>&1 | grep -v NOTICE
+[ "${WITH_039:-0}" = "1" ] || [ "${WITH_040:-0}" = "1" ] && $P -f supabase/migrations/039_schedule_share.sql 2>&1 | grep -v NOTICE
+# WITH_040=1: 040(練習(親)・練習単位の出欠)で置き換えた削除処理でも、参加可能時間・出欠の削除が同じになることを確認する
+[ "${WITH_040:-0}" = "1" ] && $P -f supabase/migrations/040_practice_sessions.sql 2>&1 | grep -v NOTICE
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "PASS | $1"; else echo "FAIL | $1 | 期待: $3 | 結果: $2"; fail=1; fi; }
 

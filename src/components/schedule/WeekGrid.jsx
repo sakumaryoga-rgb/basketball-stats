@@ -6,11 +6,9 @@ import { cn } from '@/lib/utils'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 const ROW_H = 24 // 1時間の高さ(px)。入力ブロック(2時間)はこの2倍
-const EVENT_STYLE = {
-  practice: { block: 'bg-primary text-primary-foreground', pill: 'bg-primary text-primary-foreground', label: 'SCRIM' },
-  shooting: { block: 'bg-[oklch(0.5_0.11_75)] text-white', pill: 'bg-[oklch(0.5_0.11_75)] text-white', label: 'SHOOT' },
-}
-const eventStyle = (e) => EVENT_STYLE[e.game_type === 'shooting' ? 'shooting' : 'practice']
+// 練習予定(練習(親)単位)の見た目
+const EVENT_STYLE = { block: 'bg-primary text-primary-foreground', pill: 'bg-primary text-primary-foreground', label: '練習' }
+const eventStyle = () => EVENT_STYLE
 
 // 練習予定ブロックの位置と大きさ(自分の予定・チーム全体で共通)。縦は開始〜終了の時刻、横は列の全幅を
 // 重なる予定の数で等分する。時刻未定の予定はnull(日付の下に表示する)

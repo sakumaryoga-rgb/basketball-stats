@@ -200,8 +200,9 @@ export function practiceDayAction(date, practiceGames) {
   return { type: 'choose', events }
 }
 
-export function eventTypeLabel(event) {
-  return event.game_type === 'shooting' ? 'SHOOTING' : 'SCRIMMAGE'
+// 練習予定の種類の表示(練習(親)単位。migration 040 より前のスクリメージ・シューティングの予定も「練習」として表示する)
+export function eventTypeLabel() {
+  return 'PRACTICE'
 }
 
 // --- 集計 ---

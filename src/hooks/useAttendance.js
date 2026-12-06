@@ -26,6 +26,8 @@ export function useAttendance(backend, teamId, events, roster) {
   const [overlay, setOverlay] = useState({ pending: new Map(), confirmed: new Map() })
   const pendingRef = useRef(new Map()) // 送信の順番待ちを同期的に読むための pending の写し
   const sending = useRef(new Set()) // 送信中の key
+  const active = useRef(new Set()) // 実行中の保存(drain)。提出のときに完了を待つ
+  const failed = useRef(new Set()) // 最後の保存に失敗した key
   const saveVersion = useRef(0) // 完了した保存の回数
   const fetchSeq = useRef(0)
   const eventsKey = events.map((e) => `${e.id}:${e.game_date}:${e.start_time}:${e.end_time}`).join(',')
@@ -115,7 +117,9 @@ export function useAttendance(backend, teamId, events, roster) {
           const version = saveVersion.current
           setOverlay((prev) => ({ ...prev, confirmed: new Map(prev.confirmed).set(key, { row, version }) }))
           if (pendingRef.current.get(key) === p) setPending(key, null)
+          failed.current.delete(key)
         } catch (err) {
+          failed.current.add(key)
           console.error('出欠の保存に失敗しました', err)
           setPending(key, null) // 保存できなかった回答は取り消し、DBの値に戻す
           setSaveError(
@@ -140,8 +144,18 @@ export function useAttendance(backend, teamId, events, roster) {
     const key = keyOf(event.id, playerId)
     setSaveError('')
     setPending(key, { response, event })
-    return drain(key)
+    const run = drain(key)
+    active.current.add(run)
+    run.finally(() => active.current.delete(run))
+    return run
   }
 
-  return { byEvent, error, saveError, respond, refresh }
+  // 実行中・順番待ちの保存がすべて終わるまで待つ(スケジュール共有の「提出」で使う)。
+  // すべて保存できたら true、最後の保存に失敗した回答がある場合は false
+  async function flush() {
+    while (active.current.size > 0) await Promise.allSettled([...active.current])
+    return pendingRef.current.size === 0 && failed.current.size === 0
+  }
+
+  return { byEvent, error, saveError, respond, refresh, flush }
 }

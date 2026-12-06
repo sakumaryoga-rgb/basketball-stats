@@ -99,6 +99,18 @@ export function useAvailability(backend, teamId, from, to, roster) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [server, loaded, teamId, from, to, outbox])
 
+  // 未送信・保存中の変更をすべて送り終えるまで待つ(スケジュール共有の「提出」で使う)。
+  // すべて保存できたら true、保存できなかった変更がある(送信待ちに残っている・取り消された)場合は false
+  const flush = useCallback(async () => {
+    if (!ready || !teamId) return true
+    // 送り直しても通らない失敗で変更が取り消された直後(エラー表示中で送信待ちがない)は、提出できたことにしない
+    if (outboxSnapshot().state === 'error' && pendingForTeam(teamId).size === 0) return false
+    await flushOutbox()
+    // 送信中に新しく加わった変更があれば、もう一度送る
+    if (pendingForTeam(teamId).size > 0) await flushOutbox()
+    return pendingForTeam(teamId).size === 0 && outboxSnapshot().state !== 'error'
+  }, [ready, teamId])
+
   const saveState = outbox.state === 'error' ? 'error' : outbox.size > 0 ? 'saving' : 'saved'
   return {
     byDate,
@@ -107,6 +119,7 @@ export function useAvailability(backend, teamId, from, to, roster) {
     saveState,
     saveError: outbox.errorMessage,
     setDays,
+    flush,
     retry: flushOutbox,
     refresh,
   }

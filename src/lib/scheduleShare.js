@@ -5,11 +5,13 @@ import { parseLocalDate, toDateStr } from '@/lib/dates'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 
+// 共有する内容の選択肢(出欠回答を選ぶと、対象の練習予定の日時・場所と回答欄を表示する)
 export const SHARE_KINDS = [
-  { key: 'events', label: '練習予定' },
-  { key: 'availability', label: '参加可能時間の入力' },
+  { key: 'availability', label: '参加可能時間' },
   { key: 'attendance', label: '出欠回答' },
 ]
+// 発行済みのリンクの表示名(以前の「練習予定」だけのリンク(閲覧専用)を含む)
+export const KIND_LABELS = { events: '練習予定', availability: '参加可能時間', attendance: '出欠回答' }
 
 export const PERIODS = [
   { key: 'today', label: '今日' },
@@ -107,10 +109,6 @@ export function shareUrl(token, origin = typeof window !== 'undefined' ? window.
   return `${origin}/s#${token}`
 }
 
-function eventType(e) {
-  return e.game_type === 'shooting' ? 'SHOOTING' : 'SCRIMMAGE'
-}
-
 // 共有メッセージ(LINE等にそのまま送れる文面)
 export function buildShareMessage({ teamName, kinds, start, end, title, events = [], deadline, url, singleEvent = false }) {
   const has = (k) => kinds.includes(k)
@@ -121,7 +119,7 @@ export function buildShareMessage({ teamName, kinds, start, end, title, events =
   if (has('events') || has('attendance')) {
     if (events.length === 0) lines.push('この期間の練習予定はまだありません', '')
     for (const e of events) {
-      lines.push(`${dateWithDay(e.game_date)}${e.start_time ? formatEventTime(e) : ' 時間未定'}`, eventType(e))
+      lines.push(`${dateWithDay(e.game_date)}${e.start_time ? formatEventTime(e) : ' 時間未定'}`)
       if (e.location) lines.push(e.location)
       lines.push('')
     }

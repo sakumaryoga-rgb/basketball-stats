@@ -32,11 +32,35 @@ function MemberChips({ players, previous }) {
   )
 }
 
+// 練習単位にまとめる前に、スクリメージ・シューティングごとに分かれていた回答(どちらも採用せず、元の回答のまま表示する)
+export function LegacyAnswers({ legacy, roster }) {
+  if (!legacy || legacy.size === 0) return null
+  const rows = roster.filter((p) => legacy.has(p.id))
+  if (rows.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1" data-testid="legacy-answers">
+      <p className="text-xs font-bold text-muted-foreground">以前の回答(メニューごとに回答が分かれていた人)</p>
+      <ul className="flex flex-col gap-1">
+        {rows.map((p) => (
+          <li key={p.id} className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="font-bold">{p.name}</span>
+            {legacy.get(p.id).map((a) => (
+              <span key={a.game_id} className="rounded bg-muted px-1.5 py-0.5">
+                {a.opponent_name || (a.game_type === 'shooting' ? 'シューティング' : 'スクリメージ')} {RESPONSES.find((r) => r.key === a.response)?.mark}
+              </span>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 // 練習予定の詳細。入力するメンバーを画面内で選び、そのメンバーとして○△×で出欠を回答し、予定ごとの回答状況を確認する。
 // 入力するメンバーは、この画面を開いたときは端末で選んでいるメンバー。画面内で切り替えても端末の設定は変えない。
 // 回答のボタンは常に「表示中のメンバー」の分だけを保存する(切り替えたら、そのメンバーの登録済みの回答を表示する)。
 // 出欠は参加可能時間帯とは別のデータで、試合の参加者・STARTING FIVE・シューティングの記録対象には影響しない
-export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onUpdate, onShare, saveError }) {
+export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, legacy, member: defaultMember, onRespond, onUpdate, onShare, saveError }) {
   const [responderId, setResponderId] = useState(defaultMember?.id ?? null)
   const [listOpen, setListOpen] = useState(!defaultMember)
   const [editing, setEditing] = useState(false)
@@ -88,7 +112,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         onOpenChange(next)
       }}
       eyebrow={eventTypeLabel(event)}
-      title={event.opponent_name || (event.game_type === 'shooting' ? 'シューティング' : 'スクリメージ')}
+      title="練習"
       description={`${formatDate(event.game_date)} ・ ${formatEventTime(event)}${event.location ? ` ・ ${event.location}` : ''}`}
       onSubmit={(e) => e.preventDefault()}
     >
@@ -192,6 +216,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
             <MemberChips players={groups.stale} previous={previous} />
           </div>
         )}
+        <LegacyAnswers legacy={legacy} roster={roster} />
       </SetupSection>
 
       <SetupSection icon={CalendarClock} title="DATE & PLACE" sub="変更すると、それまでの回答は再確認待ちになります">
@@ -253,10 +278,10 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         )}
         {!event.demo && (
           <Link
-            to={event.game_type === 'shooting' ? `/shooting/${event.id}` : `/games/${event.id}`}
+            to={`/practice/sessions/${event.id}`}
             className="press flex items-center justify-between rounded-xl border px-3 py-2.5 text-sm font-bold hover:bg-muted"
           >
-            記録画面を開く
+            スクリメージ・シューティングを記録
             <ChevronRight className="size-4 text-muted-foreground" />
           </Link>
         )}
