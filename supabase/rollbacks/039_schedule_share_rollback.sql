@@ -11,14 +11,13 @@ set local lock_timeout = '5s';
 
 drop function if exists public.get_shared_schedule(text, uuid);
 drop function if exists public.save_shared_availability(text, uuid, jsonb);
-drop function if exists public.save_shared_attendance(text, uuid, uuid, text);
+drop function if exists public.save_shared_attendance(text, uuid, uuid, text, text);
 drop function if exists public.create_schedule_share(uuid, text[], date, date, uuid[], text, date);
 drop function if exists public.list_schedule_shares(uuid);
 drop function if exists public.manage_schedule_share(uuid, text);
 drop function if exists app_private.schedule_share_open(text);
 drop function if exists app_private.schedule_share_games(public.schedule_shares);
 drop function if exists app_private.schedule_key_of(public.games);
-drop function if exists app_private.schedule_share_raise(text);
 drop table if exists schedule_shares;
 
 -- 削除処理を038の定義に戻す
@@ -55,6 +54,7 @@ begin
 end;
 $$;
 revoke all on function app_private.purge_expired_schedule_data(date, text) from public, anon, authenticated;
+-- (039で外した service_role の実行権限は、外したままにする。038の定義でも service_role には実行させない)
 
 alter table schedule_retention_runs drop column if exists shares_deleted;
 

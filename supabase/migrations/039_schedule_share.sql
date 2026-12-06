@@ -6,17 +6,23 @@
 --   ・共有リンクは共有専用の256bitのランダムなトークン。DBにはSHA-256のハッシュだけを保存し、平文は発行時に1回だけ返す。
 --   ・リンクを開いた人はログインしない(Supabaseの anon ロールのまま)。auth.users・team_members は作らず、既存のRLSも変えない。
 --     閲覧・保存は、トークンを引数にとる下の3つの関数(security definer)だけで行い、呼ばれるたびに次を確認する:
---       トークンのハッシュの一致(同時に呼び出し回数を数え、行ロックを取る) → 無効化されていない → 有効期限内
---       → チームの機能利用権限(team_feature_active) → 1日の呼び出し回数の上限 → 操作が共有内容に含まれる
---       → 期間・対象の予定の範囲 → 選手がそのチームの通常選手 → 保存期間の基準日(038と同じ。日本時間の今日の1年前)以降
+--       トークンのハッシュの一致 → 無効化されていない → 有効期限内 → 1日の呼び出し回数の上限
+--       (ここまでを満たす場合だけ呼び出し回数を数え、共有の行ロックを取って最新の状態で判定し直す)
+--       → チームの機能利用権限(team_feature_active) → 操作が共有内容に含まれる
+--       → 共有期間内の対象の予定か(予定を選んだ共有でも、常に共有期間内であること) → 選手がそのチームの通常選手
+--       → 保存期間の基準日(038と同じ。日本時間の今日の1年前)以降
 --   ・リンク用の関数は、拒否するときも例外を出さずに { status } を返す(トランザクションを取り消さないため、
 --     拒否されたリクエストも呼び出し回数に数えられる)。入力の形式の誤りも関数の中で受け止めて status を返す。
 --   ・回答は既存の player_availability・practice_attendance にそのまま保存する(共有用に二重に持たない)。
---     出欠の schedule_key は端末から受け取らず、予定の行から作る(アプリと同じ形式。予定変更時の再確認判定を保つ)。
---   ・返すのは回答に必要な最小限のデータだけ: 共有の設定、対象の予定、メンバーの選択肢、指定した1人の回答。
+--   ・出欠は、回答者が画面で見ていた予定の schedule_key(日付|開始|終了|場所)を受け取り、予定の行をロックしたうえで
+--     DBで作った現在の schedule_key と照合する。一致しない(予定が変更された)場合は保存せず stale を返す。
+--     保存する schedule_key はDBで作った値(端末から受け取った値はそのまま保存しない)。
+--   ・返すのは回答に必要な最小限のデータだけ: 共有の表示に使う設定、対象の予定、メンバーの選択肢、指定した1人の回答。
 --     ほかのメンバーの回答・人数・スタッツ・期間外のデータは返さない。
---   ・リンクの有効期限 = 対象期間の終了日か回答期限の遅い方の7日後の終わり(日本時間)。発行から120日を超える設定は発行しない。
+--   ・リンクの有効期限 = 対象期間の終了日か回答期限の遅い方の7日後の終わり(日本時間)。発行から120日を超える設定、
+--     発行時点ですでに期限が過ぎている設定は発行しない。回答期限は共有期間の終了日より後でもよい(発行日以降)。
 --   ・期限切れ・無効化から30日を過ぎた共有は、038の日次処理(この migration で置き換える)で削除する。
+--     削除処理が動いていなくても行が増え続けないよう、チームごとに有効なリンク100件・全体300件・24時間の発行50件までとする。
 --
 -- テーブル1つ(schedule_shares)、関数6つ:
 --   メンバー用(authenticated): create_schedule_share / list_schedule_shares / manage_schedule_share
@@ -53,17 +59,18 @@ create table if not exists schedule_shares (
   ),                                                                       -- events=練習予定 / availability=参加可能時間 / attendance=出欠
   start_date date not null,
   end_date date not null,
-  event_ids uuid[] check (event_ids is null or cardinality(event_ids) between 1 and 100), -- null = 期間内の練習予定すべて
+  event_ids uuid[] check (event_ids is null or cardinality(event_ids) between 1 and 100), -- null = 共有期間内の練習予定すべて
   title text not null default '' check (char_length(title) <= 40),        -- 「今週」など(表示用)
-  deadline date,                                                           -- 回答期限(任意。過ぎても回答はできる)
+  deadline date,                                                           -- 回答期限(任意。共有期間の終了日より後でもよい。過ぎても回答はできる)
   expires_at timestamptz not null,                                         -- リンクの有効期限
   revoked_at timestamptz,                                                  -- 無効化した日時
   created_at timestamptz not null default now(),
-  last_used_at timestamptz,                                                -- 最後に呼ばれた日時(拒否された呼び出しを含む)
+  last_used_at timestamptz,                                                -- 最後に受け付けた呼び出しの日時
   calls_on date,                                                           -- 呼び出し回数の上限用(日本時間の日付)
   calls_today integer not null default 0,
   check (end_date >= start_date and end_date - start_date <= 61),
-  check (deadline is null or deadline <= end_date),
+  -- 有効期限は「終了日か回答期限の遅い方」の7日後の終わり(日本時間)。発行から120日まで
+  check (expires_at = ((greatest(end_date, coalesce(deadline, end_date)) + 8)::timestamp at time zone 'Asia/Tokyo')),
   check (expires_at <= created_at + interval '120 days')
 );
 
@@ -75,32 +82,33 @@ alter table schedule_shares enable row level security;
 revoke all on table schedule_shares from public, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- 内部の関数(app_private: APIに公開されない。一般ユーザーは実行できない)
+-- 内部の関数(app_private: APIに公開されない。一般ユーザー・service_role は実行できない)
 -- ---------------------------------------------------------------------------
 
 -- トークンから共有を引き、使える状態かを確認する。
--- 最初に UPDATE で呼び出し回数を数える。これにより
---   ・その共有の行ロックを取り、無効化・削除と同時に実行されても、どちらか一方の後に順番に処理される
---     (判定には、ロックを取った時点の最新の行を使う。無効化が先に確定していれば、この呼び出しは拒否される)
---   ・同時に呼ばれても回数を数え漏らさない(上限を超えて通ることがない)
--- 回数は、無効化・期限切れ・権限なし・上限超過で拒否される呼び出しも含めて数える(不明なトークンは行がないため数えない)。
+--   1. まずロックなしで読み、不明・無効化・期限切れ・今日の上限に達している場合は、行を更新せずに拒否する
+--      (使えないリンクや上限に達したリンクに大量に呼ばれても、DBへの書き込みは起きない)
+--   2. 使える見込みがある場合だけ UPDATE で呼び出し回数を数える。これにより
+--      ・その共有の行ロックを取り、無効化・削除と同時に実行されても、どちらか一方の後に順番に処理される
+--        (判定には、ロックを取った時点の最新の行を使う。無効化が先に確定していれば、この呼び出しは拒否される)
+--      ・同時に呼ばれても回数を数え漏らさず、上限を超えて通ることがない
+--   回数は、上限に達するまでは、その後に拒否される呼び出し(範囲外・権限なし)も含めて数える。
 -- status: ok / invalid(不明なトークン) / revoked / expired / unavailable(機能利用権限なし) / rate_limited
 create or replace function app_private.schedule_share_open(p_token text, out share public.schedule_shares, out status text)
 language plpgsql volatile security definer set search_path = '' as $$
 declare
   v_today date := (now() at time zone 'Asia/Tokyo')::date;
+  v_hash text;
+  v_limit constant integer := 5000;  -- 1つの共有につき、1日(日本時間)の呼び出し回数(閲覧・保存の合計。通常の使い方では届かない値)
 begin
   -- トークンの形式(base64url 43文字)でなければ照合しない
   if p_token is null or p_token !~ '^[A-Za-z0-9_-]{43}$' then
     status := 'invalid';
     return;
   end if;
-  update public.schedule_shares s
-     set calls_today = case when s.calls_on = v_today then least(s.calls_today + 1, 1000000) else 1 end,
-         calls_on = v_today,
-         last_used_at = now()
-   where s.token_hash = encode(extensions.digest(p_token, 'sha256'), 'hex')
-  returning s.* into share;
+  v_hash := encode(extensions.digest(p_token, 'sha256'), 'hex');
+
+  select * into share from public.schedule_shares s where s.token_hash = v_hash;
   if not found then
     share := null;
     status := 'invalid';
@@ -114,36 +122,64 @@ begin
     status := 'expired';
     return;
   end if;
-  if not app_private.team_feature_active(share.team_id, 'schedule') then
-    status := 'unavailable';
+  if share.calls_on = v_today and share.calls_today >= v_limit then
+    status := 'rate_limited';
     return;
   end if;
-  -- 1つの共有につき、1日(日本時間)5000回まで(閲覧・保存の合計。通常の使い方では届かない値)
-  if share.calls_today > 5000 then
+
+  update public.schedule_shares s
+     set calls_today = case when s.calls_on = v_today then s.calls_today + 1 else 1 end,
+         calls_on = v_today,
+         last_used_at = now()
+   where s.token_hash = v_hash
+  returning s.* into share;
+  if not found then
+    share := null;   -- 読んだ後に削除された
+    status := 'invalid';
+    return;
+  end if;
+  if share.revoked_at is not null then
+    status := 'revoked';
+    return;
+  end if;
+  if share.expires_at <= now() then
+    status := 'expired';
+    return;
+  end if;
+  if share.calls_today > v_limit then
     status := 'rate_limited';
+    return;
+  end if;
+  if not app_private.team_feature_active(share.team_id, 'schedule') then
+    status := 'unavailable';
     return;
   end if;
   status := 'ok';
 end;
 $$;
 
--- 共有の対象の予定(そのチームの練習・シューティング。予定を選んだ共有はその予定だけ、選んでいない共有は期間内のすべて)
+-- 共有の対象の予定: そのチームの練習・シューティングで、開催日が共有期間内のもの。
+-- 予定を選んだ共有は、そのうえで選んだ予定だけ(選んだ予定が後から共有期間外へ移された場合は対象外)
 create or replace function app_private.schedule_share_games(p_share public.schedule_shares)
 returns setof public.games
 language sql stable security definer set search_path = '' as $$
   select g.* from public.games g
    where g.team_id = p_share.team_id
      and g.game_type in ('practice', 'shooting')
-     and case when p_share.event_ids is null then g.game_date between p_share.start_date and p_share.end_date
-              else g.id = any(p_share.event_ids) end;
+     and g.game_date between p_share.start_date and p_share.end_date
+     and (p_share.event_ids is null or g.id = any(p_share.event_ids));
 $$;
 
--- 予定の日時・場所の識別子(アプリの scheduleKey と同じ形式: 日付|開始HH:MM|終了HH:MM|場所)
+-- 予定の日時・場所の識別子(アプリの scheduleKey と同じ形式: 日付|開始HH:MM|終了HH:MM|場所)。
+-- 場所の前後の空白は、アプリ(JavaScriptの trim)と同じく、全角スペースなどのUnicodeの空白も取り除く
 create or replace function app_private.schedule_key_of(p_game public.games)
 returns text
 language sql immutable set search_path = '' as $$
   select p_game.game_date::text || '|' || coalesce(left(p_game.start_time::text, 5), '') || '|'
-      || coalesce(left(p_game.end_time::text, 5), '') || '|' || btrim(coalesce(p_game.location, ''));
+      || coalesce(left(p_game.end_time::text, 5), '') || '|'
+      || regexp_replace(coalesce(p_game.location, ''),
+           '^[[:space:]   -     　﻿]+|[[:space:]   -     　﻿]+$',
+           '', 'g');
 $$;
 
 revoke all on function app_private.schedule_share_open(text) from public, anon, authenticated, service_role;
@@ -190,29 +226,43 @@ begin
   if p_end < v_today - 31 then
     raise exception '終わってから1か月以上たった期間は共有できません' using errcode = '22023';
   end if;
-  if p_deadline is not null and p_deadline > p_end then
-    raise exception '回答期限は期間の終了日までにしてください' using errcode = '22023';
+  if p_deadline is not null and p_deadline < v_today then
+    raise exception '回答期限は今日以降にしてください' using errcode = '22023';
   end if;
-  -- 予定を選んだ場合: そのチームの練習・シューティングだけ(練習予定・出欠を共有するときだけ使う)
+  -- 予定を選んだ場合: そのチームの練習・シューティングで、開催日が共有期間内のものだけ(練習予定・出欠を共有するときだけ使う)
   if p_event_ids is not null and cardinality(p_event_ids) > 0 and v_kinds && array['events', 'attendance']::text[] then
     select array_agg(distinct e) into v_events from unnest(p_event_ids) e;
     if cardinality(v_events) > 100 or exists (
       select 1 from unnest(v_events) e
-       where not exists (select 1 from public.games g where g.id = e and g.team_id = p_team_id and g.game_type in ('practice', 'shooting'))
+       where not exists (
+         select 1 from public.games g
+          where g.id = e and g.team_id = p_team_id and g.game_type in ('practice', 'shooting')
+            and g.game_date between p_start and p_end
+       )
     ) then
-      raise exception '選んだ練習予定を確認してください' using errcode = '22023';
+      raise exception '選んだ練習予定が共有する期間内にありません。期間か練習予定を選び直してください' using errcode = '22023';
     end if;
   end if;
-  -- 有効期限: 対象期間の終了日か回答期限の遅い方の7日後の終わり(日本時間)。発行から120日を超える設定は発行しない
+  -- 有効期限: 対象期間の終了日か回答期限の遅い方の7日後の終わり(日本時間)
   v_expires := ((greatest(p_end, coalesce(p_deadline, p_end)) + 8)::timestamp at time zone 'Asia/Tokyo');
-  if v_expires > now() + interval '120 days' then
-    raise exception 'リンクの有効期限が発行から120日を超えるため発行できません。期間の終了日を近くしてください' using errcode = '22023';
+  if v_expires <= now() then
+    raise exception 'リンクの有効期限がすでに過ぎる設定のため発行できません' using errcode = '22023';
   end if;
-  -- 有効な共有はチームごとに100件まで(大量の発行を防ぐ)。同じチームの発行は1件ずつ順番に処理し、同時に発行しても上限を超えない
+  if v_expires > now() + interval '120 days' then
+    raise exception 'リンクの有効期限が発行から120日を超えるため発行できません。期間の終了日・回答期限を近くしてください' using errcode = '22023';
+  end if;
+  -- 発行数の上限(同じチームの発行は1件ずつ順番に処理し、同時に発行しても上限を超えない):
+  --   有効なリンク100件まで / 無効化・期限切れを含めた全体300件まで(削除処理が動いていなくても行が増え続けない) / 24時間の発行50件まで
   perform pg_advisory_xact_lock(hashtextextended('schedule_shares:' || p_team_id::text, 0));
   if (select count(*) from public.schedule_shares s
        where s.team_id = p_team_id and s.revoked_at is null and s.expires_at > now()) >= 100 then
     raise exception '有効な共有リンクが多すぎます。不要なリンクを無効化してください' using errcode = '54000';
+  end if;
+  if (select count(*) from public.schedule_shares s where s.team_id = p_team_id) >= 300 then
+    raise exception '共有リンクが多すぎます。無効化・期限切れのリンクを削除してください' using errcode = '54000';
+  end if;
+  if (select count(*) from public.schedule_shares s where s.team_id = p_team_id and s.created_at > now() - interval '24 hours') >= 50 then
+    raise exception '短い時間に多くの共有リンクが発行されています。時間をおいてから発行してください' using errcode = '54000';
   end if;
 
   v_token := rtrim(replace(replace(encode(extensions.gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=');
@@ -225,7 +275,7 @@ begin
 end;
 $$;
 
--- 発行済みの共有の一覧(トークンは返さない)。機能利用権限が切れた後も、無効化・削除のために一覧できる
+-- 発行済みの共有の一覧(トークンは返さない)。機能利用権限が切れた後も、無効化・削除のためにメンバーは一覧できる
 create or replace function public.list_schedule_shares(p_team_id uuid)
 returns table (
   id uuid, kinds text[], start_date date, end_date date, event_ids uuid[], title text, deadline date,
@@ -237,10 +287,10 @@ language sql stable security definer set search_path = '' as $$
     from public.schedule_shares s
    where s.team_id = p_team_id and public.is_team_member(p_team_id)
    order by s.created_at desc
-   limit 200;
+   limit 300;
 $$;
 
--- 共有の無効化(revoke: すぐにリンクが使えなくなる)・削除(delete)
+-- 共有の無効化(revoke: すぐにリンクが使えなくなる)・削除(delete)。止める方向の操作のため、メンバーであることだけを確認する
 create or replace function public.manage_schedule_share(p_share_id uuid, p_action text)
 returns boolean
 language plpgsql volatile security definer set search_path = '' as $$
@@ -287,11 +337,12 @@ begin
 
   v_result := jsonb_build_object(
     'status', 'ok',
+    -- 画面の表示に使う項目だけ(対象の予定の一覧・有効期限・呼び出し回数などは返さない)
     'share', jsonb_build_object(
       'id', s.id, 'team_id', s.team_id,
       'team_name', (select t.name from public.teams t where t.id = s.team_id),
       'kinds', to_jsonb(s.kinds), 'start_date', s.start_date, 'end_date', s.end_date,
-      'event_ids', to_jsonb(s.event_ids), 'title', s.title, 'deadline', s.deadline, 'expires_at', s.expires_at
+      'title', s.title, 'deadline', s.deadline
     ),
     'events', case when s.kinds && array['events', 'attendance']::text[] then coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -300,7 +351,7 @@ begin
              ) order by g.game_date, g.start_time nulls last, g.id)
         from app_private.schedule_share_games(s) g
     ), '[]'::jsonb) else '[]'::jsonb end,
-    -- メンバーの選択肢(入力を含む共有だけ)。写真・身長などは返さない
+    -- メンバーの選択肢(入力を含む共有だけ)。写真・身長・スタッツなどは返さない
     'roster', case when v_writable then coalesce((
       select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'number', p.number, 'position', p.position)
                        order by p.sort_order, p.number nulls last, p.name)
@@ -334,7 +385,8 @@ begin
 end;
 $$;
 
--- 参加可能時間の保存。p_changes: [{ "date": "YYYY-MM-DD", "hour_mask": 0〜16777215 または null(未入力) }](62日分まで)
+-- 参加可能時間の保存。p_changes: [{ "date": "YYYY-MM-DD", "hour_mask": 0〜16777215 または null(未入力に戻す) }](62日分まで)。
+-- hour_mask のキーは必須(キーが無いものは不正なリクエストとして拒否し、null を明示した「取り消し」と区別する)。ほかのキーは受け付けない。
 -- 戻り値: { status: ok / invalid / revoked / expired / unavailable / rate_limited / forbidden / out_of_scope / invalid_request, saved }
 create or replace function public.save_shared_availability(p_token text, p_player_id uuid, p_changes jsonb)
 returns jsonb
@@ -361,15 +413,24 @@ begin
   if jsonb_array_length(p_changes) not between 1 and 62 then
     return jsonb_build_object('status', 'invalid_request');
   end if;
+  -- 形式: 各要素は { date: "YYYY-MM-DD"(文字列), hour_mask: 整数 または null } のオブジェクトで、ほかのキーを持たない
+  if exists (
+    select 1 from jsonb_array_elements(p_changes) c
+     where jsonb_typeof(c) <> 'object'
+        or not (c ? 'date') or not (c ? 'hour_mask')
+        or exists (select 1 from jsonb_object_keys(c) k where k not in ('date', 'hour_mask'))
+        or jsonb_typeof(c->'date') <> 'string' or (c->>'date') !~ '^\d{4}-\d{2}-\d{2}$'
+        or jsonb_typeof(c->'hour_mask') not in ('null', 'number')
+        or (jsonb_typeof(c->'hour_mask') = 'number' and (c->>'hour_mask') !~ '^\d{1,8}$')
+  ) then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
   begin
-    -- 日付は共有期間内かつ保存期間の基準日以降、値は24時間分のビットか null
+    -- 範囲: 日付は共有期間内かつ保存期間の基準日以降、値は24時間分のビット
     if exists (
       select 1 from jsonb_array_elements(p_changes) c
-       where jsonb_typeof(c) <> 'object'
-          or (c->>'date') is null or (c->>'date') !~ '^\d{4}-\d{2}-\d{2}$'
-          or (c->>'date')::date not between greatest(s.start_date, v_cutoff) and s.end_date
-          or (jsonb_typeof(c->'hour_mask') not in ('null', 'number'))
-          or (jsonb_typeof(c->'hour_mask') = 'number' and ((c->>'hour_mask') !~ '^\d+$' or (c->>'hour_mask')::bigint > 16777215))
+       where (c->>'date')::date not between greatest(s.start_date, v_cutoff) and s.end_date
+          or (jsonb_typeof(c->'hour_mask') = 'number' and (c->>'hour_mask')::integer > 16777215)
     ) then
       return jsonb_build_object('status', 'out_of_scope');
     end if;
@@ -387,15 +448,18 @@ begin
      where public.player_availability.team_id = excluded.team_id;
     get diagnostics v_count = row_count;
   exception when data_exception then
-    -- 実在しない日付(2026-02-30 など)・桁あふれなど、入力の形式の誤り。保存は取り消し、呼び出し回数は残す
+    -- 実在しない日付(2026-02-30 など)など、入力の形式の誤り。保存は取り消し、呼び出し回数は残す
     return jsonb_build_object('status', 'invalid_request');
   end;
   return jsonb_build_object('status', 'ok', 'saved', v_count);
 end;
 $$;
 
--- 出欠の保存。p_response: yes / maybe / no、null = 回答の取り消し。戻り値は save_shared_availability と同じ形
-create or replace function public.save_shared_attendance(p_token text, p_game_id uuid, p_player_id uuid, p_response text)
+-- 出欠の保存。p_response: yes / maybe / no、null = 回答の取り消し。
+-- p_schedule_key: 回答者が画面で見ていた予定の schedule_key。予定の行をロックし(同時に予定が変更されても、どちらか一方の後に
+-- 処理される)、DBで作った現在の schedule_key と一致しなければ保存せずに stale を返す(画面は最新の予定を取り直して回答し直す)。
+-- 戻り値は save_shared_availability と同じ形(加えて stale)
+create or replace function public.save_shared_attendance(p_token text, p_game_id uuid, p_player_id uuid, p_response text, p_schedule_key text)
 returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
 declare
@@ -413,12 +477,20 @@ begin
      or not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
     return jsonb_build_object('status', 'forbidden');
   end if;
-  if p_response is not null and p_response not in ('yes', 'maybe', 'no') then
+  if (p_response is not null and p_response not in ('yes', 'maybe', 'no')) or p_schedule_key is null or char_length(p_schedule_key) > 300 then
     return jsonb_build_object('status', 'invalid_request');
   end if;
-  select * into g from app_private.schedule_share_games(s) x where x.id = p_game_id;
+  -- 対象の予定(共有期間内・選んだ予定)を、更新されないようロックして読む(予定の変更が先に確定していれば、変更後の行を読む)
+  select g2.* into g from public.games g2
+   where g2.id = p_game_id and g2.team_id = s.team_id and g2.game_type in ('practice', 'shooting')
+     and g2.game_date between s.start_date and s.end_date
+     and (s.event_ids is null or g2.id = any(s.event_ids))
+     for share;
   if g.id is null or g.game_date < v_cutoff then
     return jsonb_build_object('status', 'out_of_scope');
+  end if;
+  if p_schedule_key is distinct from app_private.schedule_key_of(g) then
+    return jsonb_build_object('status', 'stale');
   end if;
 
   insert into public.practice_attendance (team_id, game_id, player_id, response, schedule_key)
@@ -436,7 +508,7 @@ revoke all on function public.list_schedule_shares(uuid) from public, anon, auth
 revoke all on function public.manage_schedule_share(uuid, text) from public, anon, authenticated, service_role;
 revoke all on function public.get_shared_schedule(text, uuid) from public, anon, authenticated, service_role;
 revoke all on function public.save_shared_availability(text, uuid, jsonb) from public, anon, authenticated, service_role;
-revoke all on function public.save_shared_attendance(text, uuid, uuid, text) from public, anon, authenticated, service_role;
+revoke all on function public.save_shared_attendance(text, uuid, uuid, text, text) from public, anon, authenticated, service_role;
 -- メンバー用(アプリ内のログイン済みセッション)
 grant execute on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) to authenticated;
 grant execute on function public.list_schedule_shares(uuid) to authenticated;
@@ -444,7 +516,7 @@ grant execute on function public.manage_schedule_share(uuid, text) to authentica
 -- リンク用(ログインしない anon。共有リンクを開いた端末にログイン済みのセッションがあっても使えるよう authenticated にも付ける)
 grant execute on function public.get_shared_schedule(text, uuid) to anon, authenticated;
 grant execute on function public.save_shared_availability(text, uuid, jsonb) to anon, authenticated;
-grant execute on function public.save_shared_attendance(text, uuid, uuid, text) to anon, authenticated;
+grant execute on function public.save_shared_attendance(text, uuid, uuid, text, text) to anon, authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 保存期間: 038の日次の削除処理に、期限切れ・無効化から30日を過ぎた共有の削除を加える
@@ -493,6 +565,8 @@ begin
 end;
 $$;
 
-revoke all on function app_private.purge_expired_schedule_data(date, text) from public, anon, authenticated;
+-- 削除処理は運営者(SQL Editor・pg_cron。どちらも関数の所有者の権限で動く)だけが実行する。
+-- 038では PUBLIC・anon・authenticated から外している。039では service_role からも明示的に外す
+revoke all on function app_private.purge_expired_schedule_data(date, text) from public, anon, authenticated, service_role;
 
 commit;

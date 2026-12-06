@@ -119,7 +119,11 @@ export function useAttendance(backend, teamId, events, roster) {
           console.error('出欠の保存に失敗しました', err)
           setPending(key, null) // 保存できなかった回答は取り消し、DBの値に戻す
           setSaveError(
-            navigator.onLine === false ? 'オフラインのため回答を保存できませんでした。通信が戻ってからもう一度押してください' : '回答を保存できませんでした。もう一度押してください'
+            err?.shareStatus === 'stale'
+              ? '練習予定の日時・場所が変更されていました。最新の予定を確認して、もう一度回答してください'
+              : navigator.onLine === false
+                ? 'オフラインのため回答を保存できませんでした。通信が戻ってからもう一度押してください'
+                : '回答を保存できませんでした。もう一度押してください'
           )
           break
         }

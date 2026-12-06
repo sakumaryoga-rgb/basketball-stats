@@ -13,6 +13,7 @@ import {
   dateWithDay,
   expiryDate,
   forgetLink,
+  maxDeadline,
   rememberLink,
   resolvePeriod,
   savedLinks,
@@ -183,10 +184,12 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   const { events: periodEvents } = usePracticeEvents(backend, teamId, period.start, period.end)
   const events = useMemo(() => periodEvents.filter((e) => !e.demo), [periodEvents])
   const selectedEvents = usesEvents ? (eventIds ? events.filter((e) => eventIds.includes(e.id)) : events) : []
-  const settings = { start: period.start, end: period.end, kinds: [...kinds].sort(), eventIds: usesEvents && eventIds ? [...eventIds].sort() : null, deadline: deadline || null }
+  // 選んだ予定のうち、共有期間内のものだけを送る(期間を変えて期間外になった予定は含めない。サーバーでも確認する)
+  const selectedIds = usesEvents && eventIds ? selectedEvents.map((e) => e.id).sort() : null
+  const settings = { start: period.start, end: period.end, kinds: [...kinds].sort(), eventIds: selectedIds, deadline: deadline || null }
   const settingsKey = JSON.stringify(settings)
   const current = link?.key === settingsKey ? link : null
-  const invalid = validateShare({ ...settings, kinds }, today) || (usesEvents && eventIds && eventIds.length === 0 ? '共有する練習予定を選んでください' : null)
+  const invalid = validateShare({ ...settings, kinds }, today) || (selectedIds && selectedIds.length === 0 ? '共有する練習予定を選んでください' : null)
 
   const auto = buildShareMessage({
     teamName,
@@ -327,7 +330,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
           <Chip active={!deadline} onClick={() => setDeadline('')}>
             なし
           </Chip>
-          <Input aria-label="回答期限" type="date" value={deadline} max={period.end} onChange={(e) => setDeadline(e.target.value)} className={cn('h-10 rounded-xl text-sm', deadline && 'border-secondary')} />
+          <Input aria-label="回答期限" type="date" value={deadline} min={today} max={maxDeadline(today)} onChange={(e) => setDeadline(e.target.value)} className={cn('h-10 rounded-xl text-sm', deadline && 'border-secondary')} />
         </div>
       </SetupSection>
 

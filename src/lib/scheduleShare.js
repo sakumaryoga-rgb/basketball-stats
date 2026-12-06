@@ -74,21 +74,33 @@ export function dateWithDay(date) {
   return `${d.getMonth() + 1}/${d.getDate()}(${DAY_LABELS[d.getDay()]})`
 }
 
-// 発行できる設定か(できない場合は理由)。サーバーの確認と同じ規則
+// 回答期限・有効期限の基準日(対象期間の終了日か回答期限の遅い方)
+function lastDay(end, deadline) {
+  return deadline && deadline > end ? deadline : end
+}
+
+// 回答期限に選べる最後の日(有効期限が発行から120日を超えない日)
+export function maxDeadline(today) {
+  return addDays(today, MAX_LIFETIME_DAYS - EXPIRES_AFTER_DAYS - 1)
+}
+
+// 発行できる設定か(できない場合は理由)。サーバー(create_schedule_share)・DBの制約と同じ規則
 export function validateShare({ start, end, kinds, deadline }, today) {
   if (!kinds.length) return '共有する内容を選んでください'
   if (!start || !end || end < start) return '期間の開始日と終了日を確認してください'
   if (daysBetween(start, end) + 1 > MAX_SPAN_DAYS) return `共有できる期間は${MAX_SPAN_DAYS}日までです`
   if (daysBetween(end, today) > 31) return '終わってから1か月以上たった期間は共有できません'
-  if (deadline && deadline > end) return '回答期限は期間の終了日までにしてください'
-  if (daysBetween(today, end) + EXPIRES_AFTER_DAYS + 1 > MAX_LIFETIME_DAYS) return `リンクの有効期限が発行から${MAX_LIFETIME_DAYS}日を超えるため、この期間は共有できません`
+  if (deadline && deadline < today) return '回答期限は今日以降にしてください'
+  const last = lastDay(end, deadline)
+  // 有効期限(基準日の7日後の終わり)がすでに過ぎている
+  if (daysBetween(today, last) + EXPIRES_AFTER_DAYS < 0) return 'リンクの有効期限がすでに過ぎる設定のため発行できません'
+  if (daysBetween(today, last) + EXPIRES_AFTER_DAYS + 1 > MAX_LIFETIME_DAYS) return `リンクの有効期限が発行から${MAX_LIFETIME_DAYS}日を超えるため、この設定では共有できません`
   return null
 }
 
 // リンクの有効期限(表示用。正しい値はサーバーが決める): 対象期間の終了日か回答期限の遅い方の7日後
 export function expiryDate(end, deadline) {
-  const last = deadline && deadline > end ? deadline : end
-  return addDays(last, EXPIRES_AFTER_DAYS)
+  return addDays(lastDay(end, deadline), EXPIRES_AFTER_DAYS)
 }
 
 export function shareUrl(token, origin = typeof window !== 'undefined' ? window.location.origin : '') {

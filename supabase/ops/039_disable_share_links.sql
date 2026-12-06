@@ -9,7 +9,7 @@
 begin;
 revoke execute on function public.get_shared_schedule(text, uuid) from anon, authenticated;
 revoke execute on function public.save_shared_availability(text, uuid, jsonb) from anon, authenticated;
-revoke execute on function public.save_shared_attendance(text, uuid, uuid, text) from anon, authenticated;
+revoke execute on function public.save_shared_attendance(text, uuid, uuid, text, text) from anon, authenticated;
 revoke execute on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) from authenticated;
 revoke execute on function public.list_schedule_shares(uuid) from authenticated;
 revoke execute on function public.manage_schedule_share(uuid, text) from authenticated;

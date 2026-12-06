@@ -33,6 +33,7 @@ select has_table_privilege('anon', 'public.schedule_shares', 'select')          
        has_function_privilege('authenticated', 'app_private.schedule_share_open(text)', 'execute') as authenticated_open,
        has_function_privilege('service_role', 'app_private.schedule_share_open(text)', 'execute')  as service_role_open,
        has_table_privilege('service_role', 'public.schedule_shares', 'select')                     as service_role_select,
+       has_function_privilege('service_role', 'app_private.purge_expired_schedule_data(date, text)', 'execute') as service_role_purge,
        (select relrowsecurity from pg_class where oid = 'public.schedule_shares'::regclass)        as rls_enabled,
        (select count(*) from pg_policies where schemaname = 'public' and tablename = 'schedule_shares') as policies;
 

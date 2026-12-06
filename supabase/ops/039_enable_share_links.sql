@@ -4,7 +4,7 @@
 begin;
 grant execute on function public.get_shared_schedule(text, uuid) to anon, authenticated;
 grant execute on function public.save_shared_availability(text, uuid, jsonb) to anon, authenticated;
-grant execute on function public.save_shared_attendance(text, uuid, uuid, text) to anon, authenticated;
+grant execute on function public.save_shared_attendance(text, uuid, uuid, text, text) to anon, authenticated;
 grant execute on function public.create_schedule_share(uuid, text[], date, date, uuid[], text, date) to authenticated;
 grant execute on function public.list_schedule_shares(uuid) to authenticated;
 grant execute on function public.manage_schedule_share(uuid, text) to authenticated;

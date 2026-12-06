@@ -329,8 +329,9 @@ export async function fetchAttendance(backend, teamId, events, rosterIds) {
 
 export async function saveAttendance(backend, teamId, event, playerId, response) {
   if (backend === 'share') {
-    // schedule_key はサーバーが予定の行から作る
-    await callShareSave('save_shared_attendance', { p_game_id: event.id, p_player_id: playerId, p_response: response })
+    // 保存する schedule_key はサーバーが予定の行から作る
+    // 画面で見ていた予定の schedule_key を送り、サーバーで現在の予定と照合する(予定が変更されていれば stale で拒否される)
+    await callShareSave('save_shared_attendance', { p_game_id: event.id, p_player_id: playerId, p_response: response, p_schedule_key: scheduleKey(event) })
     return
   }
   const row = { response, schedule_key: response ? scheduleKey(event) : null }

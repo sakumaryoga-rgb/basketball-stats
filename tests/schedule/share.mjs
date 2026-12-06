@@ -37,7 +37,7 @@ const rest = async (p, init = {}, token = SERVICE) => {
   return { status: r.status, data: text ? JSON.parse(text) : null }
 }
 const PSQL = process.env.PSQL || (existsSync('/opt/homebrew/opt/postgresql@17/bin/psql') ? '/opt/homebrew/opt/postgresql@17/bin/psql' : 'psql')
-const sql = (q) => execFileSync(PSQL, ['-h', '127.0.0.1', '-p', PGPORT, '-U', 'postgres', '-d', 'stack', '-tAc', q], { encoding: 'utf8' }).trim()
+const sql = (q) => execFileSync(PSQL, ['-h', '127.0.0.1', '-p', PGPORT, '-U', 'postgres', '-d', 'stack', '-tAc', q], { encoding: 'utf8', env: { ...process.env, PGTZ: 'Asia/Tokyo' } }).trim()
 const results = []
 const check = (label, ok, detail) => results.push(`${ok ? 'PASS' : 'FAIL'} | ${label}${ok ? '' : ` | ${JSON.stringify(detail)}`}`)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -200,6 +200,22 @@ try {
   await btn('参加').tap()
   await sleep(800)
   check('再確認待ちから回答し直すと、新しい日時で保存される', (await dbResponse())?.schedule_key === `${D1}|06:30|07:00|区民体育館`, await dbResponse())
+  // 画面が古い予定を表示している間に、予定の場所が変更された → その画面からの回答は保存せず、最新の予定を表示して回答し直してもらう
+  const beforeStale = await dbResponse()
+  await rest(`/games?id=eq.${game.id}`, { method: 'PATCH', body: JSON.stringify({ location: '総合体育館' }) })
+  await btn('未定').tap()
+  await a.getByText('練習予定の日時・場所が変更されていました').waitFor({ timeout: 10000 })
+  await a.locator(`#shared-event-${game.id}`).getByText('総合体育館').waitFor({ timeout: 10000 })
+  await sleep(500)
+  check('予定の変更後に古い表示のまま回答: 保存せず(変更後の予定への回答にしない)、元の回答に戻して最新の予定を表示する', JSON.stringify(await dbResponse()) === JSON.stringify(beforeStale) && (await btn('参加').getAttribute('aria-pressed')) === 'false', { db: await dbResponse() })
+  await btn('未定').tap()
+  for (let i = 0; i < 40 && (await dbResponse())?.response !== 'maybe'; i++) await sleep(250)
+  check('最新の予定を見て回答し直すと、変更後の予定への回答として保存される', JSON.stringify(await dbResponse()) === JSON.stringify({ response: 'maybe', schedule_key: `${D1}|06:30|07:00|総合体育館` }), await dbResponse())
+  await rest(`/games?id=eq.${game.id}`, { method: 'PATCH', body: JSON.stringify({ location: '区民体育館' }) })
+  await visible(a)
+  await a.locator(`#shared-event-${game.id}`).getByText('区民体育館').waitFor({ timeout: 10000 })
+  await btn('参加').tap()
+  for (let i = 0; i < 40 && (await dbResponse())?.response !== 'yes'; i++) await sleep(250)
 
   // ===== 3b. 共有する側(SCHEDULEの共有アイコン → 共有設定 → リンク作成 → メッセージ・コピー → 開ける) =====
   await ctxApp.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://localhost:5314' })
@@ -279,7 +295,7 @@ try {
   await shot(ro, 'share-readonly')
   check('閲覧専用リンク: 練習予定だけを表示し、メンバー選択・入力欄を出さない', (await ro.getByTestId('shared-member').count()) === 0 && (await ro.locator('[data-block]').count()) === 0 && (await ro.getByRole('button', { name: /: 参加$/ }).count()) === 0)
   const roBefore = JSON.stringify(await dbResponse())
-  const roWrite = await rest('/rpc/save_shared_attendance', { method: 'POST', body: JSON.stringify({ p_token: roShare.token, p_game_id: game.id, p_player_id: P1, p_response: 'no' }) }, ANON)
+  const roWrite = await rest('/rpc/save_shared_attendance', { method: 'POST', body: JSON.stringify({ p_token: roShare.token, p_game_id: game.id, p_player_id: P1, p_response: 'no', p_schedule_key: `${D1}|06:30|07:00|区民体育館` }) }, ANON)
   check('閲覧専用リンク: 直接リクエストしても回答は保存できない', roWrite.data?.status === 'forbidden' && JSON.stringify(await dbResponse()) === roBefore, roWrite)
 
   // ===== 6. 無効化: 送信待ちの変更は保存されず、画面は無効の表示になる =====
@@ -296,7 +312,8 @@ try {
 
   // ===== 7. 期限切れ・不正なトークン =====
   const expShare = await create({ p_kinds: ['availability'], p_start: D, p_end: D })
-  sql(`update schedule_shares set expires_at = now() - interval '1 second' where id = '${expShare.id}'`)
+  // 有効期限は計算式と一致させる必要があるため、期間と作成日時を過去にずらして期限切れにする
+  sql(`update schedule_shares set start_date = current_date - 20, end_date = current_date - 20, deadline = null, created_at = now() - interval '30 days', expires_at = ((current_date - 12)::timestamp at time zone 'Asia/Tokyo') where id = '${expShare.id}'`)
   const exp = await openShare(expShare.token)
   await exp.getByText('このリンクは有効期限が切れています').waitFor({ timeout: 15000 })
   check('期限切れのリンク: 期限切れと表示し、内容を出さない', (await exp.getByTestId('shared-team').count()) === 0)
