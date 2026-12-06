@@ -189,6 +189,21 @@ html.app-height-locked {
   body {
     @apply bg-background text-foreground;
   }
+  /* iOS Safariは、ダブルタップでの拡大を判定するため、短い間隔で近い位置(約45pt以内)を2回タップすると
+     2回目を「1回目と同じ場所のダブルタップ」として扱い、2回目のclickを1回目にタップした要素へ送ることがある
+     (スケジュールの2時間ブロックで、隣のブロックの近い側を続けて押すと、最初のブロックが解除されていた)。
+     押せる要素ではダブルタップでの拡大を無効にし、1回ごとのタップを、その位置の要素のclickとして扱わせる。
+     スクロール・ピンチでの拡大はそのまま使える */
+  button,
+  a,
+  label,
+  summary,
+  select,
+  input,
+  textarea,
+  [role='button'] {
+    touch-action: manipulation;
+  }
   html {
     @apply font-sans;
   }

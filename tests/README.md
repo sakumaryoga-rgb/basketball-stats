@@ -19,7 +19,7 @@ bash tests/db/test_retention.sh                # migration 038(参加できる�
 node tests/schedule/unit.mjs                   # スケジュール調整の計算(2時間ブロックと既存データの互換・予定の配置・日付タップの行き先・人数の上限なし)
 node tests/schedule/ui.mjs                     # スケジュール画面の部品をiPhone相当の画面・タッチ操作で確認(ブロック入力・予定ブロック・出欠のメンバー切り替え・スクロール)
 bash tests/billing/setup_stack.sh && node tests/schedule/sync.mjs   # SCHEDULEの出欠がPRACTICEのカレンダーの参加人数に反映されるか(ローカルのDB・2端末・再読み込み)
-bash tests/billing/setup_stack.sh && node tests/schedule/live.mjs   # 実際のSCHEDULE画面で、即時反映・連続操作・通信の遅延/失敗/順番の入れ替わり・取り直しとの競合(参加可能時間・出欠)
+bash tests/billing/setup_stack.sh && node tests/schedule/live.mjs   # 実際のSCHEDULE画面で、即時反映・連続操作・通信の遅延/失敗/順番の入れ替わり・取り直しとの競合(参加可能時間・出欠)、座標を指定したタッチ操作(隣のブロックの境界付近・高速連続・スクロール)、終日ボタンの連続操作
 
 bash tests/db/cluster.sh stop
 ```

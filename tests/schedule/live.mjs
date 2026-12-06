@@ -127,6 +127,77 @@ const block = (page, b) => page.locator(`[data-block="${D}|${b}"]`)
 try {
   const a = await openDevice()
 
+  // 0. 座標を指定したタッチ操作(DOM要素の指定ではなく、指が触れた位置で判定されること)
+  const rects = () => a.evaluate((iso) => [...document.querySelectorAll(`[data-block^="${iso}|"], button[aria-label$="を終日参加可能にする"]`)].map((el) => { const g = document.querySelector('[data-testid="week-grid"]').getBoundingClientRect(); const r = el.getBoundingClientRect(); return [r.x - g.x, r.y - g.y, r.width, r.height].map((v) => Math.round(v * 100) / 100).join(',') }), D)
+  // 横の隣の列(同じ週の前後の日)
+  const nb = await a.evaluate((iso) => { const cols = [...document.querySelectorAll('[data-block$="|8"]')].map((el) => el.dataset.block.split('|')[0]); const i = cols.indexOf(iso); return cols[i + 1] ?? cols[i - 1] }, D)
+  // この画面はbodyが縦スクロールする。測る前に、対象のブロックを画面の中央付近へ動かす(画面外の座標をタップしないように)
+  const box = async (date, b) => {
+    await a.evaluate((s) => { const el = document.querySelector(s); const r = el.getBoundingClientRect(); if (r.top < 200 || r.bottom > innerHeight - 150) el.scrollIntoView({ block: 'center' }) }, `[data-block="${date}|${b}"]`)
+    return a.locator(`[data-block="${date}|${b}"]`).boundingBox()
+  }
+  const isOn = async (date, b) => (await a.locator(`[data-block="${date}|${b}"]`).getAttribute('aria-pressed')) === 'true'
+  const before0 = await rects()
+  const geo = await a.evaluate((iso) => {
+    const out = []
+    for (let b = 0; b < 11; b++) {
+      const r1 = document.querySelector(`[data-block="${iso}|${b}"]`).getBoundingClientRect()
+      const r2 = document.querySelector(`[data-block="${iso}|${b + 1}"]`).getBoundingClientRect()
+      out.push(Math.abs(r1.bottom - r2.top) < 0.01)
+    }
+    return { contiguous: out.every(Boolean), touchAction: getComputedStyle(document.querySelector(`[data-block="${iso}|8"]`)).touchAction }
+  }, D)
+  check('ブロックの判定領域: 上下の隣のブロックと隙間・重なりなく接している', geo.contiguous, geo)
+  check('ブロックはダブルタップでの拡大の判定対象外(touch-action: manipulation)', geo.touchAction === 'manipulation', geo)
+  {
+    const r8 = await box(D, 8)
+    const edge = r8.y + r8.height // 16〜18時と18〜20時の境界
+    const hit = await a.evaluate(({ x, y1, y2 }) => [y1, y2].map((y) => document.elementFromPoint(x, y)?.closest('[data-block]')?.dataset.block), { x: r8.x + r8.width / 2, y1: edge - 1, y2: edge + 1 })
+    check('境界の1px上は上のブロック、1px下は下のブロックとして判定される', hit[0] === `${D}|8` && hit[1] === `${D}|9`, hit)
+    // 中央をタップした直後に、下の隣のブロックの「近い側」(境界から3px)をタップ
+    await a.touchscreen.tap(r8.x + r8.width / 2, r8.y + r8.height / 2)
+    await a.touchscreen.tap(r8.x + r8.width / 2, edge + 3)
+    check('座標タップ: 中央 → 下の隣の境界付近を続けて押すと、2つとも選択される(最初のブロックが解除されない)', (await isOn(D, 8)) && (await isOn(D, 9)), [await isOn(D, 8), await isOn(D, 9)])
+    // 下のブロックの中央 → 上の隣の境界付近(解除)
+    const r9 = await box(D, 9)
+    await a.touchscreen.tap(r9.x + r9.width / 2, r9.y + r9.height / 2)
+    await a.touchscreen.tap(r9.x + r9.width / 2, r9.y - 3)
+    check('座標タップ: 下 → 上の隣の境界付近を続けて押すと、2つとも解除される', !(await isOn(D, 8)) && !(await isOn(D, 9)), [await isOn(D, 8), await isOn(D, 9)])
+    // 横の隣の列の境界付近
+    const left = (await box(D, 8)).x < (await box(nb, 8)).x
+    await a.touchscreen.tap(r8.x + r8.width / 2, r8.y + r8.height / 2)
+    const rn = await box(nb, 8)
+    await a.touchscreen.tap(left ? rn.x + 2 : rn.x + rn.width - 2, rn.y + rn.height / 2)
+    check('座標タップ: 横の隣の列の境界付近を続けて押すと、2つとも選択される', (await isOn(D, 8)) && (await isOn(nb, 8)), [await isOn(D, 8), await isOn(nb, 8)])
+    // 上下左右の隣を、境界付近で高速に連続操作
+    const seq = [[D, 7, 'bottom'], [D, 8, 'top'], [nb, 8, 'center'], [nb, 9, 'top'], [D, 9, 'top'], [D, 10, 'top']]
+    for (const [date, b, where] of seq) {
+      const r = await box(date, b)
+      const y = where === 'top' ? r.y + 3 : where === 'bottom' ? r.y + r.height - 3 : r.y + r.height / 2
+      await a.touchscreen.tap(r.x + r.width / 2, y)
+    }
+    // D: 7 選択, 8 解除, 9 選択, 10 選択 / nb: 8 解除, 9 選択
+    const after = [await isOn(D, 7), await isOn(D, 8), await isOn(D, 9), await isOn(D, 10), await isOn(nb, 8), await isOn(nb, 9)]
+    check('座標タップ: 上下左右の隣を境界付近で高速に連続操作しても、押した位置のブロックだけが切り替わる', JSON.stringify(after) === JSON.stringify([true, false, true, true, false, true]), after)
+    await saved(a); await sleep(300)
+    check('座標タップの連続操作: DBも一致', (await dbMask()) === bits(14, 15, 18, 19, 20, 21), await dbMask())
+    check('選択の前後で、ブロック・終日ボタンの位置と大きさが変わらない', JSON.stringify(await rects()) === JSON.stringify(before0))
+    // ブロックの上から始めたスクロール操作では、ブロックは切り替わらない
+    const r6 = await box(D, 11)
+    const cdp = await a.context().newCDPSession(a)
+    const pressedCount = () => a.locator('[data-block][aria-pressed="true"]').count()
+    const n0 = await pressedCount()
+    await cdp.send('Input.synthesizeScrollGesture', { x: Math.round(r6.x + r6.width / 2), y: Math.round(r6.y + r6.height / 2), yDistance: (await a.evaluate(() => document.body.scrollTop)) > 200 ? 150 : -150, gestureSourceType: 'touch', speed: 800 })
+    await sleep(300)
+    const moved = Math.abs((await a.locator(`[data-block="${D}|11"]`).boundingBox()).y - r6.y) > 20
+    check('ブロックの上から始めたスクロールで、ブロックが切り替わらない(スクロールはできる)', (await pressedCount()) === n0 && moved, { n0, n: await pressedCount(), moved })
+    // 元に戻す(この日は未入力、隣の日も未入力)
+    for (const [date, b] of [[D, 7], [D, 9], [D, 10], [nb, 9]]) await a.locator(`[data-block="${date}|${b}"]`).tap()
+    await saved(a); await sleep(300)
+    check('座標タップのテストの後片付け: この日・隣の日とも未入力', (await dbMask()) === null && (await rest(`/player_availability?select=hour_mask&player_id=eq.${P1}&date=eq.${nb}`)).data[0]?.hour_mask == null)
+    await a.evaluate(() => document.body.scrollTo(0, 0))
+  }
+
   // 1. 選択 → 解除(タップした瞬間に反映、途中で元に戻らない)
   await record(a, `[data-block="${D}|9"]`)
   await block(a, 9).tap()
@@ -191,6 +262,53 @@ try {
   await saved(a); await sleep(300)
   check('終日と個別ブロックの連続切り替え: 最後の状態どおり(0〜2時だけ解除)で、DBも一致', (await dbMask()) === (FULL & ~bits(0, 1)) && !(await pressed(a, 0)) && (await pressed(a, 9)), await dbMask())
   void allDay; void dayLabel
+
+  // 7b. 終日ボタンの選択・解除: 終日ボタンと全12ブロックの表示が、押した瞬間に変わり、保存中・保存後・取り直しで揺り戻らない
+  const dayName = `${Number(D.slice(5, 7))}月${Number(D.slice(8, 10))}日`
+  const recordAllDay = () => a.evaluate(({ name, iso }) => {
+    const read = () => {
+      const btn = document.querySelector(`button[aria-label="${name}を終日参加可能にする"]`)
+      const n = document.querySelectorAll(`[data-block^="${iso}|"][aria-pressed="true"]`).length
+      return `${btn?.getAttribute('aria-pressed')}:${n}`
+    }
+    window.__ad = [read()]
+    window.__adObs?.disconnect()
+    window.__adObs = new MutationObserver(() => { const v = read(); if (window.__ad.at(-1) !== v) window.__ad.push(v) })
+    window.__adObs.observe(document.querySelector('[data-testid="week-grid"]'), { attributes: true, subtree: true, attributeFilter: ['aria-pressed'] })
+  }, { name: dayName, iso: D })
+  const allDayLog = () => a.evaluate(() => window.__ad)
+  const before = await dbMask() // 終日(0〜2時以外)
+  // 選択 → 保存 → 解除 → 保存
+  await recordAllDay()
+  await allDayBtn.tap()
+  check('終日ボタン: 押した瞬間に終日と12ブロックが表示される', (await allDayLog()).at(-1) === 'true:12', await allDayLog())
+  await saved(a)
+  await allDayBtn.tap()
+  check('終日ボタンの解除: 押した瞬間に12ブロックとも消える', (await allDayLog()).at(-1) === 'false:0', await allDayLog())
+  await saved(a); await sleep(800)
+  check('終日ボタンの選択 → 解除: 表示が揺り戻らない', JSON.stringify(await allDayLog()) === JSON.stringify([`false:11`, 'true:12', 'false:0']), { log: await allDayLog(), before })
+  check('終日ボタンの選択 → 解除: DBも未入力', (await dbMask()) === null, await dbMask())
+  // 低速通信で、選択 → 解除 → 選択 → 解除 → 選択を高速に。保存中に取り直しも走らせる
+  ctl.writeDelays = [1500, 1500, 1500]
+  await recordAllDay()
+  for (let i = 0; i < 5; i++) await allDayBtn.tap()
+  await sleep(900); await visible(a)
+  await saved(a); await sleep(1500)
+  const fast = await allDayLog()
+  check('終日ボタンの高速連続タップ(低速通信・保存中の取り直しあり): 押した回数分だけ変化し、最後(選択)のまま', JSON.stringify(fast) === JSON.stringify(['false:0', 'true:12', 'false:0', 'true:12', 'false:0', 'true:12']), fast)
+  check('終日ボタンの高速連続タップ: DBも終日', (await dbMask()) === FULL, await dbMask())
+  // 終日を選んだ直後(保存前)に個別のブロックを解除
+  ctl.writeDelays = [1500]
+  await recordAllDay()
+  await allDayBtn.tap() // 解除
+  await allDayBtn.tap() // 選択
+  await block(a, 6).tap() // 12-14時を解除
+  await saved(a); await sleep(1500)
+  check('終日を選んだ直後の個別ブロックの解除: 最後の操作どおりで、DBも一致', (await dbMask()) === (FULL & ~bits(12, 13)) && !(await pressed(a, 6)) && (await allDayLog()).at(-1) === 'false:11', { db: await dbMask(), log: await allDayLog() })
+  // 元の状態(0〜2時以外)に戻す
+  await allDayBtn.tap(); await block(a, 0).tap()
+  await saved(a); await sleep(300)
+  ctl.writeDelays = []
 
   // 8. 保存の失敗: エラーを表示し、入力は残して再試行できる(通信が戻ると保存される)
   ctl.failWrites = 1

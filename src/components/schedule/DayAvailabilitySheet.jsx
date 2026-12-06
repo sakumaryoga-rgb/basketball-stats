@@ -62,17 +62,17 @@ export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChang
                   aria-label={`${formatBlock(b)} ${state === 'full' ? '参加可能' : state === 'partial' ? '一部参加可能' : '未選択'}`}
                   onClick={() => onChange(toggleBlock(mask ?? null, b))}
                   className={cn(
-                    'press flex h-12 flex-col items-center justify-center rounded-xl border-2 text-xs font-bold tabular-nums transition-colors',
+                    'flex h-12 flex-col items-center justify-center rounded-xl border-2 text-xs font-bold tabular-nums',
                     state === 'full' && 'border-emerald-600 bg-emerald-500 text-white',
                     state === 'partial' && 'border-emerald-500 border-dashed bg-emerald-500/20 text-emerald-900 dark:text-emerald-100',
                     state === 'none' && 'bg-background text-foreground'
                   )}
                 >
-                  <span className="flex items-center gap-0.5">
+                  <span className="pointer-events-none flex items-center gap-0.5">
                     {state === 'full' && <Check className="size-3" strokeWidth={3} />}
                     {formatBlock(b)}
                   </span>
-                  {state === 'partial' && <span className="text-[9px] leading-none">一部(1時間)</span>}
+                  {state === 'partial' && <span className="pointer-events-none text-[9px] leading-none">一部(1時間)</span>}
                 </button>
               )
             })}
@@ -88,7 +88,7 @@ export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChang
                 type="button"
                 aria-pressed={o.active}
                 onClick={() => onChange(o.value)}
-                className={cn('press h-11 rounded-xl border-2 text-sm font-bold', o.active ? o.cls : 'bg-background')}
+                className={cn('h-11 rounded-xl border-2 text-sm font-bold', o.active ? o.cls : 'bg-background')}
               >
                 {o.label}
               </button>

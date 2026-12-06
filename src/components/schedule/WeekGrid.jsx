@@ -72,7 +72,7 @@ export function WeekGrid({
   }, [events])
 
   return (
-    <div data-no-pull-refresh className="relative overflow-clip rounded-2xl border bg-card select-none [-webkit-touch-callout:none]" data-testid="week-grid">
+    <div data-no-pull-refresh className="relative touch-manipulation overflow-clip rounded-2xl border bg-card select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]" data-testid="week-grid">
       {/* 日付の見出し(ページを縦スクロールしても上に固定) */}
       <div className="sticky top-0 z-30 flex border-b bg-card/95 backdrop-blur">
         <div className="w-8 shrink-0" />
@@ -110,7 +110,7 @@ export function WeekGrid({
                   aria-pressed={status === DAY_STATUS.allDay}
                   aria-label={`${d.getMonth() + 1}月${d.getDate()}日を終日参加可能にする`}
                   className={cn(
-                    'press flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none',
+                    'flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none',
                     status === DAY_STATUS.allDay
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : status === DAY_STATUS.unavailable
@@ -118,7 +118,7 @@ export function WeekGrid({
                         : 'bg-muted text-muted-foreground'
                   )}
                 >
-                  {status === DAY_STATUS.allDay && <Check className="size-3" strokeWidth={3} />}
+                  {status === DAY_STATUS.allDay && <Check className="pointer-events-none size-3 shrink-0" strokeWidth={3} />}
                   {status === DAY_STATUS.unavailable ? 'NG' : '終日'}
                 </button>
               ) : (
@@ -188,15 +188,15 @@ export function WeekGrid({
                         style={{ height: ROW_H * BLOCK_HOURS }}
                         onClick={() => onToggleBlock(date, b)}
                         className={cn(
-                          'relative flex w-full items-center justify-center border-b border-border/60 transition-colors',
+                          'relative flex w-full items-center justify-center border-b border-border/60',
                           b % 3 === 2 && 'border-border',
                           state === 'full' && 'bg-emerald-500 text-white',
                           state === 'partial' && 'bg-emerald-500/35 text-emerald-900 dark:text-emerald-100',
                           state === 'none' && 'active:bg-muted'
                         )}
                       >
-                        {state === 'full' && <Check className="size-3.5" strokeWidth={3} />}
-                        {state === 'partial' && <span className="text-[9px] font-bold">一部</span>}
+                        {state === 'full' && <Check className="pointer-events-none size-3.5" strokeWidth={3} />}
+                        {state === 'partial' && <span className="pointer-events-none text-[9px] font-bold">一部</span>}
                       </button>
                     )
                   })
