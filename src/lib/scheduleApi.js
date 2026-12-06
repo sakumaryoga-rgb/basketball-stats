@@ -1,8 +1,11 @@
 // スケジュール調整のデータ取得・保存。
 // backendの種類:
 //   'supabase' … 本番と同じDB(migration 036適用済み)
-//   'demo'     … ダミーデータ・この端末だけに保存。Preview・開発環境でmigration未適用のときだけ使う
-//   'missing'  … Production等でmigration 036が未適用(ダミーデータには切り替えず、準備中と表示する)
+//   'demo'     … ダミーデータ・この端末だけに保存。Preview・開発環境で、スケジュールのテーブル(migration 036)自体が無いときと、
+//                URLに ?scheduleDemo=1 を付けて明示的に選んだときだけ使う
+//   'missing'  … 必要なテーブル・列が無い(036が未適用のProduction、040が未適用の環境)。ダミーデータには切り替えず、準備中と表示する。
+//                040 のテーブルが見つからない場合は、Previewでもデモに切り替えない(本番DBが正常なのに、古い判定や一時的な
+//                スキーマの不一致で黙ってデモになり、端末だけに保存されるのを防ぐ。理由は scheduleBackendReason() で表示する)
 //   'error'    … 通信エラー等で判定できない(再試行できる)
 //   'share'    … スケジュール共有リンク(/s#トークン)。ログインせず、共有用の関数で選んだメンバー1人分だけを読み書きする
 // Productionでは、エラーやmigration未適用でも絶対にデモモードへ切り替えない(実データとダミーの混同を防ぐ)。
@@ -14,6 +17,11 @@ import { FULL_MASK, addDays, scheduleKey, todayStr, weekStartOf } from '@/lib/sc
 const DEMO_FORCE_KEY = 'scheduleDemoForced'
 const PRODUCTION_HOSTS = ['basketball-stats-mu.vercel.app']
 let backendPromise = null
+let backendReason = '' // デモ・準備中になった理由(表示用。テーブル名だけで、エラーの詳細は含めない)
+
+export function scheduleBackendReason() {
+  return backendReason
+}
 
 // デモモードを使ってよい環境か(Preview・ローカル開発のみ)
 export function demoAllowed() {
@@ -46,16 +54,32 @@ function isMissingRelation(error) {
 export function detectScheduleBackend({ retry = false } = {}) {
   if (!backendPromise || retry) {
     backendPromise = (async () => {
-      if (demoForced()) return 'demo'
+      backendReason = ''
+      if (demoForced()) {
+        backendReason = 'URLの指定(?scheduleDemo=1)でデモ表示を選んでいます'
+        return 'demo'
+      }
       try {
-        // 練習(親)と練習・公式戦の出欠(migration 040)も必要。未適用の本番DBにつながるPreviewではデモで確認する
-        const [a, g, s] = await Promise.all([
-          supabase.from('player_availability').select('player_id').limit(1),
-          supabase.from('games').select('start_time').limit(1),
-          supabase.from('event_attendance').select('event_id').limit(1),
-        ])
-        if (isMissingRelation(a.error) || isMissingRelation(g.error) || isMissingRelation(s.error)) return demoAllowed() ? 'demo' : 'missing'
-        if (a.error || g.error || s.error) return 'error'
+        // 参加可能日時(036)・予定の時刻(036)・練習(親)と練習・公式戦の出欠(040)
+        const checks = [
+          ['player_availability', supabase.from('player_availability').select('player_id').limit(1)],
+          ['games.start_time', supabase.from('games').select('start_time').limit(1)],
+          ['practice_sessions', supabase.from('practice_sessions').select('id').limit(1)],
+          ['event_attendance', supabase.from('event_attendance').select('event_id').limit(1)],
+        ]
+        const results = await Promise.all(checks.map(([, q]) => q))
+        const missing = checks.filter((_, i) => isMissingRelation(results[i].error)).map(([name]) => name)
+        // スケジュールのテーブル自体が無い(036未適用): Preview・開発環境だけデモで確認できる
+        if (missing.includes('player_availability')) {
+          backendReason = `データベースに ${missing.join('・')} がありません`
+          return demoAllowed() ? 'demo' : 'missing'
+        }
+        // 040 などのテーブル・列が見つからない: デモには切り替えず、準備中と表示する
+        if (missing.length > 0) {
+          backendReason = `データベースに ${missing.join('・')} が見つかりません`
+          return 'missing'
+        }
+        if (results.some((r) => r.error)) return 'error'
         return 'supabase'
       } catch {
         return 'error'

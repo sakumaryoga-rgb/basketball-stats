@@ -13,7 +13,7 @@ import { useAttendance } from '@/hooks/useAttendance'
 import { useScheduleMember } from '@/hooks/useScheduleMember'
 import { useScheduleDraft } from '@/hooks/useScheduleDraft'
 import { useLeaveGuard } from '@/hooks/useLeaveGuard'
-import { subscribeSchedule } from '@/lib/scheduleApi'
+import { scheduleBackendReason, subscribeSchedule } from '@/lib/scheduleApi'
 import {
   FULL_MASK,
   addDays,
@@ -356,6 +356,7 @@ export function PracticeSchedule({ teamId, teamName }) {
         <p className="flex items-start gap-2 rounded-xl bg-amber-100 px-3 py-2 text-xs font-medium text-amber-900 dark:bg-amber-500/15 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 size-4 shrink-0" />
           デモ表示中: 参加可能日時・出欠・予定はダミーデータで、入力内容はこの端末にだけ保存されます(他のメンバーとは共有されません)
+          {scheduleBackendReason() && `。理由: ${scheduleBackendReason()}`}
         </p>
       )}
 
@@ -367,7 +368,7 @@ export function PracticeSchedule({ teamId, teamName }) {
           </p>
           <p className="text-xs text-muted-foreground">
             {detected === 'missing'
-              ? 'データベースの更新が完了すると使えるようになります。'
+              ? `データベースの更新が完了すると使えるようになります。${scheduleBackendReason() ? `(${scheduleBackendReason()})` : ''}`
               : '通信状況を確認して、もう一度お試しください。'}
           </p>
           <Button variant="outline" onClick={retryBackend}>
