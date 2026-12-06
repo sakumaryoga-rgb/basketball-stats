@@ -43,6 +43,10 @@ const AdminDashboard = lazy(() => import('@/routes/AdminDashboard').then((m) => 
 
 // ScoreSheetは印刷専用CSS(@media print)を含み、スコアシートを開いた時だけ
 // 必要な機能のため、通常バンドルには含めずlazyで分割する。
+// スケジュール共有リンク(/s#トークン)の画面。ログイン・チーム参加をしない独立した画面のため、
+// アプリ本体(MainApp: 匿名サインイン・チーム参加)とLINE内ブラウザのゲートの外に置き、別のファイルに分けて読み込む
+const SharedSchedule = lazy(() => import('@/routes/SharedSchedule').then((m) => ({ default: m.SharedSchedule })))
+
 const ScoreSheet = lazy(() => import('@/routes/ScoreSheet').then((m) => ({ default: m.ScoreSheet })))
 
 // 運営者専用の/adminは、匿名認証・チームセッション(useSession/useTeams)を一切使わない
@@ -54,6 +58,26 @@ export default function App() {
       {/* 有料機能利用規約・特定商取引法に基づく表記は、ログインやチーム参加をしていなくても表示できるよう、アプリ本体(MainApp)の外に置く */}
       <Route path="/legal/paid-terms" element={<PaidTerms />} />
       <Route path="/legal/tokushoho" element={<Tokushoho />} />
+      {/* 共有リンクの画面から開くプライバシーポリシー(ログイン・チーム参加をせずに表示する) */}
+      <Route
+        path="/legal/privacy"
+        element={
+          <div className="min-h-svh bg-background px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(2.5rem+env(safe-area-inset-bottom))] text-foreground">
+            <div className="mx-auto max-w-lg">
+              <PrivacyPolicy standalone />
+            </div>
+          </div>
+        }
+      />
+      {/* スケジュール共有リンク: 匿名ユーザーを作らず、チームにも参加しない(MainAppとExternalBrowserGateの外) */}
+      <Route
+        path="/s"
+        element={
+          <Suspense fallback={<FullScreenLoader />}>
+            <SharedSchedule />
+          </Suspense>
+        }
+      />
       <Route
         path="/admin"
         element={

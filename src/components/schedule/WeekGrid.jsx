@@ -59,8 +59,10 @@ export function WeekGrid({
   onDayAllDay, // (date) 終日OKの切り替え
   onDayHeader, // (date) 日付見出しのタップ
   onEventClick, // (eventId) 練習予定のタップ
+  editableDates, // Set(date) 入力できる日(スケジュール共有リンクの期間)。省略時はすべての日
 }) {
   const isMe = mode === 'me'
+  const canEdit = (date) => !editableDates || editableDates.has(date)
 
   const eventsByDate = useMemo(() => {
     const map = new Map()
@@ -106,11 +108,12 @@ export function WeekGrid({
               {isMe ? (
                 <button
                   type="button"
+                  disabled={!canEdit(date)}
                   onClick={() => onDayAllDay(date)}
                   aria-pressed={status === DAY_STATUS.allDay}
                   aria-label={`${d.getMonth() + 1}月${d.getDate()}日を終日参加可能にする`}
                   className={cn(
-                    'flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none',
+                    'flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none disabled:invisible',
                     status === DAY_STATUS.allDay
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : status === DAY_STATUS.unavailable
@@ -172,7 +175,8 @@ export function WeekGrid({
               className={cn(
                 'relative min-w-0 flex-1 border-r last:border-r-0',
                 date === focusDate && 'bg-primary/5',
-                isMe && status === DAY_STATUS.unavailable && 'bg-destructive/10'
+                isMe && status === DAY_STATUS.unavailable && 'bg-destructive/10',
+                isMe && !canEdit(date) && 'bg-muted/60'
               )}
             >
               {isMe
@@ -186,6 +190,7 @@ export function WeekGrid({
                         aria-label={`${date} ${formatBlock(b)} ${state === 'full' ? '参加可能' : state === 'partial' ? '一部参加可能' : '未選択'}`}
                         aria-pressed={state === 'full'}
                         style={{ height: ROW_H * BLOCK_HOURS }}
+                        disabled={!canEdit(date)}
                         onClick={() => onToggleBlock(date, b)}
                         className={cn(
                           'relative flex w-full items-center justify-center border-b border-border/60',

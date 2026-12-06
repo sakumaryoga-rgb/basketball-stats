@@ -58,7 +58,8 @@ const browser = await chromium.launch({ executablePath: CHROME, headless: true }
 const device = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
 const URL_ = `http://localhost:5312/tests/schedule/sync.html?team=${TEAM}`
 const badge = (page, date) => page.getByTestId('heatmap').getByTestId(`attending-${date}`)
-const badgeNum = async (page, date) => ((await badge(page, date).count()) ? Number(await badge(page, date).textContent()) : 0)
+// 人数のバッジは0人のとき表示されないため、表示の有無と人数を1回で読む(読む途中でバッジが消えても待ち続けない)
+const badgeNum = (page, date) => page.evaluate((id) => Number(document.querySelector(`[data-testid="heatmap"] [data-testid="${id}"]`)?.textContent ?? 0), `attending-${date}`)
 const waitBadge = async (page, date, n) => {
   for (let i = 0; i < 40; i++) {
     if ((await badgeNum(page, date)) === n) return true
@@ -95,6 +96,9 @@ try {
   check('参加 → 不参加: 1人減る', await waitBadge(a, D10, 0), await badgeNum(a, D10))
   await respond(a, 'syncA', 'A選手', '参加')
   await respond(a, 'syncA', 'A選手', '未定')
+  // 直前も0人のため、保存が終わってから確かめる(途中の「参加」の反映を、次の確認に持ち越さない)
+  for (let i = 0; i < 40 && (await rest(`/practice_attendance?select=response&team_id=eq.${TEAM}&player_id=eq.aaaaaaaa-0000-0000-0000-0000000000a1&response=eq.maybe`)).data.length === 0; i++) await a.waitForTimeout(150)
+  await a.waitForTimeout(500)
   check('参加 → 未定: 1人減る', await waitBadge(a, D10, 0), await badgeNum(a, D10))
   await respond(a, 'syncA', 'A選手', '参加')
   await respond(a, 'syncA', 'A選手2', '参加')

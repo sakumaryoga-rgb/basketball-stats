@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CalendarClock, Check, ChevronDown, ChevronRight, MapPin, Pencil, UserRound, Users, Vote } from 'lucide-react'
+import { CalendarClock, ChevronDown, ChevronRight, MapPin, Pencil, Share2, UserRound, Users, Vote } from 'lucide-react'
 import { GameSetupSheet, SetupField, SetupSection } from '@/components/fun/GameSetupSheet'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { Input } from '@/components/ui/input'
@@ -10,6 +10,7 @@ import { formatDate } from '@/lib/format'
 import { attendanceSummary, availableForEvent, eventTypeLabel, formatEventTime, trimTime, validateTimes } from '@/lib/schedule'
 import { cn } from '@/lib/utils'
 import { RESPONSES } from '@/components/schedule/responses'
+import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
 
 
 function MemberChips({ players, previous }) {
@@ -35,7 +36,7 @@ function MemberChips({ players, previous }) {
 // 入力するメンバーは、この画面を開いたときは端末で選んでいるメンバー。画面内で切り替えても端末の設定は変えない。
 // 回答のボタンは常に「表示中のメンバー」の分だけを保存する(切り替えたら、そのメンバーの登録済みの回答を表示する)。
 // 出欠は参加可能時間帯とは別のデータで、試合の参加者・STARTING FIVE・シューティングの記録対象には影響しない
-export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onUpdate, saveError }) {
+export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onUpdate, onShare, saveError }) {
   const [responderId, setResponderId] = useState(defaultMember?.id ?? null)
   const [listOpen, setListOpen] = useState(!defaultMember)
   const [editing, setEditing] = useState(false)
@@ -154,33 +155,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         </div>
         {member && (
           <>
-            <div className="grid grid-cols-3 gap-2">
-              {RESPONSES.map((r) => {
-                const active = mine?.response === r.key
-                return (
-                  <button
-                    key={r.key}
-                    type="button"
-                    aria-pressed={active && !mineStale}
-                    aria-label={`${member.name}: ${r.label}`}
-                    onClick={() => onRespond(event, member.id, active && !mineStale ? null : r.key)}
-                    className={cn(
-                      'press relative flex h-16 flex-col items-center justify-center rounded-2xl border-2 font-bold transition-colors',
-                      active ? r.on : 'bg-background text-foreground hover:bg-muted',
-                      active && mineStale && 'border-dashed opacity-70',
-                      active && !mineStale && 'shadow-md ring-2 ring-offset-2 ring-offset-background ring-foreground/30'
-                    )}
-                  >
-                    {active && !mineStale && <Check className="absolute top-1 right-1 size-3.5" strokeWidth={3} />}
-                    <span className="text-2xl leading-none">{r.mark}</span>
-                    <span className="mt-1 text-xs">{r.label}</span>
-                  </button>
-                )
-              })}
-            </div>
-            {mineStale && (
-              <p className="rounded-lg bg-amber-100 px-2 py-1.5 text-[11px] font-bold text-amber-900">開催日時・場所の変更前の回答です。回答し直してください</p>
-            )}
+            <AttendanceButtons member={member} response={mine?.response} stale={mineStale} onRespond={(response) => onRespond(event, member.id, response)} />
             {saveError && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive">{saveError}</p>}
           </>
         )}
@@ -262,6 +237,19 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
               変更
             </Button>
           </div>
+        )}
+        {onShare && !event.demo && (
+          <button
+            type="button"
+            onClick={() => onShare(event)}
+            className="press flex items-center justify-between rounded-xl border px-3 py-2.5 text-sm font-bold hover:bg-muted"
+          >
+            <span className="flex items-center gap-2">
+              <Share2 className="size-4" />
+              この予定の出欠を共有
+            </span>
+            <ChevronRight className="size-4 text-muted-foreground" />
+          </button>
         )}
         {!event.demo && (
           <Link

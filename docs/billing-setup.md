@@ -118,6 +118,33 @@ Supabase Freeプランには自動バックアップがないため、適用前�
 2. 3 のバックアップから、必要な範囲を一時テーブルに戻してから本テーブルへ入れる(自分で上書きせず相談する)。
    選手・練習予定が既に削除されている行は、外部キーの制約で戻せない
 
+### 2-3c. スケジュール共有リンク(migration 039)
+
+LINE等で送るリンク(`https://basketball-stats-mu.vercel.app/s#トークン`)から、ログインせずに練習予定の確認・参加できる日時の入力・出欠の回答をする機能。
+リンクを開いても匿名ユーザー(auth.users)・チーム所属(team_members)は作られず、既存のRLSも変えない。
+共有用の関数が呼ばれるたびに、トークン・無効化・有効期限・機能利用権限・共有範囲・1日の呼び出し回数(1共有あたり5000回)を確認する。
+039は038の削除処理を置き換えるため、**038の適用が前提**(順番: 036 → 037 → 038 → 039)。
+
+1. **038の適用状況の確認**(読み取りのみ): `supabase/checks/038_applied_status.sql`
+   - 1の4項目がすべて true → 038は適用済み。2へ
+   - すべて false → 038は未適用。先に 2-3b の 1(038の確認SQL → 本体 → 確認SQL)を行う(自動削除の開始は別に承認を取る)
+2. **039の適用**(SQL Editor): `supabase/checks/039_precheck.sql`(has_036・has_037・has_038 = true、share_table = false) →
+   `supabase/migrations/039_schedule_share.sql` → `supabase/checks/039_postcheck.sql`(share_functions = 6、purge_replaced = true、
+   実行権限・RLSの期待値はファイル内のコメントのとおり。既存のRLSポリシーの数がprecheckと同じ)
+3. **Previewでの確認**(Tokyo Cometsだけで行う): SCHEDULEの右上の共有アイコンが表示される(039適用前は表示されない)。
+   リンクを作成し、iPhoneのSafari・LINE内ブラウザ・ホーム画面のPWAがある状態で開いて回答できること、
+   SCHEDULE・PRACTICEに反映されること、無効化すると開けなくなることを確かめる
+4. **自動削除**: 038の自動削除(pg_cron)を開始済みなら、同じジョブが期限切れ・無効化から30日を過ぎた共有リンクも削除する(追加の設定は不要)。
+   未開始なら、開始するまで共有リンクは削除されない(リンク自体は有効期限を過ぎると使えなくなる)。実行記録の `shares_deleted` に件数が残る
+5. **ロールバック**: `supabase/rollbacks/039_schedule_share_rollback.sql`(共有リンクと関数を削除し、削除処理を038の定義に戻す。
+   共有リンクから保存された回答は既存のテーブルに残る)。038もロールバックする場合は、039のロールバックを先に行う
+
+共有リンクの運用:
+- 発行・無効化・削除はアプリ内(SCHEDULEの共有アイコン →「発行済みのリンク」)で、チームのメンバーが行う
+- 緊急時にチームの全リンクを止める: `update schedule_shares set revoked_at = now() where team_id = '<team id>' and revoked_at is null;`
+  (全チーム分を止める場合は where を外す。機能利用権限を外したチームのリンクも、その時点で使えなくなる)
+- 共有リンク経由の利用は匿名ユーザーを作らないため、管理ダッシュボードのDAU・WAU・MAUには含まれない
+
 ### 2-4. アプリの公開と初期設定
 
 承認後に main へマージしてProductionに反映し、本番の /admin で次を行う

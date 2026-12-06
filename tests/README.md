@@ -11,14 +11,17 @@ bash tests/db/cluster.sh start                 # ローカルのPostgreSQLを起
 bash tests/db/run_billing_rls.sh               # migration 036/037 のRLS・権限・期限・集計・ロールバックの検証
 BASE_VARIANT=full bash tests/db/run_billing_rls.sh  # 同上。032〜035をそのまま適用した状態(既定は本番と同じくadmin_daily_games_by_typeが無い状態)
 bash tests/db/verify_roundtrip.sh              # 036→037の連続適用と037→036のロールバック: 既存データ・集計関数・スキーマが適用前と一致するか(両方の状態で)
-bash tests/billing/setup_stack.sh              # 036/037を適用したDB + PostgREST(ポート3901)
+bash tests/billing/setup_stack.sh              # 036〜039を適用したDB + PostgREST(ポート3901)
 node tests/billing/e2e.mjs                     # 申し込み・Webhook・管理APIの結合テスト(フェイクのStripe)
 bash tests/billing/setup_stack.sh && node tests/billing/phase1.mjs   # 第1段階(Stripe・事業者情報・規約が未設定)の確認
 bash tests/billing/setup_stack.sh && npm run build && node tests/billing/admin-ui.mjs   # 管理画面をChrome(ヘッドレス)で実際に操作する確認(無料開放・テスト専用の指定・失敗時の表示と記録)
+bash tests/db/test_schedule_share.sh           # migration 039(スケジュール共有リンク): 範囲・無効化・期限切れ・機能利用権限の失効・呼び出し回数の上限・不正なリクエスト・ユーザーと所属が増えないこと・削除処理・ロールバック
+WITH_039=1 bash tests/db/test_retention.sh     # 039で置き換えた削除処理でも、参加できる日時・出欠の削除が038と同じか
 bash tests/db/test_retention.sh                # migration 038(参加できる日時・出欠の保存期間1年): 境界・うるう年・冪等性・権限・対象外データ
 node tests/schedule/unit.mjs                   # スケジュール調整の計算(2時間ブロックと既存データの互換・予定の配置・日付タップの行き先・人数の上限なし)
 node tests/schedule/ui.mjs                     # スケジュール画面の部品をiPhone相当の画面・タッチ操作で確認(ブロック入力・予定ブロック・出欠のメンバー切り替え・スクロール)
 bash tests/billing/setup_stack.sh && node tests/schedule/sync.mjs   # SCHEDULEの出欠がPRACTICEのカレンダーの参加人数に反映されるか(ローカルのDB・2端末・再読み込み)
+bash tests/billing/setup_stack.sh && node tests/schedule/share.mjs  # 共有リンクの画面(ログイン情報なし・LINEのUser-Agent)と共有の設定: 表示範囲・保存・SCHEDULEとの同期・連続操作・無効化・期限切れ・匿名ユーザーが増えないこと・トークンが通信のURLや端末に残らないこと
 bash tests/billing/setup_stack.sh && node tests/schedule/live.mjs   # 実際のSCHEDULE画面で、即時反映・連続操作・通信の遅延/失敗/順番の入れ替わり・取り直しとの競合(参加可能時間・出欠)、座標を指定したタッチ操作(隣のブロックの境界付近・高速連続・スクロール)、終日ボタンの連続操作
 
 bash tests/db/cluster.sh stop

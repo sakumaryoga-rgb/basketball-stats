@@ -4,8 +4,10 @@
 //   'demo'     … ダミーデータ・この端末だけに保存。Preview・開発環境でmigration未適用のときだけ使う
 //   'missing'  … Production等でmigration 036が未適用(ダミーデータには切り替えず、準備中と表示する)
 //   'error'    … 通信エラー等で判定できない(再試行できる)
+//   'share'    … スケジュール共有リンク(/s#トークン)。ログインせず、共有用の関数で選んだメンバー1人分だけを読み書きする
 // Productionでは、エラーやmigration未適用でも絶対にデモモードへ切り替えない(実データとダミーの混同を防ぐ)。
 import { supabase } from '@/supabaseClient'
+import { shareClient } from '@/lib/shareClient'
 import { FULL_MASK, addDays, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
 
 const DEMO_FORCE_KEY = 'scheduleDemoForced'
@@ -65,7 +67,38 @@ export function detectScheduleBackend({ retry = false } = {}) {
 }
 
 export function isScheduleReady(backend) {
-  return backend === 'supabase' || backend === 'demo'
+  return backend === 'supabase' || backend === 'demo' || backend === 'share'
+}
+
+// --- スケジュール共有リンク ---
+// トークンは画面のメモリ上にだけ持つ(URLの # 以降から読み、サーバーへは関数の引数(POSTの本文)としてだけ送る)
+let shareToken = null
+
+export function setShareToken(token) {
+  shareToken = token
+}
+
+// 共有の内容(p_player_id を指定すると、その1人の回答を含む)。同じ引数で同時に呼ばれた場合は1回の通信にまとめる
+// (参加可能時間と出欠の取り直しが同時に走るため)
+const sharedInFlight = new Map()
+export function fetchSharedSchedule(playerId = null) {
+  const key = playerId ?? ''
+  if (!sharedInFlight.has(key)) {
+    const p = (async () => {
+      const { data, error } = await shareClient().rpc('get_shared_schedule', { p_token: shareToken, p_player_id: playerId })
+      if (error) throw error
+      return data
+    })().finally(() => sharedInFlight.delete(key))
+    sharedInFlight.set(key, p)
+  }
+  return sharedInFlight.get(key)
+}
+
+async function sharedMember(playerId) {
+  const data = await fetchSharedSchedule(playerId)
+  // リンクが無効になった(期限切れ・無効化など)場合は、権限のエラーとして扱う
+  if (data?.status !== 'ok') throw Object.assign(new Error(`share_${data?.status ?? 'invalid'}`), { code: '42501', shareStatus: data?.status })
+  return data.member ?? { availability: [], attendance: [] }
 }
 
 // --- デモ用の端末内ストア ---
@@ -134,6 +167,12 @@ function demoEvents(teamId) {
 
 // 戻り値: [{ player_id, date, hour_mask }]
 export async function fetchAvailability(backend, teamId, from, to, rosterIds) {
+  if (backend === 'share') {
+    // 共有リンクでは選んだメンバー1人分だけ
+    if (rosterIds.length !== 1) return []
+    const member = await sharedMember(rosterIds[0])
+    return member.availability.filter((r) => r.date >= from && r.date <= to).map((r) => ({ player_id: rosterIds[0], ...r }))
+  }
   if (backend === 'demo') {
     const stored = loadDemo(teamId).availability
     const rows = []
@@ -177,6 +216,21 @@ async function fetchAllPages(makeQuery) {
 // changes: [{ player_id, date, hour_mask(null=未入力) }]。変更した日の分だけを1回で保存する
 export async function saveAvailability(backend, teamId, changes) {
   if (changes.length === 0) return
+  if (backend === 'share') {
+    // 共有リンクは選手ごとに保存する(1回62日分まで)
+    const byPlayer = new Map()
+    for (const c of changes) {
+      if (!byPlayer.has(c.player_id)) byPlayer.set(c.player_id, [])
+      byPlayer.get(c.player_id).push({ date: c.date, hour_mask: c.hour_mask })
+    }
+    for (const [playerId, list] of byPlayer) {
+      for (let i = 0; i < list.length; i += 62) {
+        const { error } = await shareClient().rpc('save_shared_availability', { p_token: shareToken, p_player_id: playerId, p_changes: list.slice(i, i + 62) })
+        if (error) throw error
+      }
+    }
+    return
+  }
   if (backend === 'demo') {
     const data = loadDemo(teamId)
     for (const c of changes) data.availability[`${c.player_id}|${c.date}`] = c.hour_mask
@@ -227,6 +281,11 @@ export async function updatePracticeEvent(backend, teamId, eventId, patch) {
 export async function fetchAttendance(backend, teamId, events, rosterIds) {
   const ids = events.map((e) => e.id)
   if (ids.length === 0) return []
+  if (backend === 'share') {
+    if (rosterIds.length !== 1) return []
+    const member = await sharedMember(rosterIds[0])
+    return member.attendance.filter((r) => ids.includes(r.game_id)).map((r) => ({ player_id: rosterIds[0], ...r }))
+  }
   if (backend === 'demo') {
     const stored = loadDemo(teamId).attendance
     const rows = []
@@ -257,6 +316,12 @@ export async function fetchAttendance(backend, teamId, events, rosterIds) {
 }
 
 export async function saveAttendance(backend, teamId, event, playerId, response) {
+  if (backend === 'share') {
+    // schedule_key はサーバーが予定の行から作る
+    const { error } = await shareClient().rpc('save_shared_attendance', { p_token: shareToken, p_game_id: event.id, p_player_id: playerId, p_response: response })
+    if (error) throw error
+    return
+  }
   const row = { response, schedule_key: response ? scheduleKey(event) : null }
   if (backend === 'demo') {
     const data = loadDemo(teamId)

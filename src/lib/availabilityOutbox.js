@@ -30,6 +30,9 @@ const entries = load() // `${userId}|${teamId}|${playerId}|${date}` -> mask(null
 const confirmed = new Map()
 const CONFIRMED_LIMIT = 2000
 let currentUserId = null
+// スケジュール共有リンクの画面では、ログインユーザーの代わりに `share:<共有ID>` を入力した人として使う
+// (端末のログイン状態に左右されない。同じ端末のアプリ本体の未送信分は消さずに残す)
+let shareActor = null
 let backend = null
 let state = 'idle' // 'idle' | 'pending' | 'saving' | 'error'
 let errorMessage = ''
@@ -94,6 +97,7 @@ export function discardOutboxForTeam(teamId) {
 
 // ログインユーザーが変わったら、別のユーザーとして入力された未送信分を破棄する
 function setCurrentUser(userId) {
+  if (shareActor) return
   if (currentUserId === userId) return
   currentUserId = userId
   if (!userId) return
@@ -108,6 +112,16 @@ function setCurrentUser(userId) {
     revision++
     persist()
   }
+  emit()
+  if (entries.size > 0) schedule(0)
+}
+
+// 共有リンクの画面で呼ぶ。以後このページでは、その共有の分だけを送る(ほかのユーザー・共有の未送信分は残す)
+export function setOutboxShareActor(actorId) {
+  if (shareActor === actorId) return
+  shareActor = actorId
+  currentUserId = actorId
+  revision++
   emit()
   if (entries.size > 0) schedule(0)
 }
@@ -137,7 +151,7 @@ export function queueAvailability(teamId, playerId, changes) {
 
 export async function flushOutbox() {
   clearTimeout(timer)
-  if ((backend !== 'supabase' && backend !== 'demo') || !currentUserId) return
+  if ((backend !== 'supabase' && backend !== 'demo' && backend !== 'share') || !currentUserId) return
   if (inFlight) {
     // 送信中なら、終わってから残りを送る
     await inFlight
@@ -164,6 +178,7 @@ export async function flushOutbox() {
   emit()
   inFlight = (async () => {
     let failed = null
+    let discarded = null
     const version = saveVersion + 1 // この保存が完了した後の saveVersion
     for (const [teamId, changes] of byTeam) {
       try {
@@ -180,8 +195,10 @@ export async function flushOutbox() {
       } catch (err) {
         console.error('参加可能日時の保存に失敗しました', err)
         // 権限エラー(チームから退出した・選手が削除された等)は送り直しても通らないので破棄する
+        // (共有リンクの無効化・期限切れ・範囲外も 42501。無効になったリンクの未送信分は保存しない)
         if (err?.code === '42501' || err?.code === '23503') {
           for (const c of changes) entries.delete(`${userId}|${teamId}|${c.player_id}|${c.date}`)
+          discarded = err
         } else {
           failed = err
         }
@@ -193,6 +210,10 @@ export async function flushOutbox() {
     if (failed) {
       state = 'error'
       errorMessage = typeof navigator !== 'undefined' && navigator.onLine === false ? 'オフラインのため保存できていません' : '保存できませんでした'
+    } else if (discarded && entries.size === 0) {
+      // 送り直しても通らない変更は取り消した(表示はDBの値に戻る)
+      state = 'error'
+      errorMessage = '保存できませんでした'
     } else {
       state = entries.size > 0 ? 'pending' : 'idle'
     }

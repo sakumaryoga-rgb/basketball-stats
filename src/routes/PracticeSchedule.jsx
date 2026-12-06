@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, CloudOff, Loader2, MapPin, Plus, Users, UserRound } from 'lucide-react'
+import { AlertTriangle, ChevronLeft, Share2, ChevronRight, CloudOff, Loader2, MapPin, Plus, Users, UserRound } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
 import { useGames } from '@/hooks/useGames'
 import { teamRoster } from '@/lib/roster'
@@ -38,6 +38,9 @@ import { DayAvailabilitySheet } from '@/components/schedule/DayAvailabilitySheet
 import { EventSheet } from '@/components/schedule/EventSheet'
 import { RESPONSES } from '@/components/schedule/responses'
 import { ScheduleDataNotice } from '@/components/schedule/ScheduleDataNotice'
+import { SaveIndicator } from '@/components/schedule/SaveIndicator'
+import { ScheduleShareSheet } from '@/components/schedule/ScheduleShareSheet'
+import { useShareAvailable } from '@/hooks/useShareAvailable'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { Button } from '@/components/ui/button'
 import { positionColor } from '@/lib/positionStyle'
@@ -48,28 +51,6 @@ const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 function dayLabel(date) {
   const d = parseLocalDate(date)
   return `${d.getMonth() + 1}/${d.getDate()}(${DAY_LABELS[d.getDay()]})`
-}
-
-function SaveIndicator({ state, message, onRetry }) {
-  if (state === 'error') {
-    return (
-      <button type="button" onClick={onRetry} className="press flex shrink-0 items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-1 text-left text-[11px] font-bold leading-tight text-destructive">
-        <CloudOff className="size-3.5 shrink-0" />
-        <span>
-          {message || '保存できませんでした'}
-          <br />
-          タップで再試行
-        </span>
-      </button>
-    )
-  }
-  const saving = state === 'saving' || state === 'dirty'
-  return (
-    <span className={cn('flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold', saving ? 'bg-muted text-muted-foreground' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400')}>
-      {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-      {saving ? '保存中...' : '保存済み'}
-    </span>
-  )
 }
 
 function PlayerChips({ players, empty = 'なし' }) {
@@ -141,6 +122,8 @@ export function PracticeSchedule({ teamId, teamName }) {
   const [pendingDayInput, setPendingDayInput] = useState(null) // メンバーを選んだ後に入力画面を開く日付
   const [selectedCell, setSelectedCell] = useState(null)
   const [create, setCreate] = useState(null) // { type: 'practice'|'shooting', defaults }
+  const [shareInitial, setShareInitial] = useState(null) // 共有シートの初期値(開いている間だけ)
+  const shareAvailable = useShareAvailable(detected, teamId, entitled)
 
   // 決済から戻った直後は、Webhookの反映まで利用状況を取り直す(最大約1分)
   const { refresh: refreshEntitlements } = entitlements
@@ -273,7 +256,18 @@ export function PracticeSchedule({ teamId, teamName }) {
         <ChevronLeft className="size-4" />
         PRACTICE
       </Link>
-      <PageHeader title="SCHEDULE" eyebrow="PLAN THE RUN" />
+      <PageHeader title="SCHEDULE" eyebrow="PLAN THE RUN">
+        {ready && shareAvailable && (
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="スケジュールを共有"
+            onClick={() => setShareInitial({ periodKey: 'custom', custom: { start: weekStart, end: weekEnd }, kinds: ['availability'] })}
+          >
+            <Share2 className="size-4" />
+          </Button>
+        )}
+      </PageHeader>
 
       {detected === 'demo' && (
         <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-dashed px-3 py-2 text-xs">
@@ -607,8 +601,28 @@ export function PracticeSchedule({ teamId, teamName }) {
         member={member}
         onRespond={(...args) => (blockedInPreview() ? false : attendance.respond(...args))}
         onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event.id, patch))}
+        onShare={
+          shareAvailable
+            ? (event) => {
+                setOpenEventId(null)
+                setShareInitial({ periodKey: 'custom', custom: { start: event.game_date, end: event.game_date }, kinds: ['attendance'], eventIds: [event.id], singleEvent: true })
+              }
+            : null
+        }
         saveError={attendance.saveError}
       />
+
+      {shareInitial && (
+        <ScheduleShareSheet
+          open
+          onOpenChange={(next) => !next && setShareInitial(null)}
+          teamId={teamId}
+          teamName={teamName}
+          backend={backend}
+          initial={shareInitial}
+          readOnly={previewReadOnly}
+        />
+      )}
 
       <DayAvailabilitySheet
         date={dayMenu}

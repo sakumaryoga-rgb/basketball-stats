@@ -1,5 +1,5 @@
 #!/bin/bash
-# サーバーAPIの結合テスト用スタック: PostgreSQL(036・037適用、テスト用データ、entitlement_mode=test) + PostgREST(ポート3901)
+# サーバーAPIの結合テスト用スタック: PostgreSQL(036〜039適用、テスト用データ、entitlement_mode=test) + PostgREST(ポート3901)
 #   前提: bash tests/db/cluster.sh start / brew install postgrest
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 PGPORT=${PGPORT:-55432}
@@ -11,6 +11,8 @@ pkill -f "postgrest $WORK/postgrest.conf" 2>/dev/null
 bash tests/db/load_base.sh stack >/dev/null 2>&1
 $P -d stack -f supabase/migrations/036_practice_schedule.sql 2>&1 | grep -v NOTICE
 $P -d stack -f supabase/migrations/037_paid_features.sql 2>&1 | grep -v NOTICE
+$P -d stack -f supabase/migrations/038_schedule_retention.sql 2>&1 | grep -v NOTICE
+$P -d stack -f supabase/migrations/039_schedule_share.sql 2>&1 | grep -v NOTICE
 $P -d stack -f tests/db/seed.sql 2>&1 | grep -v NOTICE
 $P -d stack -c "update billing_settings set entitlement_mode = 'test'"
 $P -d stack -c "insert into auth.users(id) values ('00000000-0000-0000-0000-0000000000d4') on conflict do nothing"

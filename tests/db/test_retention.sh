@@ -13,6 +13,8 @@ bash tests/db/load_base.sh $DB >/dev/null 2>&1
 for f in supabase/migrations/036_practice_schedule.sql supabase/migrations/037_paid_features.sql supabase/migrations/038_schedule_retention.sql; do
   $P -f $f 2>&1 | grep -v NOTICE
 done
+# WITH_039=1: 039(共有リンク)で置き換えた削除処理でも、参加可能時間・出欠の削除が038と同じになることを確認する
+[ "${WITH_039:-0}" = "1" ] && $P -f supabase/migrations/039_schedule_share.sql 2>&1 | grep -v NOTICE
 fail=0
 check() { if [ "$2" = "$3" ]; then echo "PASS | $1"; else echo "FAIL | $1 | 期待: $3 | 結果: $2"; fail=1; fi; }
 

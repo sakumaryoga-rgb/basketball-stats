@@ -128,7 +128,8 @@ try {
   const a = await openDevice()
 
   // 0. 座標を指定したタッチ操作(DOM要素の指定ではなく、指が触れた位置で判定されること)
-  const rects = () => a.evaluate((iso) => [...document.querySelectorAll(`[data-block^="${iso}|"], button[aria-label$="を終日参加可能にする"]`)].map((el) => { const g = document.querySelector('[data-testid="week-grid"]').getBoundingClientRect(); const r = el.getBoundingClientRect(); return [r.x - g.x, r.y - g.y, r.width, r.height].map((v) => Math.round(v * 100) / 100).join(',') }), D)
+  // 終日ボタンは日付の見出し(スクロールしても上に固定)の中にあるため、縦の位置は比べない
+  const rects = () => a.evaluate((iso) => [...document.querySelectorAll(`[data-block^="${iso}|"], button[aria-label$="を終日参加可能にする"]`)].map((el) => { const g = document.querySelector('[data-testid="week-grid"]').getBoundingClientRect(); const r = el.getBoundingClientRect(); return [r.x - g.x, el.dataset.block ? r.y - g.y : 'sticky', r.width, r.height].map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(',') }), D)
   // 横の隣の列(同じ週の前後の日)
   const nb = await a.evaluate((iso) => { const cols = [...document.querySelectorAll('[data-block$="|8"]')].map((el) => el.dataset.block.split('|')[0]); const i = cols.indexOf(iso); return cols[i + 1] ?? cols[i - 1] }, D)
   // この画面はbodyが縦スクロールする。測る前に、対象のブロックを画面の中央付近へ動かす(画面外の座標をタップしないように)
@@ -181,7 +182,7 @@ try {
     check('座標タップ: 上下左右の隣を境界付近で高速に連続操作しても、押した位置のブロックだけが切り替わる', JSON.stringify(after) === JSON.stringify([true, false, true, true, false, true]), after)
     await saved(a); await sleep(300)
     check('座標タップの連続操作: DBも一致', (await dbMask()) === bits(14, 15, 18, 19, 20, 21), await dbMask())
-    check('選択の前後で、ブロック・終日ボタンの位置と大きさが変わらない', JSON.stringify(await rects()) === JSON.stringify(before0))
+    { const after0 = await rects(); check('選択の前後で、ブロック・終日ボタンの位置と大きさが変わらない', JSON.stringify(after0) === JSON.stringify(before0), after0.map((r, i) => (r === before0[i] ? null : [i, before0[i], r])).filter(Boolean).slice(0, 5)) }
     // ブロックの上から始めたスクロール操作では、ブロックは切り替わらない
     const r6 = await box(D, 11)
     const cdp = await a.context().newCDPSession(a)
