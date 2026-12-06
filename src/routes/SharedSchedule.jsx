@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Check, ChevronLeft, ChevronRight, CloudOff, Link2Off, Loader2, MapPin, Send, UserRound } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Check, ChevronLeft, ChevronRight, CloudOff, Link2Off, MapPin, UserRound } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { fetchSharedSchedule, setShareToken } from '@/lib/scheduleApi'
-import { setOutboxShareActor } from '@/lib/availabilityOutbox'
 import { useAvailability } from '@/hooks/useAvailability'
 import { useAttendance } from '@/hooks/useAttendance'
 import { useScheduleMember } from '@/hooks/useScheduleMember'
-import { useLatestMasks } from '@/hooks/useLatestMasks'
-import { addDays, cycleAllDay, formatEventTime, scheduleKey, todayStr, toggleBlock, weekDates, weekStartOf } from '@/lib/schedule'
+import { useScheduleDraft } from '@/hooks/useScheduleDraft'
+import { useLeaveGuard } from '@/hooks/useLeaveGuard'
+import { addDays, cycleAllDay, formatEventTime, scheduleKey, setBlock, todayStr, toggleBlock, weekDates, weekStartOf } from '@/lib/schedule'
 import { dateWithDay, shortDate } from '@/lib/scheduleShare'
 import { parseLocalDate } from '@/lib/dates'
 import { Basketball } from '@/components/fun/Basketball'
@@ -18,7 +18,8 @@ import { WeekGrid } from '@/components/schedule/WeekGrid'
 import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
 import { DayAvailabilitySheet } from '@/components/schedule/DayAvailabilitySheet'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
-import { SaveIndicator } from '@/components/schedule/SaveIndicator'
+import { SubmitBar } from '@/components/schedule/SubmitBar'
+import { DiscardDialog } from '@/components/schedule/ScheduleDialogs'
 import { Button } from '@/components/ui/button'
 import { positionColor } from '@/lib/positionStyle'
 import { cn } from '@/lib/utils'
@@ -168,7 +169,6 @@ export function SharedSchedule() {
     setShareToken(token)
     try {
       const data = await fetchSharedSchedule(null)
-      if (data?.status === 'ok') setOutboxShareActor(`share:${data.share.id}`)
       setMeta(data)
       setLoadError(false)
     } catch {
@@ -238,6 +238,11 @@ function SharedContent({ meta, today, onReload }) {
 
   const availability = useAvailability(has('availability') && member ? 'share' : null, teamId, weekStart, dates[6], memberRoster)
   const attendance = useAttendance(has('attendance') && member ? 'share' : null, teamId, events, memberRoster)
+  // 入力中の変更(提出するまで画面の中だけに持つ。セルを押すたびには保存しない)
+  const draft = useScheduleDraft({ backend: 'share', teamId })
+  const leave = useLeaveGuard(draft.dirty)
+  const navigate = useNavigate()
+  const [pendingMemberId, setPendingMemberId] = useState(null)
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [askedMember, setAskedMember] = useState(false)
@@ -247,52 +252,67 @@ function SharedContent({ meta, today, onReload }) {
     setPickerOpen(true)
   }
 
-  // 保存できなかったとき(リンクの無効化・期限切れなど)は、リンクの状態を確かめ直す
-  useEffect(() => {
-    if (availability.saveState === 'error' || attendance.saveError) onReload()
-  }, [availability.saveState, attendance.saveError, onReload])
-
   const memberMasks = useMemo(() => {
     const map = new Map()
     if (!member) return map
     for (const date of dates) {
-      const mask = availability.byDate.get(date)?.get(member.id)
+      const mask = draft.maskOf(member.id, date, availability.byDate.get(date)?.get(member.id) ?? null)
       if (mask != null) map.set(date, mask)
     }
     return map
-  }, [availability.byDate, member, dates])
+    // draft.maskOf は入力中の変更(draft)の中身で変わる
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availability.byDate, member, dates, draft.maskOf])
 
-  // 直前の操作の結果から計算する(描画前に同じ日を続けて押しても、先に選んだブロックを消さない)
-  const latestMasks = useLatestMasks(memberMasks)
-  function writeDays(changes) {
+  // 1日分の参加可能時間を変更する(画面の中だけ。提出で保存する)。共有期間外の日は変更しない
+  function editDay(date, fn) {
     if (!member) {
       setPickerOpen(true)
       return
     }
-    const inRange = Object.fromEntries(Object.entries(changes).filter(([d]) => d >= share.start_date && d <= share.end_date))
-    for (const [d, mask] of Object.entries(inRange)) latestMasks.set(d, mask)
-    if (Object.keys(inRange).length) availability.setDays(member.id, inRange)
+    if (date < share.start_date || date > share.end_date) return
+    draft.editMask(member.id, date, availability.byDate.get(date)?.get(member.id) ?? null, fn)
   }
 
-  // 提出: 回答は押した時点で自動で保存している。提出では、未送信・保存中の回答の保存が終わるまで待ち、
-  // すべて保存できたら完了のポップアップを出す(未回答の予定があっても提出できる)。3秒後にアプリへ戻る(goToApp)
-  const [submit, setSubmit] = useState({ state: 'idle', error: '' }) // idle | submitting | popup
-  const submitting = useRef(false)
-  async function handleSubmit() {
-    if (submitting.current) return
-    submitting.current = true
-    setSubmit({ state: 'submitting', error: '' })
-    try {
-      const results = await Promise.all([has('availability') ? availability.flush() : true, has('attendance') ? attendance.flush() : true])
-      if (results.includes(false)) {
-        setSubmit({ state: 'idle', error: '保存できていない回答があります。通信状況を確認して、もう一度「スケジュールを提出する」を押してください' })
-        return
-      }
-      // 完了のポップアップ(3秒後に goToApp でアプリへ戻る)
-      setSubmit({ state: 'popup', error: '' })
-    } finally {
-      submitting.current = false
+  // 出欠: 保存済みの回答(日時・場所の変更前の回答は未回答として扱う)と、入力中の回答を重ねた表示
+  function savedResponse(event) {
+    const row = member ? attendance.byEvent.get(event.id)?.get(member.id) : null
+    return row && row.schedule_key === scheduleKey(event) ? row.response : null
+  }
+
+  // 入力する選手の切り替え: 未提出の変更があれば確認する
+  function requestMember(id) {
+    if (draft.dirty && id !== member?.id) {
+      setPendingMemberId(id)
+      return
     }
+    selectMember(id)
+  }
+
+  // 提出: 変更した日・予定だけを保存する(未回答の予定があっても提出できる)。すべて保存できたら完了のポップアップを出し、
+  // 3秒後にアプリへ戻る(goToApp)。一部でも保存できなかった場合は、完了にせず入力内容を残す
+  const [submit, setSubmit] = useState({ state: 'idle', error: '' }) // idle | popup
+  async function handleSubmit() {
+    setSubmit({ state: 'idle', error: '' })
+    const result = await draft.submit(() => Promise.all([has('availability') ? availability.refresh() : null, has('attendance') ? attendance.refresh() : null]))
+    if (!result) return
+    if (result.ok) {
+      setSubmit({ state: 'popup', error: '' })
+      return
+    }
+    // リンクの無効化・期限切れなどは、リンクの状態を確かめ直して表示する
+    // 予定が変わっていた場合は、予定も取り直す
+    if (result.stale > 0 || ['revoked', 'expired', 'invalid', 'unavailable', 'forbidden'].includes(result.error?.shareStatus)) onReload()
+    const parts = []
+    if (result.saved > 0) parts.push(`${result.total}件中${result.saved}件は保存しました`)
+    if (result.stale > 0) parts.push(`${result.stale}件の予定は日時・場所が変更されていたため保存していません(最新の予定で回答し直してください)`)
+    if (result.failed > 0)
+      parts.push(
+        result.error?.shareStatus === 'rate_limited'
+          ? 'アクセスが集中しているため保存できませんでした。入力内容は残っています。時間をおいて、もう一度提出してください'
+          : `${result.failed}件は保存できませんでした。入力内容は残っています。通信状況を確認して、もう一度「スケジュールを提出する」を押してください`
+      )
+    setSubmit({ state: 'idle', error: parts.join('。') })
   }
 
   const pastDeadline = share.deadline && today > share.deadline
@@ -339,21 +359,21 @@ function SharedContent({ meta, today, onReload }) {
               </span>
             </span>
           </button>
-          {member && has('availability') && <SaveIndicator state={availability.saveState} message={availability.saveError} onRetry={availability.retry} />}
         </div>
       )}
 
       {(has('events') || has('attendance')) && (
         <section className="flex flex-col gap-2">
           <h2 className="font-heading text-lg tracking-wide">{has('attendance') ? '出欠' : '予定'}</h2>
-          {attendance.saveError && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive">{attendance.saveError}</p>}
           {events.length === 0 ? (
             <p className="rounded-xl bg-muted px-3 py-4 text-center text-xs text-muted-foreground">この期間の予定はありません</p>
           ) : (
             <ul className="flex flex-col gap-2">
               {events.map((e) => {
-                const mine = member ? attendance.byEvent.get(e.id)?.get(member.id) : null
-                const stale = !!mine?.response && mine.schedule_key !== scheduleKey(e)
+                const row = member ? attendance.byEvent.get(e.id)?.get(member.id) : null
+                const hasDraft = !!member && draft.hasResponseDraft(e.id, member.id)
+                const mine = hasDraft ? { response: draft.responseOf(e.id, member.id, null) } : row
+                const stale = !hasDraft && !!row?.response && row.schedule_key !== scheduleKey(e)
                 const d = parseLocalDate(e.game_date)
                 return (
                   <li key={e.id} id={`shared-event-${e.id}`} className="flex flex-col gap-2 rounded-2xl border bg-card p-3 shadow-xs" data-testid="shared-event">
@@ -376,7 +396,7 @@ function SharedContent({ meta, today, onReload }) {
                       </span>
                     </div>
                     {has('attendance') && member && (
-                      <AttendanceButtons member={member} response={mine?.response} stale={stale} size="sm" onRespond={(response) => attendance.respond(e, member.id, response)} />
+                      <AttendanceButtons member={member} response={mine?.response} stale={stale} size="sm" onRespond={(response) => draft.setResponse(e, member.id, savedResponse(e), response)} />
                     )}
                   </li>
                 )
@@ -413,9 +433,10 @@ function SharedContent({ meta, today, onReload }) {
             rosterSize={0}
             events={has('events') || has('attendance') ? weekEvents : []}
             editableDates={editableDates}
-            onToggleBlock={(date, block) => writeDays({ [date]: toggleBlock(latestMasks.get(date), block) })}
+            onToggleBlock={(date, block) => editDay(date, (cur) => toggleBlock(cur, block))}
+            onPaintBlock={(date, block, on) => editDay(date, (cur) => setBlock(cur, block, on))}
             onSelectCell={() => {}}
-            onDayAllDay={(date) => writeDays({ [date]: cycleAllDay(latestMasks.get(date)) })}
+            onDayAllDay={(date) => editDay(date, cycleAllDay)}
             onDayHeader={(date) => editableDates.has(date) && setDayMenu(date)}
             onEventClick={(id) => document.getElementById(`shared-event-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
           />
@@ -428,19 +449,7 @@ function SharedContent({ meta, today, onReload }) {
         </Button>
       )}
 
-      {writable && member && (
-        <div className="mt-2 flex flex-col gap-2">
-          {submit.error && (
-            <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs font-bold text-destructive">
-              {submit.error}
-            </p>
-          )}
-          <Button className="h-12 rounded-xl text-base font-bold" disabled={submit.state !== 'idle'} onClick={handleSubmit}>
-            {submit.state === 'submitting' ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
-            {submit.state === 'submitting' ? '保存しています...' : 'スケジュールを提出する'}
-          </Button>
-        </div>
-      )}
+      {writable && member && <SubmitBar dirtyCount={draft.dirtyCount} submitting={draft.submitting} error={submit.error} onSubmit={handleSubmit} safeArea />}
 
       <footer className="mt-4 flex flex-col items-center gap-3 border-t pt-4 text-center">
         {joined && (
@@ -460,19 +469,42 @@ function SharedContent({ meta, today, onReload }) {
         </Link>
       </footer>
 
-      <MemberPickerSheet open={pickerOpen} onOpenChange={setPickerOpen} roster={roster} selectedId={member?.id} onSelect={selectMember} />
+      <MemberPickerSheet open={pickerOpen} onOpenChange={setPickerOpen} roster={roster} selectedId={member?.id} onSelect={requestMember} />
+      <DiscardDialog
+        open={!!pendingMemberId}
+        what="別の選手に切り替える"
+        confirmLabel="破棄して切り替える"
+        onCancel={() => setPendingMemberId(null)}
+        onDiscard={() => {
+          draft.discard()
+          selectMember(pendingMemberId)
+          setPendingMemberId(null)
+          setSubmit({ state: 'idle', error: '' })
+        }}
+      />
+      <DiscardDialog
+        open={!!leave.pendingHref}
+        what="このページを離れる"
+        confirmLabel="破棄して移動する"
+        onCancel={leave.clear}
+        onDiscard={() => {
+          const href = leave.pendingHref
+          draft.discard()
+          leave.clear()
+          setTimeout(() => navigate(href), 0)
+        }}
+      />
 
       <DayAvailabilitySheet
         date={dayMenu}
         member={member}
-        mask={dayMenu ? (availability.byDate.get(dayMenu)?.get(member?.id) ?? null) : null}
+        mask={dayMenu && member ? draft.maskOf(member.id, dayMenu, availability.byDate.get(dayMenu)?.get(member.id) ?? null) : null}
         onOpenChange={(next) => !next && setDayMenu(null)}
-        onChange={(mask) => writeDays({ [dayMenu]: mask })}
+        onChange={(mask) => editDay(dayMenu, () => mask)}
         onPickMember={() => {
           setDayMenu(null)
           setPickerOpen(true)
         }}
-        saveIndicator={<SaveIndicator state={availability.saveState} message={availability.saveError} onRetry={availability.retry} />}
       />
     </Shell>
   )

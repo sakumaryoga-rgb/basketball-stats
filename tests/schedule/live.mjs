@@ -1,4 +1,5 @@
-// 参加可能時間(2時間ブロック)と出欠の入力の、即時反映・連続操作・通信の遅延/失敗/順番の入れ替わり・定期的な取り直しとの競合を、
+// 参加可能時間(2時間ブロック)と出欠の入力の、即時反映・連続操作・座標でのタップ判定・提出(入力中は保存せず、
+// 「スケジュールを提出する」で保存)・提出時の通信の遅延/失敗/順番の入れ替わり・取り直しとの競合を、
 // 実際のSCHEDULE画面とローカルのDB(PostgREST)で確認する。本番には接続しない。
 //   前提: bash tests/db/cluster.sh start && bash tests/billing/setup_stack.sh
 //   実行: node tests/schedule/live.mjs
@@ -115,13 +116,16 @@ async function openDevice() {
   }, { token: USER, user: U1, team: TEAM, player: P1 })
   const page = await ctx.newPage()
   await page.goto(URL_)
-  // 入力するメンバーは端末に記憶しないため、毎回「WHO ARE YOU?」で選ぶ
+  await pickMember(page)
+  return page
+}
+// 入力するメンバーは端末に記憶しないため、開くたびに「WHO ARE YOU?」で選ぶ
+async function pickMember(page) {
   const picker = page.getByRole('dialog').filter({ hasText: 'WHO ARE YOU?' })
   await picker.waitFor({ timeout: 20000 })
   await picker.getByText('A選手', { exact: true }).tap()
   await picker.waitFor({ state: 'hidden', timeout: 10000 })
   await page.locator(`[data-block="${D}|9"]`).waitFor({ timeout: 20000 })
-  return page
 }
 // ブロックの表示の変化を記録する(ちらつきの検出用)
 const record = (page, sel) => page.evaluate((s) => {
@@ -135,7 +139,15 @@ const record = (page, sel) => page.evaluate((s) => {
 }, sel)
 const logOf = (page) => page.evaluate(() => window.__log.filter((v, i, a) => i === 0 || v !== a[i - 1]))
 const pressed = async (page, b) => (await page.locator(`[data-block="${D}|${b}"]`).getAttribute('aria-pressed')) === 'true'
-const saved = (page) => page.getByText('保存済み').waitFor({ timeout: 15000 })
+// 提出して、完了のポップアップを閉じる(入力中は保存されない)
+const submitButton = (page) => page.getByRole('button', { name: /スケジュールを提出する|提出しています/ })
+const saved = async (page) => {
+  await submitButton(page).tap()
+  const done = page.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' })
+  await done.waitFor({ timeout: 15000 })
+  await done.getByRole('button', { name: '閉じる' }).tap()
+  await done.waitFor({ state: 'hidden', timeout: 5000 })
+}
 const visible = (page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
 const block = (page, b) => page.locator(`[data-block="${D}|${b}"]`)
 
@@ -145,7 +157,7 @@ try {
   // 0. 座標を指定したタッチ操作(DOM要素の指定ではなく、指が触れた位置で判定されること)
   // ブロックの縦の位置は日の列の中での位置で比べる(日付の見出しの高さは、時刻未定の予定の表示などで変わるため)。
   // 終日ボタンは日付の見出し(スクロールしても上に固定)の中にあるため、縦の位置は比べない
-  const rects = () => a.evaluate((iso) => [...document.querySelectorAll(`[data-block^="${iso}|"], button[aria-label$="を終日参加可能にする"]`)].map((el) => { const g = document.querySelector('[data-testid="week-grid"]').getBoundingClientRect(); const c = el.parentElement.getBoundingClientRect(); const r = el.getBoundingClientRect(); return [r.x - g.x, el.dataset.block ? r.y - c.y : 'sticky', r.width, r.height].map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(',') }), D)
+  const rects = () => a.evaluate((iso) => [...document.querySelectorAll(`[data-block^="${iso}|"], [data-allday="${iso}"]`)].map((el) => { const g = document.querySelector('[data-testid="week-grid"]').getBoundingClientRect(); const c = el.parentElement.getBoundingClientRect(); const r = el.getBoundingClientRect(); return [r.x - g.x, el.dataset.block ? r.y - c.y : 'sticky', r.width, r.height].map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(',') }), D)
   // 横の隣の列(同じ週の前後の日)
   const nb = await a.evaluate((iso) => { const cols = [...document.querySelectorAll('[data-block$="|8"]')].map((el) => el.dataset.block.split('|')[0]); const i = cols.indexOf(iso); return cols[i + 1] ?? cols[i - 1] }, D)
   // この画面はbodyが縦スクロールする。測る前に、対象のブロックを画面の中央付近へ動かす(画面外の座標をタップしないように)
@@ -239,175 +251,138 @@ try {
   await saved(a); await sleep(300)
   check('複数ブロックの高速連続入力: すべて反映され、DBも一致', (await dbMask()) === bits(6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19) && (await Promise.all([3, 4, 5, 6, 7, 9].map((b) => pressed(a, b)))).every(Boolean), await dbMask())
 
-  // 4. 低速通信: 保存に2秒かかっても、続けて操作でき、表示は変わらない
-  ctl.writeDelays = [2000, 2000, 2000]
+  // 4. 入力中は保存しない。提出が遅くても二重送信しない(提出中はボタンを押せない)
+  ctl.writes = []
+  ctl.writeDelays = [2000]
   await record(a, `[data-block="${D}|0"]`)
   await block(a, 0).tap()
   await block(a, 1).tap()
-  check('低速通信: 保存を待たずに続けて操作できる(2つとも即座に表示)', (await pressed(a, 0)) && (await pressed(a, 1)))
-  await saved(a); await sleep(500)
-  check('低速通信: 保存中・保存後に表示が揺り戻らない', JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), await logOf(a))
-  check('低速通信: DBも一致', ((await dbMask()) & bits(0, 1, 2, 3)) === bits(0, 1, 2, 3), await dbMask())
+  check('入力中: 押した瞬間に表示され、DBへの保存の通信はしない', (await pressed(a, 0)) && (await pressed(a, 1)) && ctl.writes.length === 0, ctl.writes.length)
+  check('入力中: 未提出の件数を表示する', (await a.getByTestId('submit-status').textContent()).includes('未提出の変更が1件'))
+  await submitButton(a).tap()
+  await sleep(300)
+  check('提出中: ボタンは「提出しています...」で押せない(二重送信しない)', (await submitButton(a).isDisabled()) && (await submitButton(a).textContent()).includes('提出しています'))
+  await submitButton(a).tap({ force: true }).catch(() => {})
+  const done4 = a.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' })
+  await done4.waitFor({ timeout: 15000 })
+  await done4.getByRole('button', { name: '閉じる' }).tap()
+  await sleep(500)
+  check('提出: 1回だけ保存し、表示が揺り戻らない', ctl.writes.length === 1 && JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), { writes: ctl.writes.length, log: await logOf(a) })
+  check('提出: DBも一致', ((await dbMask()) & bits(0, 1, 2, 3)) === bits(0, 1, 2, 3), await dbMask())
 
-  // 5. 保存中に定期的な取り直し(画面復帰)が走り、保存前の古い値が返っても上書きされない
+  // 5. 提出中に定期的な取り直し(画面復帰)が走り、保存前の古い値が返っても上書きされない
   ctl.writeDelays = [2500]
   await record(a, `[data-block="${D}|11"]`)
   await block(a, 11).tap()
+  await submitButton(a).tap()
   await sleep(900) // 保存の送信が始まってから
   await visible(a) // 取り直し(保存前の値を返す)
-  await saved(a); await sleep(800)
-  check('保存中の取り直し: 古い値で表示が戻らない', JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), await logOf(a))
+  await a.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' }).waitFor({ timeout: 15000 })
+  await a.getByRole('button', { name: '閉じる' }).tap()
+  await sleep(800)
+  check('提出中の取り直し: 古い値で表示が戻らない', JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), await logOf(a))
 
-  // 6. 応答の順番の入れ替わり: 保存より前に始めた取得(遅い)が、保存の後に古い値を返す
+  // 6. 応答の順番の入れ替わり: 提出より前に始めた取得(遅い)が、提出の後に古い値を返す
   ctl.getDelays = [3000, 3000]
   await record(a, `[data-block="${D}|10"]`)
   await visible(a) // 遅い取得を開始(この時点の値=10番ブロックは未選択)
   await sleep(200)
-  await block(a, 10).tap() // 保存はすぐ終わる
+  await block(a, 10).tap()
   await saved(a); await sleep(3500) // 遅い取得の結果が届くのを待つ
-  check('応答の順番の入れ替わり: 先に始めた取得の古い結果で、後の入力が消えない', (await pressed(a, 10)) && JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), await logOf(a))
+  check('応答の順番の入れ替わり: 先に始めた取得の古い結果で、提出した値が消えない', (await pressed(a, 10)) && JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), await logOf(a))
   ctl.getDelays = []
 
-  // 7. 終日参加可能と個別ブロックの連続切り替え
-  const allDay = a.getByRole('button', { name: /を終日参加可能にする/ }).first()
-  const dayLabel = await a.locator(`[data-block="${D}|0"]`).evaluate(() => null)
-  const allDayBtn = a.getByRole('button', { name: new RegExp(`${Number(D.slice(5, 7))}月${Number(D.slice(8, 10))}日を終日参加可能にする`) })
-  await allDayBtn.tap() // 終日OK(すでに一部入力あり → 終日)
-  await block(a, 9).tap() // 18-20 を解除
-  await allDayBtn.tap() // 終日でない → 終日OK
-  await block(a, 0).tap() // 0-2 を解除
-  await saved(a); await sleep(300)
-  check('終日と個別ブロックの連続切り替え: 最後の状態どおり(0〜2時だけ解除)で、DBも一致', (await dbMask()) === (FULL & ~bits(0, 1)) && !(await pressed(a, 0)) && (await pressed(a, 9)), await dbMask())
-  void allDay; void dayLabel
-
-  // 7b. 終日ボタンの選択・解除: 終日ボタンと全12ブロックの表示が、押した瞬間に変わり、保存中・保存後・取り直しで揺り戻らない
-  const dayName = `${Number(D.slice(5, 7))}月${Number(D.slice(8, 10))}日`
-  const recordAllDay = () => a.evaluate(({ name, iso }) => {
-    const read = () => {
-      const btn = document.querySelector(`button[aria-label="${name}を終日参加可能にする"]`)
-      const n = document.querySelectorAll(`[data-block^="${iso}|"][aria-pressed="true"]`).length
-      return `${btn?.getAttribute('aria-pressed')}:${n}`
-    }
-    window.__ad = [read()]
-    window.__adObs?.disconnect()
-    window.__adObs = new MutationObserver(() => { const v = read(); if (window.__ad.at(-1) !== v) window.__ad.push(v) })
-    window.__adObs.observe(document.querySelector('[data-testid="week-grid"]'), { attributes: true, subtree: true, attributeFilter: ['aria-pressed'] })
-  }, { name: dayName, iso: D })
-  const allDayLog = () => a.evaluate(() => window.__ad)
-  const before = await dbMask() // 終日(0〜2時以外)
-  // 選択 → 保存 → 解除 → 保存
-  await recordAllDay()
-  await allDayBtn.tap()
-  check('終日ボタン: 押した瞬間に終日と12ブロックが表示される', (await allDayLog()).at(-1) === 'true:12', await allDayLog())
+  // 7. 終日ボタン: 未回答 → 終日OK → 終日NG → 未回答(一部入力済みの日は最初のタップで終日OK)
+  const allDayBtn = a.locator(`[data-allday="${D}"]`)
+  const dayState = () => allDayBtn.getAttribute('data-state')
+  const states = [await dayState()]
+  await allDayBtn.tap(); states.push(await dayState()) // 一部 → 終日OK
+  check('終日: 一部入力済みの日は、最初のタップで終日OK(12ブロックとも選択)', states.join() === 'partial,allDay' && (await a.locator(`[data-block^="${D}|"][aria-pressed="true"]`).count()) === 12, states)
+  await allDayBtn.tap(); states.push(await dayState())
+  check('終日: 終日OK → 終日NG(全ブロック未選択・「終日NG」)', (await dayState()) === 'unavailable' && (await allDayBtn.textContent()).includes('終日NG') && (await a.locator(`[data-block^="${D}|"][aria-pressed="true"]`).count()) === 0)
   await saved(a)
-  await allDayBtn.tap()
-  check('終日ボタンの解除: 押した瞬間に12ブロックとも消える', (await allDayLog()).at(-1) === 'false:0', await allDayLog())
-  await saved(a); await sleep(800)
-  check('終日ボタンの選択 → 解除: 表示が揺り戻らない', JSON.stringify(await allDayLog()) === JSON.stringify([`false:11`, 'true:12', 'false:0']), { log: await allDayLog(), before })
-  check('終日ボタンの選択 → 解除: DBも未入力', (await dbMask()) === null, await dbMask())
-  // 低速通信で、選択 → 解除 → 選択 → 解除 → 選択を高速に。保存中に取り直しも走らせる
-  ctl.writeDelays = [1500, 1500, 1500]
-  await recordAllDay()
+  check('終日NG: DBは 0(未回答の null と区別する)', (await dbMask()) === 0, await dbMask())
+  await allDayBtn.tap(); states.push(await dayState())
+  await saved(a)
+  check('終日: 終日NG → 未回答(DBも未入力)', (await dayState()) === 'unset' && (await dbMask()) === null, [await dayState(), await dbMask()])
+  // 高速連続タップ: 押した回数分だけ進む(5回: 未回答→OK→NG→未回答→OK→NG)
   for (let i = 0; i < 5; i++) await allDayBtn.tap()
-  await sleep(900); await visible(a)
-  await saved(a); await sleep(1500)
-  const fast = await allDayLog()
-  check('終日ボタンの高速連続タップ(低速通信・保存中の取り直しあり): 押した回数分だけ変化し、最後(選択)のまま', JSON.stringify(fast) === JSON.stringify(['false:0', 'true:12', 'false:0', 'true:12', 'false:0', 'true:12']), fast)
-  check('終日ボタンの高速連続タップ: DBも終日', (await dbMask()) === FULL, await dbMask())
-  // 終日を選んだ直後(保存前)に個別のブロックを解除
-  ctl.writeDelays = [1500]
-  await recordAllDay()
-  await allDayBtn.tap() // 解除
-  await allDayBtn.tap() // 選択
+  check('終日ボタンの高速連続タップ: 押した回数分だけ切り替わる', (await dayState()) === 'unavailable', await dayState())
+  await allDayBtn.tap(); await allDayBtn.tap() // → 未回答 → 終日OK
   await block(a, 6).tap() // 12-14時を解除
-  await saved(a); await sleep(1500)
-  check('終日を選んだ直後の個別ブロックの解除: 最後の操作どおりで、DBも一致', (await dbMask()) === (FULL & ~bits(12, 13)) && !(await pressed(a, 6)) && (await allDayLog()).at(-1) === 'false:11', { db: await dbMask(), log: await allDayLog() })
-  // 元の状態(0〜2時以外)に戻す
-  await allDayBtn.tap(); await block(a, 0).tap()
   await saved(a); await sleep(300)
-  ctl.writeDelays = []
-
-  // 8. 保存の失敗: エラーを表示し、入力は残して再試行できる(通信が戻ると保存される)
-  ctl.failWrites = 1
-  await block(a, 0).tap()
-  await a.getByText('保存できませんでした').waitFor({ timeout: 10000 })
-  check('保存の失敗: エラーを表示し、入力した値は消さない(再試行できる)', await pressed(a, 0))
-  await a.getByRole('button', { name: /保存できませんでした/ }).tap()
-  await saved(a)
-  check('保存の失敗 → 再試行: 保存され、DBも一致', (await dbMask()) === FULL)
-
-  // 8b. 送り直しても通らない失敗(権限エラー): 入力を取り消してDBの値に戻し、エラーを表示する。その後の入力・オフライン時の再試行は従来どおり
-  const before8b = await dbMask()
-  ctl.failPermanent = 1
-  await block(a, 4).tap() // 8〜10時を解除(DBでは選択済み)
-  check('権限エラー: 押した瞬間は表示が変わる', !(await pressed(a, 4)))
-  await a.getByText('保存できませんでした').waitFor({ timeout: 10000 })
-  await sleep(300)
-  check('権限エラー: 入力を取り消してDBの値に戻し、エラーを表示する', (await pressed(a, 4)) && (await dbMask()) === before8b, { db: await dbMask() })
-  check('権限エラー: 送信待ちに残さない(再試行しても送らない)', await a.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('scheduleAvailabilityOutbox:v2') || '{}')).length === 0))
-  ctl.failWrites = 1 // 続けて一時的な失敗 → 入力は残り、再試行で保存される(既存の動き)
-  await block(a, 4).tap()
-  await a.getByRole('button', { name: /保存できませんでした/ }).waitFor({ timeout: 10000 })
-  await sleep(300)
-  check('権限エラーの後の一時的な失敗: 入力は残る(オフライン入力・再試行は従来どおり)', !(await pressed(a, 4)) && (await a.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('scheduleAvailabilityOutbox:v2') || '{}')).length === 1)))
-  await a.getByRole('button', { name: /保存できませんでした/ }).tap()
-  await saved(a)
-  check('再試行で保存される', (await dbMask()) === (before8b & ~bits(8, 9)), await dbMask())
-  await block(a, 4).tap() // 元に戻す
+  check('終日OKの直後の個別ブロックの解除: 最後の操作どおりで、DBも一致', (await dbMask()) === (FULL & ~bits(12, 13)) && !(await pressed(a, 6)) && (await dayState()) === 'partial', await dbMask())
+  await allDayBtn.tap() // 一部 → 終日OK
+  await block(a, 0).tap() // 0-2時を解除
   await saved(a); await sleep(300)
 
-  // 9. 再読み込み後もDBと一致
+  // 8. 提出の失敗: エラーを表示し、入力内容を残して再提出できる(一時的な失敗・権限エラーとも)
+  for (const kind of ['failWrites', 'failPermanent']) {
+    const before8 = await dbMask()
+    ctl[kind] = 1
+    await block(a, 4).tap() // 8〜10時を切り替え
+    await submitButton(a).tap()
+    await a.getByRole('alert').waitFor({ timeout: 10000 })
+    await sleep(300)
+    check(`提出の失敗(${kind === 'failWrites' ? '一時的' : '権限エラー'}): 完了にせず、入力内容を残し、DBは変わらない`, (await a.getByRole('alert').textContent()).includes('保存できませんでした') && (await a.getByTestId('submit-status').textContent()).includes('未提出の変更が1件') && (await dbMask()) === before8, { db: await dbMask() })
+    await saved(a)
+    check(`提出の失敗(${kind === 'failWrites' ? '一時的' : '権限エラー'}) → 再提出: 保存される`, (await dbMask()) === (before8 ^ bits(8, 9)), await dbMask())
+  }
+
+  // 9. 再読み込み後もDBと一致(メンバーは選び直す)
   await a.reload()
-  await block(a, 9).waitFor()
+  await pickMember(a)
   await sleep(800)
-  check('再読み込み後: 表示がDBと一致する(終日)', (await a.locator(`[data-block^="${D}|"][aria-pressed="true"]`).count()) === 12)
+  check('再読み込み後: 表示がDBと一致する', (await a.locator(`[data-block^="${D}|"][aria-pressed="true"]`).count()) === 11)
 
-  // 10. 複数端末: もう一方の端末の変更が、画面復帰で反映される
+  // 10. 複数端末: もう一方の端末で提出した変更が、画面復帰で反映される
   const b = await openDevice()
   await block(b, 5).tap()
   await saved(b)
   await visible(a)
   await a.waitForFunction((s) => document.querySelector(s)?.getAttribute('aria-pressed') === 'false', `[data-block="${D}|5"]`, { timeout: 10000 })
-  check('複数端末: もう一方の端末で解除したブロックが反映される', !(await pressed(a, 5)) && (await dbMask()) === (FULL & ~bits(10, 11)))
+  check('複数端末: もう一方の端末で提出した変更が反映される', !(await pressed(a, 5)) && (await dbMask()) === (FULL & ~bits(0, 1, 10, 11)))
 
-  // ===== 出欠(参加・未定・不参加) =====
-  await a.getByRole('button', { name: /練習 06:00〜07:00/ }).tap()
-  const dialog = a.getByRole('dialog')
-  await dialog.getByTestId('event-sheet-member').waitFor()
-  const btn = (label) => dialog.getByRole('button', { name: `A選手: ${label}` })
-  await a.evaluate(() => {
-    window.__att = []
-    const read = () => [...document.querySelectorAll('[role="dialog"] button[aria-pressed="true"]')].map((b) => b.getAttribute('aria-label')).filter((l) => l?.startsWith('A選手:')).join('') || 'none'
-    window.__att.push(read())
-    new MutationObserver(() => { const v = read(); if (window.__att.at(-1) !== v) window.__att.push(v) }).observe(document.body, { attributes: true, subtree: true, attributeFilter: ['aria-pressed'] })
-  })
-  // 1件目の保存は遅く、2件目・3件目は速い(順番どおりに送らないと、遅い1件目が最後にDBへ残る)
-  ctl.writeDelays = [2500, 0, 0]
+  // ===== 出欠(参加・未定・不参加): 押した回答はその場で表示し、提出で保存する =====
+  const openSheet = async () => {
+    await a.getByRole('button', { name: /練習 06:00〜07:00/ }).tap()
+    await a.getByRole('dialog').getByTestId('event-sheet-member').waitFor()
+  }
+  const closeSheet = async () => {
+    await a.keyboard.press('Escape')
+    await a.getByRole('dialog').waitFor({ state: 'hidden', timeout: 5000 })
+  }
+  const btn = (label) => a.getByRole('dialog').getByRole('button', { name: `A選手: ${label}` })
+  await openSheet()
+  ctl.writes = []
   await btn('参加').tap(); await btn('未定').tap(); await btn('不参加').tap()
-  check('出欠: 押した瞬間に最後の回答(不参加)が表示される', (await btn('不参加').getAttribute('aria-pressed')) === 'true')
-  await visible(a) // 保存中の取り直し
-  await sleep(4000)
-  check('出欠: 連続で押しても、DBは最後の回答(不参加)になる(応答の順番に左右されない)', (await dbResponse()) === 'no', await dbResponse())
-  const att = await a.evaluate(() => window.__att)
-  check('出欠: 保存中・保存後に表示が揺り戻らない', att.at(-1) === 'A選手: 不参加' && !att.slice(att.indexOf('A選手: 不参加') + 1).length, att)
-  // 保存の失敗: 回答を取り消してDBの値(不参加)に戻し、エラーを表示する
+  check('出欠: 押した瞬間に最後の回答(不参加)が表示され、保存の通信はしない', (await btn('不参加').getAttribute('aria-pressed')) === 'true' && ctl.writes.length === 0 && (await dbResponse()) === null)
+  check('出欠: 未提出であることを表示する', (await a.getByTestId('event-unsubmitted').count()) === 1)
+  await closeSheet()
+  await saved(a)
+  check('出欠: 提出でDBに保存する(最後の回答=不参加)', (await dbResponse()) === 'no' && ctl.writes.length === 1, { db: await dbResponse(), writes: ctl.writes.length })
+  // 提出の失敗: 入力内容(参加)を残し、DBは不参加のまま
+  await openSheet()
+  await btn('参加').tap()
+  await closeSheet()
   ctl.failWrites = 1
-  await btn('参加').tap()
-  await dialog.getByText('回答を保存できませんでした').waitFor({ timeout: 10000 })
-  await sleep(500)
-  check('出欠の保存の失敗: エラーを表示し、DBの値(不参加)に戻す', (await btn('不参加').getAttribute('aria-pressed')) === 'true' && (await dbResponse()) === 'no')
-  // 通常画面からの保存も、DBが最新の予定と照合する: 別の端末で場所が変わった後に、古い内容のまま回答すると保存しない
+  await submitButton(a).tap()
+  await a.getByRole('alert').waitFor({ timeout: 10000 })
+  await openSheet()
+  check('出欠の提出の失敗: 入力した回答(参加)を残し、DBは不参加のまま', (await btn('参加').getAttribute('aria-pressed')) === 'true' && (await dbResponse()) === 'no')
+  await closeSheet()
+  // 予定の変更: 別の端末で場所が変わった後に、古い内容のまま提出すると保存せず、予定を取り直す
   await rest(`/practice_sessions?id=eq.${sessionId}`, { method: 'PATCH', body: JSON.stringify({ location: '変更後の体育館' }) })
+  await submitButton(a).tap()
+  await a.getByRole('alert').filter({ hasText: '日時・場所が変更されていた' }).waitFor({ timeout: 10000 })
+  check('出欠: 予定の変更後の古い回答は保存せず(DBは不参加のまま)、理由を表示する', (await dbResponse()) === 'no')
+  await openSheet()
+  const refreshed = await a.getByRole('dialog').getByText('変更後の体育館').first().waitFor({ timeout: 10000 }).then(() => true, () => false)
+  check('出欠: 予定を自動で取り直し、最新の場所を表示する', refreshed)
   await btn('参加').tap()
-  await dialog.getByText('予定の日時・場所が変更されていました').waitFor({ timeout: 10000 })
-  await sleep(500)
-  // (予定を取り直した後は、変更前の回答(不参加)は「再確認待ち」になり、どのボタンも押されていない表示になる)
-  check('通常画面: 予定の変更後に古い内容で回答すると、DBが拒否してメッセージを表示し、DBの値(不参加)のまま', (await btn('参加').getAttribute('aria-pressed')) === 'false' && (await dbResponse()) === 'no', [await btn('参加').getAttribute('aria-pressed'), await dbResponse()])
-  const refreshed = await dialog.getByText('変更後の体育館').first().waitFor({ timeout: 10000 }).then(() => true, () => false)
-  check('通常画面: 予定を自動で取り直し、最新の場所を表示する(操作は増やさない)', refreshed)
-  await btn('参加').tap()
-  for (let i = 0; i < 40 && (await dbResponse()) !== 'yes'; i++) await sleep(150)
-  check('通常画面: 押し直すだけで、最新の内容で保存できる', (await dbResponse()) === 'yes', await dbResponse())
+  await closeSheet()
+  await saved(a)
+  check('出欠: 最新の予定で回答し直して提出すると保存される', (await dbResponse()) === 'yes', await dbResponse())
 } catch (e) {
   check('操作が最後まで完了する', false, String(e?.message ?? e).slice(0, 500))
 } finally {

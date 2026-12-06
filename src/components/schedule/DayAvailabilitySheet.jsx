@@ -16,7 +16,8 @@ function statusText(mask) {
 
 // 1日分の参加可能時間の入力(選択中のメンバーの分だけを表示する。他のメンバーの入力状況は出さない)。
 // 2時間ごとのブロックをタップして選択・解除し、終日参加可能・参加不可・クリアもここでまとめて設定できる
-export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChange, onPickMember, saveIndicator }) {
+// 変更は画面の中だけに持ち、画面の「スケジュールを提出する」で保存する
+export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChange, onPickMember }) {
   if (!date) return null
   const status = dayStatus(mask)
   return (
@@ -46,7 +47,6 @@ export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChang
             変更
           </button>
         </div>
-        {member && saveIndicator}
       </SetupSection>
 
       {member && (

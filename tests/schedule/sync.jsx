@@ -8,7 +8,8 @@ import { supabase } from '@/supabaseClient'
 import { PracticeHeatmap } from '@/components/fun/PracticeHeatmap'
 import { EventSheet } from '@/components/schedule/EventSheet'
 import { useAttendance } from '@/hooks/useAttendance'
-import { attendanceSummary } from '@/lib/schedule'
+import { useScheduleDraft } from '@/hooks/useScheduleDraft'
+import { attendanceSummary, scheduleKey } from '@/lib/schedule'
 import { teamRoster } from '@/lib/roster'
 import { sessionAsEvent } from '@/lib/practiceSessions'
 
@@ -19,6 +20,8 @@ function Harness() {
   const [sessions, setSessions] = useState([])
   const [players, setPlayers] = useState([])
   const [openId, setOpenId] = useState(null)
+  const [memberId, setMemberId] = useState(null)
+  const [submits, setSubmits] = useState(0)
   useEffect(() => {
     Promise.all([
       supabase.from('practice_sessions').select('*').eq('team_id', TEAM),
@@ -38,6 +41,23 @@ function Harness() {
   const events = useMemo(() => sessions.map((x) => ({ ...sessionAsEvent(x), label: x.label })), [sessions])
   const attendance = useAttendance(events.length ? 'supabase' : null, TEAM, events, roster)
   const open = events.find((g) => g.id === openId) ?? null
+  // SCHEDULE画面と同じく、回答は画面の中だけに持ち、提出で保存する
+  const draft = useScheduleDraft({ backend: 'supabase', teamId: TEAM })
+  const member = roster.find((p) => p.id === memberId) ?? roster[0] ?? null
+  const savedResponse = (ev, playerId) => {
+    const row = attendance.byEvent.get(ev.id)?.get(playerId)
+    return row && row.schedule_key === scheduleKey(ev) ? row.response : null
+  }
+  const responsesFor = (ev) => {
+    const map = new Map(attendance.byEvent.get(ev.id) ?? new Map())
+    for (const p of roster) {
+      if (!draft.hasResponseDraft(ev.id, p.id)) continue
+      const v = draft.responseOf(ev.id, p.id, null)
+      if (v) map.set(p.id, { response: v, schedule_key: scheduleKey(ev) })
+      else map.delete(p.id)
+    }
+    return map
+  }
   const held = useMemo(() => new Set(), [])
   return (
     <div className="mx-auto flex max-w-lg flex-col gap-3 p-4">
@@ -51,16 +71,27 @@ function Harness() {
           </li>
         ))}
       </ul>
-      {/* SCHEDULE画面と同じく、出欠入力画面は自分の useAttendance で保存する(カレンダーとは別のインスタンス) */}
+      <button
+        type="button"
+        onClick={async () => {
+          await draft.submit(() => attendance.refresh())
+          setSubmits((n) => n + 1)
+        }}
+      >
+        submit
+      </button>
+      <span data-testid="submit-count">{submits}</span>
+      {/* SCHEDULE画面と同じく、出欠入力画面の回答は提出で保存する(カレンダーとは別の useAttendance) */}
       <EventSheet
         key={openId ?? 'none'}
         event={open}
         onOpenChange={(next) => !next && setOpenId(null)}
         roster={roster}
         masksByPlayer={new Map()}
-        responses={attendance.byEvent.get(openId) ?? new Map()}
-        member={roster[0]}
-        onRespond={attendance.respond}
+        responses={open ? responsesFor(open) : new Map()}
+        member={member}
+        onSwitchMember={setMemberId}
+        onRespond={(ev, playerId, response) => draft.setResponse(ev, playerId, savedResponse(ev, playerId), response)}
         onUpdate={async () => {}}
       />
     </div>

@@ -107,6 +107,8 @@ async function openShare(token, { ua = LINE_UA, init } = {}) {
   if (init) await ctx.addInitScript(init.fn, init.arg)
   const page = await ctx.newPage()
   page.on('request', (r) => {
+    // 共有画面(/s)にいる間の通信だけを記録する(提出後に移るオンボーディングは通常のアプリの画面)
+    if (!page.url().includes('/s#') && new URL(page.url()).pathname !== '/s' && page.url() !== 'about:blank') return
     allUrls.push(r.url())
     if (r.url().includes('/auth/v1/')) authRequests.push(r.url())
   })
@@ -115,7 +117,28 @@ async function openShare(token, { ua = LINE_UA, init } = {}) {
 }
 const block = (page, date, b) => page.locator(`[data-block="${date}|${b}"]`)
 const pressed = async (page, date, b) => (await block(page, date, b).getAttribute('aria-pressed')) === 'true'
-const saved = (page) => page.getByText('保存済み').first().waitFor({ timeout: 15000 })
+// 共有画面: 入力中は保存しない。「スケジュールを提出する」で保存し、完了のポップアップ(3秒後にアプリへ戻る)を確認したら、
+// 戻る前に同じリンクを開き直してメンバーを選び直す(以降の確認を同じ画面で続けるため)
+const pickShareMember = async (page, name = 'A選手') => {
+  const picker = page.getByRole('dialog').filter({ hasText: 'WHO ARE YOU?' })
+  await picker.waitFor({ timeout: 20000 })
+  await picker.getByText(name, { exact: true }).tap()
+  await picker.waitFor({ state: 'hidden', timeout: 10000 })
+}
+const saved = async (page) => {
+  await page.getByRole('button', { name: /スケジュールを提出する/ }).tap()
+  await page.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました。' }).waitFor({ timeout: 15000 })
+  const url = page.url()
+  await page.goto('about:blank')
+  await page.goto(url)
+  await pickShareMember(page)
+  await sleep(600)
+}
+const submitError = async (page) => {
+  await page.getByRole('button', { name: /スケジュールを提出する/ }).tap()
+  await page.getByRole('alert').waitFor({ timeout: 15000 })
+  return page.getByRole('alert').textContent()
+}
 // SHARE_SHOTS=<フォルダ> を指定すると、画面のスクリーンショットを保存する(見た目の確認用)
 const shot = (page, name) => (process.env.SHARE_SHOTS ? page.screenshot({ path: path.join(process.env.SHARE_SHOTS, `${name}.png`), fullPage: true }) : null)
 const visible = (page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
@@ -139,59 +162,63 @@ try {
   check('対象期間外の日は入力できない', (await block(a, addDays(D, -1), 9).count()) === 0 || (await block(a, addDays(D, -1), 9).isDisabled()))
   check('対象期間内の日は入力できる', !(await block(a, D1, 9).isDisabled()))
 
-  // ===== 2. 入力・保存(押した瞬間に反映、DBに保存) =====
-  await a.evaluate((s) => {
+  // ===== 2. 入力(押した瞬間に反映、入力中は保存しない)・提出(DBに保存) =====
+  const record = () => a.evaluate((s) => {
     window.__log = []
     const push = () => window.__log.push(document.querySelector(s)?.getAttribute('aria-pressed'))
     push()
     new MutationObserver(push).observe(document.querySelector('[data-testid="week-grid"]'), { attributes: true, subtree: true, attributeFilter: ['aria-pressed'] })
   }, `[data-block="${D1}|9"]`)
+  await record()
+  const writesBefore = ctl.seen.filter((r) => r.url.includes('save_shared_')).length
   await block(a, D1, 9).tap()
-  check('参加可能時間: 押した瞬間に表示される', await pressed(a, D1, 9))
+  check('参加可能時間: 押した瞬間に表示され、入力中は保存しない', (await pressed(a, D1, 9)) && ctl.seen.filter((r) => r.url.includes('save_shared_')).length === writesBefore && (await dbMask()) === null)
   await saved(a)
-  check('参加可能時間: DBに保存される(既存のテーブル)', (await dbMask()) === bits(18, 19), await dbMask())
-  // 解除 → 選択 → 解除を連続で(最後は解除)、低速通信(保存2秒)・保存中の取り直しあり
-  ctl.writeDelays = [2000, 2000, 2000]
+  check('参加可能時間: 提出でDBに保存される(既存のテーブル)', (await dbMask()) === bits(18, 19), await dbMask())
+  // 解除 → 選択 → 解除を連続で(最後は解除)
+  await record()
   await block(a, D1, 9).tap(); await block(a, D1, 9).tap(); await block(a, D1, 9).tap()
   await block(a, D1, 10).tap()
-  await sleep(800); await visible(a)
-  await saved(a); await sleep(1500)
+  await sleep(300); await visible(a); await sleep(500)
   const log = (await a.evaluate(() => window.__log)).filter((v, i, arr) => i === 0 || v !== arr[i - 1])
-  check('連続操作・低速通信・保存中の取り直し: 押した回数分だけ変わり、揺り戻らない', JSON.stringify(log) === JSON.stringify(['false', 'true', 'false', 'true', 'false']), log)
-  check('連続操作: DBは最後の状態(18〜20時は解除、20〜22時は選択)', (await dbMask()) === bits(20, 21), await dbMask())
-  // 出欠: 1件目の保存が遅く届いても、最後の回答がDBに残る
-  ctl.writeDelays = [2000, 0, 0]
+  check('連続操作・入力中の取り直し: 押した回数分だけ変わり、揺り戻らない', JSON.stringify(log) === JSON.stringify(['true', 'false', 'true', 'false']), log)
+  ctl.writeDelays = [2000]
+  await saved(a)
+  check('連続操作: 提出後のDBは最後の状態(18〜20時は解除、20〜22時は選択)', (await dbMask()) === bits(20, 21), await dbMask())
+  // 出欠: 連続で押しても、提出では最後の回答だけを1回送る
   const btn = (label) => a.locator(`#shared-event-${SID}`).getByRole('button', { name: `A選手: ${label}` })
+  const seenBefore2 = ctl.seen.length
   await btn('参加').tap(); await btn('未定').tap(); await btn('不参加').tap()
   check('出欠: 押した瞬間に最後の回答が表示される', (await btn('不参加').getAttribute('aria-pressed')) === 'true')
-  // 保存の完了を待つ(この検証では中継・Vite・ブラウザ操作が同じプロセスで動くため、固定の待ち時間にしない)
-  for (let i = 0; i < 40 && (await dbResponse())?.response !== 'no'; i++) await sleep(250)
-  await sleep(500)
-  const resp = await dbResponse()
-  const sentOrder = ctl.seen.filter((r) => r.url.includes('save_shared_attendance')).map((r) => JSON.parse(r.body).p_response)
-  check('出欠: 保存は1件ずつ順番に送り、途中の回答(未定)は送らない', JSON.stringify(sentOrder) === JSON.stringify(['yes', 'no']), sentOrder)
-  check('出欠: DBは最後の回答(不参加)、schedule_keyはサーバーが作る', resp?.response === 'no' && resp?.schedule_key === `${D1}|06:00|07:00|区民体育館`, resp)
   await shot(a, 'share-page')
-  check('出欠: 保存後も表示が揺り戻らない', (await btn('不参加').getAttribute('aria-pressed')) === 'true')
+  await saved(a)
+  const resp = await dbResponse()
+  const sentOrder = ctl.seen.slice(seenBefore2).filter((r) => r.url.includes('save_shared_attendance')).map((r) => JSON.parse(r.body).p_response)
+  check('出欠: 提出では最後の回答だけを送る(途中の回答は送らない)', JSON.stringify(sentOrder) === JSON.stringify(['no']), sentOrder)
+  check('出欠: DBは最後の回答(不参加)、schedule_keyはサーバーが作る', resp?.response === 'no' && resp?.schedule_key === `${D1}|06:00|07:00|区民体育館`, resp)
+  check('出欠: 提出後も表示が揺り戻らない', (await btn('不参加').getAttribute('aria-pressed')) === 'true')
 
   // ===== 3. SCHEDULE(アプリ本体)との同期 =====
   const ctxApp = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
   await ctxApp.addInitScript(({ token, user, team, player }) => {
     localStorage.setItem('sb-localhost-auth-token', JSON.stringify({ access_token: token, refresh_token: 'local', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: user, aud: 'authenticated', role: 'authenticated' } }))
-    localStorage.setItem(`scheduleMember:${team}`, player)
     localStorage.setItem('scheduleDataNoticeSeen:v2', '1')
     localStorage.setItem('scheduleDemoOff', '1')
   }, { token: USER, user: U1, team: TEAM, player: P1 })
   const app = await ctxApp.newPage()
   // SCHEDULEの検証用ページ(live.html)は 5313 番で動かす前提のため、同じページを 5314 で開く
   await app.goto(`http://localhost:5314/tests/schedule/live.html?team=${TEAM}&date=${D1}`)
+  await pickShareMember(app)
   await app.locator(`[data-block="${D1}|9"]`).waitFor({ timeout: 20000 })
   await sleep(800)
   check('共有画面で入力した参加可能時間が、SCHEDULEに反映される', (await app.locator(`[data-block="${D1}|9"]`).getAttribute('aria-pressed')) === 'false' && (await app.locator(`[data-block="${D1}|10"]`).getAttribute('aria-pressed')) === 'true')
   check('共有画面で回答した出欠が、SCHEDULEの予定の自分の回答に反映される', (await app.getByLabel('自分の回答: 不参加').count()) === 1)
   // SCHEDULEで変更 → 共有画面に戻ると反映される
   await app.locator(`[data-block="${D1}|0"]`).tap()
-  await app.getByText('保存済み').waitFor({ timeout: 15000 }); await sleep(300)
+  await app.getByRole('button', { name: /スケジュールを提出する/ }).tap()
+  await app.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' }).waitFor({ timeout: 15000 })
+  await app.getByRole('button', { name: '閉じる' }).tap()
+  await sleep(300)
   await visible(a)
   await a.waitForFunction((s) => document.querySelector(s)?.getAttribute('aria-pressed') === 'true', `[data-block="${D1}|0"]`, { timeout: 10000 })
   check('SCHEDULEで入力した内容が、共有画面に戻ったときに反映される', await pressed(a, D1, 0))
@@ -201,24 +228,24 @@ try {
   await a.getByText('開催日時・場所の変更前の回答です').waitFor({ timeout: 10000 })
   check('予定の日時が変わると、以前の回答は「再確認待ち」になる(既存の判定を維持)', (await btn('不参加').getAttribute('aria-pressed')) === 'false')
   await btn('参加').tap()
-  await sleep(800)
+  await saved(a)
   check('再確認待ちから回答し直すと、新しい日時で保存される', (await dbResponse())?.schedule_key === `${D1}|06:30|07:00|区民体育館`, await dbResponse())
   // 画面が古い予定を表示している間に、予定の場所が変更された → その画面からの回答は保存せず、最新の予定を表示して回答し直してもらう
   const beforeStale = await dbResponse()
   await rest(`/practice_sessions?id=eq.${SID}`, { method: 'PATCH', body: JSON.stringify({ location: '総合体育館' }) })
   await btn('未定').tap()
-  await a.getByText('予定の日時・場所が変更されていました').waitFor({ timeout: 10000 })
+  const staleMsg = await submitError(a)
   await a.locator(`#shared-event-${SID}`).getByText('総合体育館').waitFor({ timeout: 10000 })
   await sleep(500)
-  check('予定の変更後に古い表示のまま回答: 保存せず(変更後の予定への回答にしない)、元の回答に戻して最新の予定を表示する', JSON.stringify(await dbResponse()) === JSON.stringify(beforeStale) && (await btn('参加').getAttribute('aria-pressed')) === 'false', { db: await dbResponse() })
+  check('予定の変更後に古い表示のまま提出: 保存せず(変更後の予定への回答にしない)、理由を表示して最新の予定を表示する', staleMsg.includes('日時・場所が変更されていた') && JSON.stringify(await dbResponse()) === JSON.stringify(beforeStale) && (await btn('未定').getAttribute('aria-pressed')) === 'false', { db: await dbResponse(), staleMsg })
   await btn('未定').tap()
-  for (let i = 0; i < 40 && (await dbResponse())?.response !== 'maybe'; i++) await sleep(250)
+  await saved(a)
   check('最新の予定を見て回答し直すと、変更後の予定への回答として保存される', JSON.stringify(await dbResponse()) === JSON.stringify({ response: 'maybe', schedule_key: `${D1}|06:30|07:00|総合体育館` }), await dbResponse())
   await rest(`/practice_sessions?id=eq.${SID}`, { method: 'PATCH', body: JSON.stringify({ location: '区民体育館' }) })
   await visible(a)
   await a.locator(`#shared-event-${SID}`).getByText('区民体育館').waitFor({ timeout: 10000 })
   await btn('参加').tap()
-  for (let i = 0; i < 40 && (await dbResponse())?.response !== 'yes'; i++) await sleep(250)
+  await saved(a)
 
   // ===== 3b. 共有する側(SCHEDULEの共有アイコン → 共有設定 → リンク作成 → メッセージ・コピー → 開ける) =====
   await ctxApp.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://localhost:5314' })
@@ -287,11 +314,14 @@ try {
   check('練習予定の詳細から: その予定だけの出欠回答として開く', msg2.startsWith('【TEAM A｜練習の出欠確認】') && msg2.includes('06:30〜07:00') && msg2.includes('練習の出欠の回答をお願いします。') && (await sheet2.getByRole('checkbox', { checked: true }).count()) >= 1, msg2)
   await app.keyboard.press('Escape')
 
-  // ===== 4. 再読み込み(同じブラウザ) =====
+  // ===== 4. 再読み込み(同じブラウザ): メンバーは端末に記憶せず、選び直す =====
   await a.reload()
+  await a.getByRole('dialog').filter({ hasText: 'WHO ARE YOU?' }).waitFor({ timeout: 15000 })
+  check('再読み込み: メンバーは記憶せず、選び直しを求める', (await a.getByTestId('shared-member').textContent()).includes('タップして選択'))
+  await pickShareMember(a)
   await block(a, D1, 9).waitFor({ timeout: 15000 })
   await sleep(800)
-  check('再読み込み: 選んだメンバーを覚えていて、表示がDBと一致する', (await a.getByTestId('shared-member').textContent()).includes('A選手') && !(await pressed(a, D1, 9)) && (await pressed(a, D1, 10)) && (await pressed(a, D1, 0)))
+  check('再読み込み: 選び直すと、表示がDBと一致する', !(await pressed(a, D1, 9)) && (await pressed(a, D1, 10)) && (await pressed(a, D1, 0)))
 
   // ===== 5. 閲覧専用リンク =====
   const ro = await openShare(roShare.token)
@@ -302,14 +332,13 @@ try {
   const roWrite = await rest('/rpc/save_shared_attendance', { method: 'POST', body: JSON.stringify({ p_token: roShare.token, p_game_id: SID, p_player_id: P1, p_response: 'no', p_schedule_key: `${D1}|06:30|07:00|区民体育館` }) }, ANON)
   check('閲覧専用リンク: 直接リクエストしても回答は保存できない', roWrite.data?.status === 'forbidden' && JSON.stringify(await dbResponse()) === roBefore, roWrite)
 
-  // ===== 6. 無効化: 送信待ちの変更は保存されず、画面は無効の表示になる =====
-  ctl.writeDelays = [2500]
-  await block(a, D1, 11).tap() // 保存が中継で止まっている間に無効化する
-  await sleep(1200)
+  // ===== 6. 無効化: 入力中(未提出)にリンクが無効化されたら、提出しても保存されず、画面は無効の表示になる =====
+  await block(a, D1, 11).tap()
+  check('入力中の変更は端末に保存しない(送信待ちとして残さない)', await a.evaluate(() => !localStorage.getItem('scheduleAvailabilityOutbox:v2') || Object.keys(JSON.parse(localStorage.getItem('scheduleAvailabilityOutbox:v2'))).length === 0))
   await rest('/rpc/manage_schedule_share', { method: 'POST', body: JSON.stringify({ p_share_id: share.id, p_action: 'revoke' }) }, USER)
+  await a.getByRole('button', { name: /スケジュールを提出する/ }).tap()
   await a.getByText('このリンクは無効になりました').waitFor({ timeout: 15000 })
-  check('無効化: 送信待ちだった変更はDBに保存されない', ((await dbMask()) & bits(22, 23)) === 0, await dbMask())
-  check('無効化: 端末に残った送信待ちの変更も破棄される', await a.evaluate((id) => !Object.keys(JSON.parse(localStorage.getItem('scheduleAvailabilityOutbox:v2') || '{}')).some((k) => k.startsWith(`share:${id}|`)), share.id))
+  check('無効化: 提出しても変更はDBに保存されない', ((await dbMask()) & bits(22, 23)) === 0, await dbMask())
   const revoked = await openShare(share.token)
   await revoked.getByText('このリンクは無効になりました').waitFor({ timeout: 15000 })
   check('無効化したリンクを開き直しても使えない', true)
@@ -341,8 +370,11 @@ try {
       arg: { token: USER, user: U1, team: TEAM, player: P1 },
     },
   })
+  await member.getByRole('dialog').filter({ hasText: 'WHO ARE YOU?' }).waitFor({ timeout: 15000 })
+  check('チームに参加済みの端末でも、端末に残っていた選手を使わず、メンバーを選び直す', (await member.getByTestId('shared-member').textContent()).includes('タップして選択'))
+  await pickShareMember(member)
   await member.getByRole('button', { name: 'アプリで開く' }).waitFor({ timeout: 15000 })
-  check('チームに参加済みの端末: 保存済みのメンバーが初期値になり、「アプリで開く」が出る', (await member.getByTestId('shared-member').textContent()).includes('A選手'))
+  check('チームに参加済みの端末: 「アプリで開く」が出る', true)
   const sessionAfter = await member.evaluate(() => JSON.parse(localStorage.getItem('sb-localhost-auth-token')).user.id)
   check('チームに参加済みの端末: 既存のログイン情報は変わらない', sessionAfter === U1)
 
@@ -355,44 +387,52 @@ try {
     },
     arg: { token, user, team: TEAM, player: P1 },
   })
-  const submitBtn = (page) => page.getByRole('button', { name: /スケジュールを提出する|保存しています/ })
+  const submitBtn = (page) => page.getByRole('button', { name: /スケジュールを提出する|提出しています/ })
+  const completed = (page) => page.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました。' })
   const usersBefore = counts()
-  // (1) 保存の失敗: 完了にしない(ポップアップを出さない)、もう一度押すと提出できる
+  // (1) 保存の失敗: 完了にしない(ポップアップを出さない)、入力内容を残し、もう一度押すと提出できる
   const f = await openShare(live2.token, { init: sessionInit(null, null) })
+  await pickShareMember(f)
   await block(f, D1, 9).waitFor({ timeout: 15000 })
   await f.route('**/rpc/save_shared_availability', (route) => route.fulfill({ status: 503, contentType: 'application/json', body: '{"message":"テスト用の失敗"}' }))
   await block(f, D1, 9).tap()
   await submitBtn(f).tap()
-  await f.getByRole('alert').filter({ hasText: '保存できていない回答があります' }).waitFor({ timeout: 15000 })
-  check('提出: 保存に失敗したときは完了にせず、ポップアップを出さない(再試行できる)', (await f.getByText('ご回答ありがとうございます').count()) === 0 && (await submitBtn(f).isEnabled()))
+  await f.getByRole('alert').filter({ hasText: '保存できませんでした' }).waitFor({ timeout: 15000 })
+  check('提出: 保存に失敗したときは完了にせず、ポップアップを出さない(入力内容を残し、再提出できる)', (await completed(f).count()) === 0 && (await submitBtn(f).isEnabled()) && (await pressed(f, D1, 9)))
   await f.unroute('**/rpc/save_shared_availability')
-  // (2) 連打しても1回だけ処理する。保存が終わってから完了のポップアップ。チームに参加していない端末は3秒後に完了画面で終える
+  // (2) 連打しても1回だけ保存する。保存が終わってから完了のポップアップ(お礼・カウントダウン・手動のリンク)
+  let saves = 0
+  f.on('request', (r) => r.url().includes('save_shared_availability') && saves++)
   await submitBtn(f).tap()
   await submitBtn(f).tap({ force: true, timeout: 1000 }).catch(() => {})
-  await f.getByRole('dialog').getByText('ご回答ありがとうございます').waitFor({ timeout: 15000 })
-  check('提出: 保存が終わると画面中央に完了のポップアップ(ご回答ありがとうございます・スケジュールの提出が完了しました。)', (await f.getByRole('dialog').getByText('スケジュールの提出が完了しました。').count()) === 1 && (await f.getByRole('dialog').count()) === 1)
-  check('提出: 保存されていなかった回答も、提出の前に保存される', ((await dbMask(D1)) & bits(18, 19)) !== 0, await dbMask(D1))
-  check('提出: 提出中はボタンを押せない(連打で重複しない)', (await submitBtn(f).isDisabled()))
-  await sleep(3500)
-  check('提出(チームに未参加の端末): 3秒後も通常のアプリへは移らず、完了画面で終える', new URL(f.url()).pathname === '/s' && (await f.getByText('ご回答ありがとうございます').count()) === 1 && (await f.getByText('スケジュールの提出が完了しました。').count()) === 1)
-  // (3) 未回答のままでも提出できる。別チームだけに所属する端末は、共有元のチームの画面へ移らない
+  await completed(f).waitFor({ timeout: 15000 })
+  const ctext = await completed(f).textContent()
+  check('提出: 保存が終わると画面中央に完了のポップアップ(お礼・3秒のカウントダウン・手動のリンク)', ctext.includes('ご協力ありがとうございます。') && ctext.includes('秒で自動的にアプリへ戻ります。') && ctext.includes('自動的に戻らない場合はこちらをタップ') && (await f.getByRole('dialog').count()) === 1, ctext)
+  check('提出: 入力した回答が保存される', ((await dbMask(D1)) & bits(18, 19)) !== 0, await dbMask(D1))
+  check('提出: 連打しても保存は1回だけ', saves === 1, saves)
+  await f.waitForURL((u) => u.pathname !== '/s', { timeout: 8000 })
+  check('提出(未ログインの端末): 3秒後にオンボーディングへ移る(URLに共有のトークンを含まない)', new URL(f.url()).pathname === '/onboarding' && !f.url().includes('#') && !f.url().includes(live2.token), f.url())
+  // (3) 未回答のままでも提出できる。別チームだけに所属する端末は、共有元のチームの画面へ移らない(オンボーディングへ)
   const other = await openShare(live2.token, { init: sessionInit(jwt({ role: 'authenticated', sub: UB2, aud: 'authenticated' }), UB2) })
+  await pickShareMember(other)
   await block(other, D1, 9).waitFor({ timeout: 15000 })
   await submitBtn(other).tap()
-  await other.getByRole('dialog').getByText('ご回答ありがとうございます').waitFor({ timeout: 15000 })
-  await sleep(3500)
-  check('提出: 未回答のままでも提出できる', (await other.getByText('スケジュールの提出が完了しました。').count()) === 1)
-  check('提出(別のチームだけに参加している端末): 共有元のチームの画面へは移らない', new URL(other.url()).pathname === '/s')
+  await completed(other).waitFor({ timeout: 15000 })
+  check('提出: 未回答のままでも提出できる', true)
+  await other.getByRole('button', { name: '自動的に戻らない場合はこちらをタップ' }).tap()
+  await other.waitForURL((u) => u.pathname !== '/s', { timeout: 8000 })
+  check('提出(別のチームだけに参加している端末・手動のリンク): 共有元のチームの画面へは移らず、オンボーディングへ', new URL(other.url()).pathname === '/onboarding', other.url())
   // (4) このチームに参加済みの端末(ログイン済み・サーバーで所属を確認): 3秒後に通常のアプリ(PRACTICE)へ。共有のトークンは引き継がない
   const mem = await openShare(live2.token, { init: sessionInit(USER, U1) })
+  await pickShareMember(mem)
   await block(mem, D1, 9).waitFor({ timeout: 15000 })
   await submitBtn(mem).tap()
-  await mem.getByRole('dialog').getByText('ご回答ありがとうございます').waitFor({ timeout: 15000 })
+  await completed(mem).waitFor({ timeout: 15000 })
   await mem.waitForURL((u) => u.pathname === '/practice', { timeout: 8000 })
   await mem.waitForLoadState('networkidle').catch(() => {})
   await sleep(500)
-  check('提出(チームに参加済みの端末): 3秒後に通常のアプリの対象チームの画面へ移る(URLに共有のトークンを含まない)', new URL(mem.url()).pathname === '/practice' && new URL(mem.url()).hash === '' && !mem.url().includes(live2.token) && (await mem.evaluate(() => localStorage.getItem('activeTeamId'))) === TEAM)
-  check('提出: auth.users・team_members は増えない(匿名サインインしない)', counts() === usersBefore, { before: usersBefore, after: counts() })
+  check('提出(チームに参加済みの端末): 3秒後に通常のアプリの対象チームの画面へ移る(URLに共有のトークンを含まない)', new URL(mem.url()).pathname === '/practice' && new URL(mem.url()).hash === '' && !mem.url().includes(live2.token) && (await mem.evaluate(() => localStorage.getItem('activeTeamId'))) === TEAM, mem.url())
+  check('提出: auth.users・team_members は増えない(共有画面では匿名サインインしない・チームに参加しない)', counts() === usersBefore, { before: usersBefore, after: counts() })
   check('閲覧専用リンク(練習予定のみ)には提出ボタンを出さない', (await ro.getByRole('button', { name: 'スケジュールを提出する' }).count()) === 0)
 
   // ===== 9. 繰り返し開いても、ユーザー・所属が増えない =====

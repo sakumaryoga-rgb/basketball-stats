@@ -36,9 +36,11 @@ function MemberChips({ players, previous }) {
 // 入力するメンバーは、この画面を開いたときは端末で選んでいるメンバー。画面内で切り替えても端末の設定は変えない。
 // 回答のボタンは常に「表示中のメンバー」の分だけを保存する(切り替えたら、そのメンバーの登録済みの回答を表示する)。
 // 出欠は参加可能時間帯とは別のデータで、試合の参加者・STARTING FIVE・シューティングの記録対象には影響しない
-export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onUpdate, onShare, saveError }) {
-  const [responderId, setResponderId] = useState(defaultMember?.id ?? null)
-  const [listOpen, setListOpen] = useState(!defaultMember)
+// 出欠を入力するのは、画面で選んでいる選手(member)だけ。別の選手にするときは onSwitchMember(画面の「WHO ARE YOU?」)で切り替える。
+// 回答は画面の中だけに持ち、画面の「スケジュールを提出する」で保存する(unsubmitted: この予定に未提出の回答がある)
+export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onSwitchMember, unsubmitted, onUpdate, onShare }) {
+  const responderId = defaultMember?.id ?? null
+  const [listOpen, setListOpen] = useState(false)
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState(null)
   const [error, setError] = useState('')
@@ -135,8 +137,8 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
                       type="button"
                       aria-pressed={active}
                       onClick={() => {
-                        setResponderId(p.id)
                         setListOpen(false)
+                        if (!active) onSwitchMember(p.id)
                       }}
                       className={cn('press flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left', active ? 'bg-secondary text-secondary-foreground' : 'hover:bg-muted')}
                     >
@@ -156,7 +158,11 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         {member && (
           <>
             <AttendanceButtons member={member} response={mine?.response} stale={mineStale} onRespond={(response) => onRespond(event, member.id, response)} />
-            {saveError && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive">{saveError}</p>}
+            {unsubmitted && (
+              <p className="rounded-lg bg-amber-100 px-2 py-1.5 text-xs font-bold text-amber-900 dark:bg-amber-500/15 dark:text-amber-200" data-testid="event-unsubmitted">
+                未提出です。画面下の「スケジュールを提出する」で保存されます
+              </p>
+            )}
           </>
         )}
       </SetupSection>

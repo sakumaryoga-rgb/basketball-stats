@@ -74,13 +74,18 @@ async function respond(page, event, member, label) {
   await page.getByRole('button', { name: `open ${event}` }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('event-sheet-member').waitFor()
-  if (!(await dialog.getByTestId('event-sheet-member').textContent()).includes(member)) {
+  const exact = new RegExp(`(^|\\s)${member}(\\s|$)`)
+  if (!exact.test((await dialog.getByTestId('event-sheet-member').textContent()).trim())) {
     await dialog.getByRole('button', { name: /出欠を入力中のメンバー/ }).click()
-    await dialog.getByRole('list', { name: '出欠を入力するメンバー' }).getByRole('button', { name: new RegExp(member) }).click()
+    await dialog.getByRole('list', { name: '出欠を入力するメンバー' }).getByRole('button', { name: exact }).click()
   }
   await dialog.getByRole('button', { name: `${member}: ${label}` }).click()
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })
+  // 回答は提出で保存する
+  const n = Number(await page.getByTestId('submit-count').textContent())
+  await page.getByRole('button', { name: 'submit', exact: true }).click()
+  await page.waitForFunction((prev) => Number(document.querySelector('[data-testid="submit-count"]').textContent) > prev, n, { timeout: 15000 })
 }
 const dbYes = async (date) => (await rest(`/event_attendance?select=player_id,response,practice_sessions!inner(session_date)&team_id=eq.${TEAM}&practice_sessions.session_date=eq.${date}&response=eq.yes`)).data
 

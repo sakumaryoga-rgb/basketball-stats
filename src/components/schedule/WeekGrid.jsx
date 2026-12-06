@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { Check } from 'lucide-react'
 import { BLOCKS, BLOCK_HOURS, HOURS, blockState, dayStatus, DAY_STATUS, eventLanes, eventMinuteSpan, formatBlock, formatEventTime } from '@/lib/schedule'
-import { useGridTap } from '@/components/schedule/useGridTap'
+import { useGridInput } from '@/components/schedule/useGridInput'
 import { parseLocalDate } from '@/lib/dates'
 import { cn } from '@/lib/utils'
 
@@ -40,8 +40,8 @@ function heatClass(count, total) {
 }
 
 // 週間スケジュールのグリッド(横=7日、縦=0〜24時)。ページ全体と一緒に縦スクロールする(グリッドだけの内部スクロールは持たない)。
-// mode='me': 選択中のメンバーの参加可能時間帯を、2時間ごとのブロックをタップして選択・解除する。
-//   タップの判定は useGridTap(指の座標から押したブロックを計算し、ブラウザの click の補正・二重発火を使わない)。
+// mode='me': 選択中のメンバーの参加可能時間帯を、2時間ごとのブロックをタップ・なぞって選択・解除する。
+//   入力の判定は useGridInput(指の座標から押したブロックを計算し、ブラウザの click の補正・二重発火を使わない)。
 //   終日ボタンは 未回答 → 終日OK → 終日NG → 未回答 の順に切り替える。
 // mode='team': 1時間ごとの参加可能人数をヒートマップで表示し、タップした枠の内訳を下に表示する。
 // 練習予定は開始〜終了の時間帯を塗りつぶしたブロックで重ね(自分の予定・チーム全体で同じ表示)、タップすると出欠を入力する画面を開く。
@@ -58,7 +58,8 @@ export function WeekGrid({
   rosterSize,
   events,
   selected, // { date, hour } チーム表示で選んだ枠
-  onToggleBlock, // (date, block) 自分の入力: 2時間ブロックの切り替え
+  onToggleBlock, // (date, block) 自分の入力: 2時間ブロックの切り替え(タップ)
+  onPaintBlock, // (date, block, on) 自分の入力: なぞる操作で選択(on)・解除(off)
   onSelectCell, // (date, hour) チーム表示: 枠の選択
   onDayAllDay, // (date) 終日ボタン(未回答 → 終日OK → 終日NG → 未回答)
   onDayHeader, // (date) 日付見出しのタップ
@@ -67,7 +68,15 @@ export function WeekGrid({
 }) {
   const isMe = mode === 'me'
   const canEdit = (date) => !editableDates || editableDates.has(date)
-  const { rootRef, shouldIgnoreClick } = useGridTap({ enabled: isMe, rowHeight: ROW_H, canEdit, onToggleBlock, onAllDay: onDayAllDay })
+  const { rootRef, isKeyboardClick } = useGridInput({
+    enabled: isMe,
+    rowHeight: ROW_H,
+    canEdit,
+    isFull: (date, block) => blockState(memberMasks.get(date), block) === 'full',
+    onToggleBlock,
+    onPaintBlock,
+    onAllDay: onDayAllDay,
+  })
 
   const eventsByDate = useMemo(() => {
     const map = new Map()
@@ -116,7 +125,7 @@ export function WeekGrid({
                   type="button"
                   data-allday={date}
                   disabled={!canEdit(date)}
-                  onClick={() => !shouldIgnoreClick() && onDayAllDay(date)}
+                  onClick={(e) => isKeyboardClick(e) && onDayAllDay(date)}
                   data-state={status}
                   aria-label={`${d.getMonth() + 1}月${d.getDate()}日: ${
                     status === DAY_STATUS.allDay ? '終日OK(タップで終日NG)' : status === DAY_STATUS.unavailable ? '終日NG(タップで未回答)' : status === DAY_STATUS.partial ? '一部の時間帯を入力済み(タップで終日OK)' : '未回答(タップで終日OK)'
@@ -201,7 +210,7 @@ export function WeekGrid({
                         aria-pressed={state === 'full'}
                         style={{ height: ROW_H * BLOCK_HOURS }}
                         disabled={!canEdit(date)}
-                        onClick={() => !shouldIgnoreClick() && onToggleBlock(date, b)}
+                        onClick={(e) => isKeyboardClick(e) && onToggleBlock(date, b)}
                         className={cn(
                           'relative flex w-full items-center justify-center border-b border-border/60',
                           b % 3 === 2 && 'border-border',

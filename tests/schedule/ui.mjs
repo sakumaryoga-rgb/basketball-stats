@@ -34,12 +34,19 @@ try {
   check('1. 再タップで解除(未入力に戻る)', (await state()).masks['2026-12-06'] === undefined, (await state()).masks)
   await legacy.tap()
   check('1. 「一部」のブロックをタップ → 2時間とも選択(ほかの時間は変えない)', (await state()).masks['2026-12-07'] === bits(18, 19))
-  check('4. 終日参加可能の日は、点線ではなく塗りつぶしの「終日」ボタン(チェックつき)と全ブロック選択で表示する',
-    (await page.getByRole('button', { name: '12月8日を終日参加可能にする' }).getAttribute('aria-pressed')) === 'true'
+  const allDay = (d) => page.locator(`[data-allday="${d}"]`)
+  check('4. 終日OKの日は、点線ではなく塗りつぶしの「終日OK」ボタンと全ブロック選択で表示する',
+    (await allDay('2026-12-08').getAttribute('data-state')) === 'allDay' && (await allDay('2026-12-08').textContent()).includes('終日OK')
     && (await page.locator('[data-block^="2026-12-08|"][aria-pressed="true"]').count()) === 12
-    && (await page.getByRole('button', { name: '12月8日を終日参加可能にする' }).evaluate((el) => getComputedStyle(el).borderStyle)) !== 'dashed')
-  await page.getByRole('button', { name: '12月6日を終日参加可能にする' }).tap()
-  check('1. 終日参加可能の一括設定は維持', (await state()).masks['2026-12-06'] === (1 << 24) - 1)
+    && (await allDay('2026-12-08').evaluate((el) => getComputedStyle(el).borderStyle)) !== 'dashed')
+  check('4. 終日NGの日は「終日NG」、未回答の日は点線の「終日OK」で表示し、区別できる', (await allDay('2026-12-11').textContent()).includes('終日NG') && (await allDay('2026-12-11').getAttribute('data-state')) === 'unavailable' && (await allDay('2026-12-09').evaluate((el) => getComputedStyle(el).borderStyle)) === 'dashed')
+  await allDay('2026-12-06').tap()
+  check('1. 終日ボタン: 未回答 → 終日OK', (await state()).masks['2026-12-06'] === (1 << 24) - 1)
+  await allDay('2026-12-06').tap()
+  check('1. 終日ボタン: 終日OK → 終日NG', (await state()).masks['2026-12-06'] === 0)
+  await allDay('2026-12-06').tap()
+  check('1. 終日ボタン: 終日NG → 未回答', (await state()).masks['2026-12-06'] === undefined)
+  await allDay('2026-12-06').tap()
 
   // ===== 2. 練習予定のブロック =====
   const e1 = page.getByRole('button', { name: /練習 18:00〜20:00/ })
@@ -67,7 +74,7 @@ try {
   check('3. 選択中の回答が分かる(aria-pressed)', (await page.getByRole('button', { name: '山田: 参加' }).getAttribute('aria-pressed')) === 'true')
   await page.getByRole('button', { name: /出欠を入力中のメンバー/ }).tap()
   await page.getByRole('list', { name: '出欠を入力するメンバー' }).getByRole('button', { name: /佐藤/ }).tap()
-  check('3. 画面内でメンバーを切り替えられ、そのメンバーの登録済みの回答(不参加)を表示する',
+  check('3. 画面で選んでいる選手を切り替えられ(画面の選手の切り替え)、そのメンバーの登録済みの回答(不参加)を表示する',
     (await page.getByTestId('event-sheet-member').textContent()) === '#7 佐藤' && (await page.getByRole('button', { name: '佐藤: 不参加' }).getAttribute('aria-pressed')) === 'true')
   await page.getByRole('button', { name: '佐藤: 未定' }).tap()
   check('3. 切り替え後の回答は切り替えたメンバーだけに保存し、前のメンバーの回答を上書きしない', (await state()).responses.e1?.p1 === 'yes' && (await state()).responses.e1?.p2 === 'maybe', (await state()).responses)
@@ -75,7 +82,7 @@ try {
   await page.getByRole('dialog').waitFor({ state: 'detached' })
   await e2.tap()
   await page.getByTestId('event-sheet-member').waitFor()
-  check('2. 同じ日のもう1つの予定も個別に開ける(別の予定の回答は空)', (await page.getByRole('dialog').textContent()).includes('第二体育館') && (await page.getByRole('button', { name: '山田: 参加' }).getAttribute('aria-pressed')) === 'false')
+  check('2. 同じ日のもう1つの予定も個別に開ける(別の予定の回答は空。入力する選手は画面で選んでいる選手のまま)', (await page.getByRole('dialog').textContent()).includes('第二体育館') && (await page.getByTestId('event-sheet-member').textContent()) === '#7 佐藤' && (await page.getByRole('button', { name: '佐藤: 参加' }).getAttribute('aria-pressed')) === 'false')
   await page.keyboard.press('Escape')
   await page.getByRole('dialog').waitFor({ state: 'detached' })
 

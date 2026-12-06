@@ -97,6 +97,14 @@ export function cycleAllDay(mask) {
   return FULL_MASK
 }
 
+// なぞる操作で、1つのブロックを選択(on)・解除(off)した値。すでにその状態なら同じ値を返す(反転しない)
+export function setBlock(mask, block, on) {
+  const base = mask ?? 0
+  const next = on ? base | blockMask(block) : base & ~blockMask(block)
+  if (next === base && mask != null) return mask
+  return normalizeMask(mask, next)
+}
+
 // --- 週・日付 ---
 
 // PRACTICEカレンダーと同じ日曜始まり

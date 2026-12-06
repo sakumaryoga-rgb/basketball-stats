@@ -9,7 +9,7 @@ import { PullToRefresh } from '@/components/PullToRefresh'
 import { WeekGrid } from '@/components/schedule/WeekGrid'
 import { EventSheet } from '@/components/schedule/EventSheet'
 import { DayAvailabilitySheet } from '@/components/schedule/DayAvailabilitySheet'
-import { FULL_MASK, hourCounts, toggleBlock, weekDates } from '@/lib/schedule'
+import { FULL_MASK, cycleAllDay, hourCounts, setBlock, toggleBlock, weekDates } from '@/lib/schedule'
 
 const params = new URLSearchParams(location.search)
 const mode = params.get('mode') === 'team' ? 'team' : 'me'
@@ -34,10 +34,14 @@ function Harness() {
   const [responses, setResponses] = useState(() => new Map([['e1', new Map([['p2', { response: 'no', schedule_key: '2026-12-09|18:00|20:00|区民体育館' }]])]]))
   const [openEvent, setOpenEvent] = useState(null)
   const [daySheet, setDaySheet] = useState(null)
+  const [memberId, setMemberId] = useState('p1') // 出欠を入力する選手(出欠の画面の「切替」で変える)
   window.__state = { masks: Object.fromEntries(masks), responses: Object.fromEntries([...responses].map(([k, v]) => [k, Object.fromEntries([...v].map(([p, r]) => [p, r.response]))])) }
 
-  const setMask = (date, mask) => setMasks((prev) => {
+  const setMask = (date, mask) => editMask(date, () => mask)
+  // 直前の操作の結果から計算する(アプリの useScheduleDraft と同じく関数形式で更新する)
+  const editMask = (date, fn) => setMasks((prev) => {
     const next = new Map(prev)
+    const mask = fn(prev.get(date) ?? null)
     if (mask == null) next.delete(date)
     else next.set(date, mask)
     return next
@@ -68,9 +72,10 @@ function Harness() {
               rosterSize={roster.length + crowd.length}
               events={events}
               selected={null}
-              onToggleBlock={(date, block) => setMask(date, toggleBlock(masks.get(date) ?? null, block))}
+              onToggleBlock={(date, block) => editMask(date, (cur) => toggleBlock(cur, block))}
+              onPaintBlock={(date, block, on) => editMask(date, (cur) => setBlock(cur, block, on))}
               onSelectCell={() => {}}
-              onDayAllDay={(date) => setMask(date, masks.get(date) === FULL_MASK ? null : FULL_MASK)}
+              onDayAllDay={(date) => editMask(date, cycleAllDay)}
               onDayHeader={(date) => setDaySheet(date)}
               onEventClick={(id) => setOpenEvent(id)}
             />
@@ -85,7 +90,8 @@ function Harness() {
         roster={roster}
         masksByPlayer={new Map()}
         responses={responses.get(openEvent) ?? new Map()}
-        member={roster[0]}
+        member={roster.find((p) => p.id === memberId)}
+        onSwitchMember={setMemberId}
         onRespond={(ev, playerId, response) => setResponses((prev) => {
           const next = new Map(prev)
           const m = new Map(next.get(ev.id) ?? [])
