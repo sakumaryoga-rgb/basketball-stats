@@ -55,6 +55,29 @@ begin
 end;
 $$;
 
+-- これまでのスクリメージ・シューティング単位の出欠(practice_attendance)は、開発・テスト専用チーム1チームのダミーだけであること。
+-- ほかのチームの回答や、チーム・種類が合わない参照がある場合は、何も変更せずに止める(削除はしない。運営者に報告する)
+do $$
+declare
+  v_teams bigint;
+  v_non_test bigint;
+  v_bad bigint;
+begin
+  select count(distinct a.team_id) into v_teams from public.practice_attendance a;
+  select count(*) into v_non_test from public.practice_attendance a
+   where not exists (select 1 from public.team_attributes ta where ta.team_id = a.team_id and ta.is_test_team);
+  select count(*) into v_bad from public.practice_attendance a
+   where not exists (select 1 from public.games g where g.id = a.game_id and g.team_id = a.team_id and g.game_type in ('practice', 'shooting'))
+      or not exists (select 1 from public.players p where p.id = a.player_id and p.team_id = a.team_id);
+  if v_teams > 1 or v_non_test > 0 then
+    raise exception 'これまでの出欠が、開発・テスト専用チーム以外(または複数のチーム)にあります(テスト専用でないチームの件数: %)。040_precheck.sql の結果を運営者に報告してください', v_non_test;
+  end if;
+  if v_bad > 0 then
+    raise exception 'これまでの出欠に、チーム・種類が合わない参照が % 件あります。040_precheck.sql の結果を運営者に報告してください', v_bad;
+  end if;
+end;
+$$;
+
 -- 変更前の既存データの値(最後に比べる)。games は practice_session_id を除いた全列、ほかは全列を JSON にして比べる
 create temp table _m040_before on commit drop as
 select
@@ -68,7 +91,8 @@ select
   (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.tournaments x) as tournaments,
   (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.player_id, x.date), '')) from public.player_availability x) as player_availability,
   (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.game_id, x.player_id), '')) from public.practice_attendance x) as practice_attendance,
-  (select md5(coalesce(string_agg((to_jsonb(x) - 'event_scope' - 'official_game_ids')::text, E'\n' order by x.id), '')) from public.schedule_shares x) as schedule_shares;
+  (select md5(coalesce(string_agg((to_jsonb(x) - 'event_scope' - 'official_game_ids')::text, E'\n' order by x.id), '')) from public.schedule_shares x) as schedule_shares,
+  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by to_jsonb(x)::text), '')) from public.team_members x) as team_members;
 
 -- ---------------------------------------------------------------------------
 -- 1. 練習(親)
@@ -292,15 +316,42 @@ $$;
 revoke all on function app_private.is_team_event(uuid, text, uuid) from public, anon;
 grant execute on function app_private.is_team_event(uuid, text, uuid) to authenticated;
 
--- 出欠の行の整合性(関数・運営者からの書き込みも含めて常に確認する): 予定と選手が同じチームで、選手はゲストではない
+-- 出欠の行の整合性(通常の画面・共有リンク・運営者からの書き込みのすべてで常に確認する):
+--   ・予定と選手が同じチームで、選手はゲストではない
+--   ・回答(参加・未定・欠席)は、回答者が見ていた予定の schedule_key が、DB上の最新の予定(日時・場所)と一致する場合だけ保存する。
+--     予定の行をロックしてから照合するため、予定の変更と回答の保存が同時でも、どちらか一方の後に処理される(古い内容への回答は保存されない)
+--   ・保存期間(開催日から1年)を過ぎた予定には、新しく回答できない
+--   ・未回答への取り消し(response = null)は照合しない(予定が変わっていても取り消せる)。schedule_key は空にする
+--   練習の schedule_key はスクリメージ・シューティングを含まないため、メニューを追加しても回答は無効にならない。
+--   予定が変わった後も既存の回答の schedule_key はそのまま残るため、画面では「再確認待ち」として表示される
 create or replace function app_private.event_attendance_validate() returns trigger
 language plpgsql security definer set search_path = '' as $$
+declare
+  v_key text;
+  v_date date;
 begin
-  if not app_private.event_belongs_to_team(new.team_id, new.event_kind, new.event_id) then
+  if new.event_kind = 'practice' then
+    select app_private.practice_session_key(ps), ps.session_date into v_key, v_date
+      from public.practice_sessions ps where ps.id = new.event_id and ps.team_id = new.team_id for share;
+  elsif new.event_kind = 'official' then
+    select app_private.schedule_key_of(g), g.game_date into v_key, v_date
+      from public.games g where g.id = new.event_id and g.team_id = new.team_id and g.game_type = 'official' for share;
+  end if;
+  if v_date is null then
     raise exception 'この予定には回答できません' using errcode = '42501';
   end if;
   if not exists (select 1 from public.players p where p.id = new.player_id and p.team_id = new.team_id and p.guest_game_id is null) then
     raise exception 'この選手は回答できません' using errcode = '42501';
+  end if;
+  if new.response is null then
+    new.schedule_key := null;
+  else
+    if v_date < app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date) then
+      raise exception 'schedule_expired' using errcode = '22023', hint = '保存期間を過ぎた予定には回答できません';
+    end if;
+    if new.schedule_key is distinct from v_key then
+      raise exception 'schedule_stale' using errcode = '40001', hint = '予定の日時・場所が変更されています';
+    end if;
   end if;
   new.updated_at := now();
   return new;
@@ -365,6 +416,21 @@ alter table schedule_shares add column if not exists event_scope smallint not nu
 alter table schedule_shares alter column event_scope set default 2;
 alter table schedule_shares add column if not exists official_game_ids uuid[]
   check (official_game_ids is null or cardinality(official_game_ids) between 1 and 100);
+
+-- 039の共有リンクの関数が使う予定の範囲(スクリメージ・シューティング)。040では使わないが、040をロールバックして039の関数に戻した間に、
+-- 040以降に発行したリンク(event_scope = 2。event_ids は練習のID、公式戦だけを選んだ場合は null)が
+-- 期間内のすべてのスクリメージ・シューティングを対象にしないよう、039以前に発行したリンク(event_scope = 1)だけに限る
+create or replace function app_private.schedule_share_games(p_share public.schedule_shares)
+returns setof public.games
+language sql stable security definer set search_path = '' as $$
+  select g.* from public.games g
+   where p_share.event_scope = 1
+     and g.team_id = p_share.team_id
+     and g.game_type in ('practice', 'shooting')
+     and g.game_date between p_share.start_date and p_share.end_date
+     and (p_share.event_ids is null or g.id = any(p_share.event_ids));
+$$;
+revoke all on function app_private.schedule_share_games(public.schedule_shares) from public, anon, authenticated, service_role;
 
 -- 共有の対象の予定(練習・公式戦)。そのチームの予定で、開催日が共有期間内のもの。予定を選んだ共有は選んだ予定だけ。
 -- 練習のID と 公式戦のID は別々の列で持ち、種類ごとに照合する(混同しない)
@@ -674,7 +740,8 @@ begin
       (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.tournaments x) as tournaments,
       (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.player_id, x.date), '')) from public.player_availability x) as player_availability,
       (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.game_id, x.player_id), '')) from public.practice_attendance x) as practice_attendance,
-      (select md5(coalesce(string_agg((to_jsonb(x) - 'event_scope' - 'official_game_ids')::text, E'\n' order by x.id), '')) from public.schedule_shares x) as schedule_shares
+      (select md5(coalesce(string_agg((to_jsonb(x) - 'event_scope' - 'official_game_ids')::text, E'\n' order by x.id), '')) from public.schedule_shares x) as schedule_shares,
+      (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by to_jsonb(x)::text), '')) from public.team_members x) as team_members
   ) x;
   if v_after is distinct from v_before then
     raise exception '既存データが変わったため、040の適用を取り消しました(変更前: %、変更後: %)', v_before, v_after;

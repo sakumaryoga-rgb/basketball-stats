@@ -391,6 +391,18 @@ try {
   await dialog.getByText('回答を保存できませんでした').waitFor({ timeout: 10000 })
   await sleep(500)
   check('出欠の保存の失敗: エラーを表示し、DBの値(不参加)に戻す', (await btn('不参加').getAttribute('aria-pressed')) === 'true' && (await dbResponse()) === 'no')
+  // 通常画面からの保存も、DBが最新の予定と照合する: 別の端末で場所が変わった後に、古い内容のまま回答すると保存しない
+  await rest(`/practice_sessions?id=eq.${sessionId}`, { method: 'PATCH', body: JSON.stringify({ location: '変更後の体育館' }) })
+  await btn('参加').tap()
+  await dialog.getByText('予定の日時・場所が変更されていました').waitFor({ timeout: 10000 })
+  await sleep(500)
+  // (予定を取り直した後は、変更前の回答(不参加)は「再確認待ち」になり、どのボタンも押されていない表示になる)
+  check('通常画面: 予定の変更後に古い内容で回答すると、DBが拒否してメッセージを表示し、DBの値(不参加)のまま', (await btn('参加').getAttribute('aria-pressed')) === 'false' && (await dbResponse()) === 'no', [await btn('参加').getAttribute('aria-pressed'), await dbResponse()])
+  const refreshed = await dialog.getByText('変更後の体育館').first().waitFor({ timeout: 10000 }).then(() => true, () => false)
+  check('通常画面: 予定を自動で取り直し、最新の場所を表示する(操作は増やさない)', refreshed)
+  await btn('参加').tap()
+  for (let i = 0; i < 40 && (await dbResponse()) !== 'yes'; i++) await sleep(150)
+  check('通常画面: 押し直すだけで、最新の内容で保存できる', (await dbResponse()) === 'yes', await dbResponse())
 } catch (e) {
   check('操作が最後まで完了する', false, String(e?.message ?? e).slice(0, 500))
 } finally {

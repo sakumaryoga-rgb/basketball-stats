@@ -159,18 +159,25 @@ PRACTICEで「練習(日付・場所・任意の時刻)」を作り、その中�
 自動削除(pg_cron)は開始しない。順番: 036 → 037 → 038 → 039 → 040。
 
 1. **適用状況の確認**(読み取りのみ): `supabase/checks/040_applied_status.sql`(未適用なら practice_sessions_table = false)
-2. **実行前の確認**: `supabase/checks/040_precheck.sql`(has_039 = true、already_040 = false。attendance_outside_test_team = 0 であること、
-   active_share_links_with_events(再発行が必要なリンク)の数を控える)と `supabase/checks/040_integrity_snapshot.sql`(結果を保存する)
+2. **実行前の確認**: `supabase/checks/040_precheck.sql` の 'TEST_TEAM_UUID' を Tokyo Comets のチームIDに書き換えて実行する(チームIDはリポジトリに保存しない)。
+   has_039 = true、already_040 = false、test_team_ok = true、attendance_outside_test_team = 0、attendance_inconsistent = 0、
+   attendance_blocking_040 = 0/0 または 0/1 であること(そうでなければ 040 は適用の最初で止まる。Tokyo Comets が開発・テスト専用チームに
+   指定されていない場合は /admin で指定する)。active_share_links_with_events(再発行が必要なリンク)の数を控える。
+   あわせて `supabase/checks/040_integrity_snapshot.sql`(結果を保存する)
 3. **バックアップ**(2-2 と同じ。public スキーマ全体)
 4. **適用**(SQL Editor): `supabase/migrations/040_practice_sessions.sql`
 5. **実行後の確認**: `supabase/checks/040_postcheck.sql`(期待値はファイル内のコメント)と、`040_integrity_snapshot.sql` をもう一度実行し、2 の結果と全列が同じこと
    (差が出た場合は、その間にアプリで記録・回答の操作がなかったかを確かめる。040自体の変更でないことは適用の中で確認済み)
-6. **ダミーの出欠の削除**(承認後): `supabase/ops/040_delete_test_practice_attendance.sql`(Tokyo Cometsのメニュー単位の出欠だけ。参加可能時間は削除しない)
+6. **ダミーの出欠の削除**(承認後): `supabase/ops/040_delete_test_practice_attendance.sql` の 'TEST_TEAM_UUID' を Tokyo Comets のチームIDに書き換え、
+   まず 'dry_run' のまま実行して target_rows を確認し、'delete' に書き換えて実行する(deleted_rows = target_rows、remaining_rows = 0)。
+   040が正常に適用された状態でのみ実行でき、ほかのチームの出欠・不整合な参照があれば止まる。参加可能時間・新しい出欠・試合・スタッツは削除しない
 7. **共有リンクの再発行**: 2 で控えた出欠を含む有効なリンクを、SCHEDULEの共有の管理から無効化し、新しく発行して送り直す
 8. **アプリの公開**: 040 の適用後に main へマージする(040 の適用前に公開すると、練習の作成・SCHEDULEが使えない。PRACTICEは開催日ごとにまとめた表示になる)
 9. **ロールバック(緊急時)**: `supabase/rollbacks/040_practice_sessions_rollback.sql`(トリガーとメニュー単位の出欠の書き込み拒否を外し、共有リンクの関数を039に戻す。
-   練習・新しい出欠・対応関係・保存期間の関数は残す。緊急停止の状態は変えない)。再適用すると、ロールバック中の変更(メニューの作成・開催日の変更)も練習に整える。
-   `040_practice_sessions_drop_objects.sql` は元に戻せない完全な削除で、通常の緊急ロールバックには使わない(ロールバックの後、バックアップを取ってからだけ実行できる)
+   練習・新しい出欠・対応関係・保存期間の関数は残す。緊急停止の状態は変えない)。040以降に発行したリンクは、ロールバック中は予定の閲覧・出欠の回答を拒否する
+   (参加可能時間はリンクの範囲内で使える)。再適用すると、040以降のリンクは元の範囲で使え、ロールバック中の変更(メニューの作成・開催日の変更)も練習に整える。
+   `040_practice_sessions_drop_objects.sql` は元に戻せない完全な削除で、通常の緊急ロールバックには使わない(ロールバックの後、バックアップを取ってからだけ実行できる。
+   040以降に発行したリンクは無効化してから列を削除する)
 10. **保存期間の状況確認**: `supabase/ops/040_retention_status.sql`(pg_cron が未インストールでも実行できる。読み取りのみ)
 
 ### 2-4. アプリの公開と初期設定

@@ -4,6 +4,8 @@ import { scheduleKey } from '@/lib/schedule'
 
 // 出欠を保存したときに、同じ端末の他の画面(PRACTICEのカレンダーなど)へ取り直しを知らせるイベント
 const ATTENDANCE_SAVED = 'schedule:attendance-saved'
+// 回答の保存時に、予定の日時・場所が変わっていたことが分かった(予定を取り直す)
+export const SCHEDULE_EVENTS_STALE = 'schedule:events-stale'
 
 const keyOf = (gameId, playerId) => `${gameId}|${playerId}`
 
@@ -122,9 +124,13 @@ export function useAttendance(backend, teamId, events, roster) {
           failed.current.add(key)
           console.error('出欠の保存に失敗しました', err)
           setPending(key, null) // 保存できなかった回答は取り消し、DBの値に戻す
+          // 予定が変わっていた場合は、予定も取り直す(最新の日時・場所で回答し直せるように)
+          if (err?.shareStatus === 'stale') window.dispatchEvent(new CustomEvent(SCHEDULE_EVENTS_STALE, { detail: { teamId } }))
           setSaveError(
             err?.shareStatus === 'stale'
-              ? '練習予定の日時・場所が変更されていました。最新の予定を確認して、もう一度回答してください'
+              ? '予定の日時・場所が変更されていました。最新の予定を確認して、もう一度回答してください'
+              : err?.shareStatus === 'out_of_scope'
+              ? 'この予定には回答できません(保存期間を過ぎたか、共有の対象外です)'
               : navigator.onLine === false
                 ? 'オフラインのため回答を保存できませんでした。通信が戻ってからもう一度押してください'
                 : '回答を保存できませんでした。もう一度押してください'

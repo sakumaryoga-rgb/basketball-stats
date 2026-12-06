@@ -12,7 +12,11 @@
 --
 -- ロールバック中にアプリで変更されたデータ(スクリメージ・シューティングの作成・開催日の変更・削除、これまでの出欠)は、
 -- 040を再適用すると、練習との関係を整える処理で同じチーム・同じ開催日の練習へ入れ直す(重複・誤った紐づけはしない)。
--- 040以降に発行した共有リンク(event_scope = 2)は、039の関数では予定の指定(練習・公式戦のID)が一致しないため、予定が表示されない(範囲は広がらない)。
+-- 040以降に発行した共有リンク(event_scope = 2)は、ロールバック中は予定の閲覧・出欠の回答を明示的に拒否する
+-- (公式戦だけ・期間内のすべての予定を選んだリンクは event_ids が null のため、039の関数のままでは期間内のスクリメージ・シューティングが対象になってしまう)。
+--   ・予定の閲覧: app_private.schedule_share_games を event_scope = 1 のリンクだけに限る(040と同じ定義を、ここでも明示的に作る)
+--   ・出欠の回答: 下で戻す039の save_shared_attendance に event_scope = 1 の条件を加える
+--   参加可能時間は、リンクのチーム・期間の範囲内でそのまま使える。040を再適用すると、040以降のリンクは元の範囲で使える。
 --
 -- 040の追加分を完全に取り除く 040_practice_sessions_drop_objects.sql は、元に戻せない操作のため、通常の緊急ロールバックには使わない。
 
@@ -37,7 +41,19 @@ begin
 end;
 $$;
 
--- 4. スケジュール共有リンクの関数を039の定義に戻す(同じシグネチャのため、実行権限はそのまま)
+-- 4. 039の関数が使う予定の範囲を、039以前に発行したリンク(event_scope = 1)だけに限る(040と同じ定義。040以降のリンクで予定を閲覧させない)
+create or replace function app_private.schedule_share_games(p_share public.schedule_shares)
+returns setof public.games
+language sql stable security definer set search_path = '' as $$
+  select g.* from public.games g
+   where p_share.event_scope = 1
+     and g.team_id = p_share.team_id
+     and g.game_type in ('practice', 'shooting')
+     and g.game_date between p_share.start_date and p_share.end_date
+     and (p_share.event_ids is null or g.id = any(p_share.event_ids));
+$$;
+
+-- 5. スケジュール共有リンクの関数を039の定義に戻す(同じシグネチャのため、実行権限はそのまま)
 create or replace function public.create_schedule_share(
   p_team_id uuid,
   p_kinds text[],
@@ -215,6 +231,7 @@ begin
    where g2.id = p_game_id and g2.team_id = s.team_id and g2.game_type in ('practice', 'shooting')
      and g2.game_date between s.start_date and s.end_date
      and (s.event_ids is null or g2.id = any(s.event_ids))
+     and s.event_scope = 1   -- 040以降に発行したリンク(event_scope = 2)は、ロールバック中は出欠に回答できない(ロールバックで追加)
      for share;
   if g.id is null or g.game_date < v_cutoff then
     return jsonb_build_object('status', 'out_of_scope');

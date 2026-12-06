@@ -363,6 +363,9 @@ export async function saveAttendance(backend, teamId, event, playerId, response)
   const { error } = await supabase
     .from('event_attendance')
     .upsert({ team_id: teamId, event_kind: event.kind ?? 'practice', event_id: event.id, player_id: playerId, ...row }, { onConflict: 'event_kind,event_id,player_id' })
+  // DBは最新の予定と schedule_key を照合し、予定が変わっていれば schedule_stale、保存期間を過ぎた予定なら schedule_expired で拒否する(共有リンクと同じ扱い)
+  if (error?.message === 'schedule_stale') throw Object.assign(new Error('share_stale'), { shareStatus: 'stale' })
+  if (error?.message === 'schedule_expired') throw Object.assign(new Error('share_out_of_scope'), { shareStatus: 'out_of_scope' })
   if (error) throw error
 }
 

@@ -8,7 +8,12 @@
 --   unassigned_practice_games = 0、official_in_sessions = 0、cross_team = 0、date_mismatch = 0
 --   event_attendance = 0(適用直後。これまでの出欠は移さない)
 --   rls_* = true、event_attendance_policies = 5、per_menu_attendance_retired = true
---   share_links_stopped = precheck と同じ(040 で変えない)、share_functions_acl_ok = true(停止中でなければ039と同じ実行権限)
+--   share_links_stopped = precheck と同じ(040 で変えない)
+--   share_functions_acl_ok = true(稼働中・停止中のどちらでも、6関数の実行権限が1つずつ期待どおり。PUBLIC・service_role は不可)
+--   share_functions_acl: 内訳(稼働中の期待値 create_schedule_share:0100 get_shared_schedule:1100
+--                        list_schedule_shares:0100 manage_schedule_share:0100 save_shared_attendance:1100 save_shared_availability:1100、
+--                        停止中は6つとも 0000)
+--   event_attendance_inconsistent = 0
 --   internal_functions_closed = true、purge_counts_events = true、share_links_v1 = precheck の share_links_v1
 select
   (select count(*) from public.practice_sessions)                                              as sessions,
@@ -22,11 +27,18 @@ select
   (select count(*) from pg_policies where schemaname = 'public' and tablename = 'event_attendance') as event_attendance_policies,
   (select count(*) = 2 from pg_policies where schemaname = 'public' and tablename = 'practice_attendance' and policyname like 'per-menu attendance retired%') as per_menu_attendance_retired,
   not has_function_privilege('anon', 'public.get_shared_schedule(text, uuid)', 'execute')      as share_links_stopped,
-  -- 停止中でなければ: リンク用の3つは anon・authenticated、メンバー用の3つは authenticated だけ。どれも service_role は不可
-  (select bool_and((not has_function_privilege('service_role', p.oid, 'execute')
-                    and has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('get_shared_schedule', 'save_shared_availability', 'save_shared_attendance'))
-                    and has_function_privilege('authenticated', p.oid, 'execute'))
-                   or not has_function_privilege('anon', 'public.get_shared_schedule(text, uuid)', 'execute'))
+  -- 共有リンクの6関数の実行権限を1つずつ確認する(get_shared_schedule の anon の権限で、稼働中か停止中かを判定する)
+  --   稼働中: リンク用の3つ(get_shared_schedule・save_shared_availability・save_shared_attendance)は anon・authenticated、
+  --           メンバー用の3つ(create・list・manage)は authenticated だけ
+  --   停止中: 6つとも anon・authenticated から実行できない(039_disable_share_links.sql の状態。一部だけ停止している状態は false)
+  --   どちらの場合も service_role・PUBLIC から実行できないこと
+  (select count(*) = 6 and bool_and(
+            not has_function_privilege('service_role', p.oid, 'execute')
+            and not exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')
+            and case when has_function_privilege('anon', 'public.get_shared_schedule(text, uuid)', 'execute')
+                     then has_function_privilege('anon', p.oid, 'execute') = (p.proname in ('get_shared_schedule', 'save_shared_availability', 'save_shared_attendance'))
+                          and has_function_privilege('authenticated', p.oid, 'execute')
+                     else not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute') end)
      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname in ('create_schedule_share', 'list_schedule_shares', 'manage_schedule_share',
                                                   'get_shared_schedule', 'save_shared_availability', 'save_shared_attendance')) as share_functions_acl_ok,
@@ -40,4 +52,19 @@ select
                        'app_private.purge_expired_schedule_data(date, text)'::regprocedure]) f) as internal_functions_closed,
   pg_get_functiondef('app_private.purge_expired_schedule_data(date, text)'::regprocedure) like '%event_attendance%' as purge_counts_events,
   (select count(*) from public.schedule_shares where event_scope = 1)                          as share_links_v1,
+  -- 共有リンクの6関数の実行権限の内訳(関数名:anon/authenticated/service_role/PUBLIC の順に 1 = 実行可)
+  (select string_agg(p.proname || ':' || has_function_privilege('anon', p.oid, 'execute')::int || has_function_privilege('authenticated', p.oid, 'execute')::int
+                     || has_function_privilege('service_role', p.oid, 'execute')::int
+                     || (exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'))::int,
+                     ' ' order by p.proname)
+     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname in ('create_schedule_share', 'list_schedule_shares', 'manage_schedule_share',
+                                                  'get_shared_schedule', 'save_shared_availability', 'save_shared_attendance')) as share_functions_acl,
+  -- 新しい出欠で、予定の種類・チーム・選手が合わない行(0 であること)
+  (select count(*) from public.event_attendance ea
+    where (ea.event_kind = 'practice' and (ea.session_id is null or ea.game_id is not null
+             or not exists (select 1 from public.practice_sessions s where s.id = ea.event_id and s.team_id = ea.team_id)))
+       or (ea.event_kind = 'official' and (ea.game_id is null or ea.session_id is not null
+             or not exists (select 1 from public.games g where g.id = ea.event_id and g.team_id = ea.team_id and g.game_type = 'official')))
+       or not exists (select 1 from public.players p where p.id = ea.player_id and p.team_id = ea.team_id and p.guest_game_id is null)) as event_attendance_inconsistent,
   exists (select 1 from pg_extension where extname = 'pg_cron')                                as cron_installed;

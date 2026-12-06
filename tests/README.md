@@ -15,7 +15,7 @@ bash tests/billing/setup_stack.sh              # 036〜040を適用したDB + Po
 node tests/billing/e2e.mjs                     # 申し込み・Webhook・管理APIの結合テスト(フェイクのStripe)
 bash tests/billing/setup_stack.sh && node tests/billing/phase1.mjs   # 第1段階(Stripe・事業者情報・規約が未設定)の確認
 bash tests/billing/setup_stack.sh && npm run build && node tests/billing/admin-ui.mjs   # 管理画面をChrome(ヘッドレス)で実際に操作する確認(無料開放・テスト専用の指定・失敗時の表示と記録)
-bash tests/db/test_practice_sessions.sh        # migration 040(練習(親)・練習と公式戦の出欠): 既存データ(同じチーム・同じ開催日だけ・公式戦は含めない・記録が変わらない)、適用の中の自己確認、確認SQL、トリガー、出欠(重複・同じ日の練習と公式戦・チーム/種類/ゲスト)、メニュー単位の出欠の書き込み拒否、共有リンク(039以前のリンクは広げない・IDの種類の混同)、緊急停止の状態の維持、保存期間、ロールバック中の変更と再適用、運用SQL、完全な削除。M040=/R040=/D040= で別の版を検証できる
+bash tests/db/test_practice_sessions.sh        # migration 040(練習(親)・練習と公式戦の出欠): 既存データ(同じチーム・同じ開催日だけ・公式戦は含めない・記録が変わらない)、適用の中の自己確認、確認SQL、トリガー、出欠(重複・同じ日の練習と公式戦・チーム/種類/ゲスト)、メニュー単位の出欠の書き込み拒否、共有リンク(039以前のリンクは広げない・IDの種類の混同)、緊急停止の状態の維持、保存期間、ロールバック中の変更と再適用、運用SQL(チームIDで限定したダミー出欠の削除・ロック・040の状態)、通常画面からの保存の照合・保存期間・同時変更、ロールバック中の040以降のリンクの範囲、確認SQLの実行権限の個別確認、完全な削除。M040=/R040=/D040= で別の版を検証できる
 WITH_040=1 bash tests/db/test_retention.sh     # 040で置き換えた削除処理でも、参加できる日時・出欠の削除が同じか
 bash tests/db/test_schedule_share.sh           # migration 039(スケジュール共有リンク): 範囲・無効化・期限切れ・機能利用権限の失効・呼び出し回数の上限・不正なリクエスト・ユーザーと所属が増えないこと・削除処理・ロールバック
 WITH_039=1 bash tests/db/test_retention.sh     # 039で置き換えた削除処理でも、参加できる日時・出欠の削除が038と同じか

@@ -79,7 +79,7 @@ const game = (await rest('/games', { method: 'POST', body: JSON.stringify([{ tea
 // スクリメージは同じ日の練習(親)にまとまる(DBのトリガー)。予定・出欠は練習単位
 const SID = game.practice_session_id
 await rest(`/practice_sessions?id=eq.${SID}`, { method: 'PATCH', body: JSON.stringify({ start_time: '06:00', end_time: '07:00', location: '区民体育館' }) })
-await rest('/event_attendance', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, event_kind: 'practice', event_id: SID, player_id: P2, response: 'yes', schedule_key: 'x' }]) })
+await rest('/event_attendance', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, event_kind: 'practice', event_id: SID, player_id: P2, response: 'yes', schedule_key: sql(`select app_private.practice_session_key(s) from practice_sessions s where id = '${SID}'`) }]) })
 await rest('/player_availability', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, player_id: P2, date: D1, hour_mask: bits(18, 19) }]) })
 const create = async (body) => (await rest('/rpc/create_schedule_share', { method: 'POST', body: JSON.stringify({ p_team_id: TEAM, p_title: '', p_event_ids: null, p_deadline: null, ...body }) }, USER)).data[0]
 const share = await create({ p_kinds: ['availability', 'attendance'], p_start: D, p_end: D2, p_title: 'テスト', p_deadline: D1 })
@@ -207,7 +207,7 @@ try {
   const beforeStale = await dbResponse()
   await rest(`/practice_sessions?id=eq.${SID}`, { method: 'PATCH', body: JSON.stringify({ location: '総合体育館' }) })
   await btn('未定').tap()
-  await a.getByText('練習予定の日時・場所が変更されていました').waitFor({ timeout: 10000 })
+  await a.getByText('予定の日時・場所が変更されていました').waitFor({ timeout: 10000 })
   await a.locator(`#shared-event-${SID}`).getByText('総合体育館').waitFor({ timeout: 10000 })
   await sleep(500)
   check('予定の変更後に古い表示のまま回答: 保存せず(変更後の予定への回答にしない)、元の回答に戻して最新の予定を表示する', JSON.stringify(await dbResponse()) === JSON.stringify(beforeStale) && (await btn('参加').getAttribute('aria-pressed')) === 'false', { db: await dbResponse() })

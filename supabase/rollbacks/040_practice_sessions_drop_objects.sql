@@ -9,7 +9,8 @@
 --   (games.practice_session_id と schedule_shares の event_scope・official_game_ids も失われる。必要なら別途保存する)
 --
 -- 削除されるもの: 練習(親)の日付・場所・時刻、スクリメージ・シューティングと練習の対応、練習・公式戦の出欠、040以降のリンクの予定の指定。
--- 削除されないもの: games(スクリメージ・シューティング・公式戦)とその記録、これまでの出欠(practice_attendance)、参加可能時間、共有リンク。
+-- 削除されないもの: games(スクリメージ・シューティング・公式戦)とその記録、これまでの出欠(practice_attendance)、参加可能時間、共有リンクの行。
+-- 040以降に発行した共有リンクは、列を削除する前に無効化する(以後は使えない)。
 
 begin;
 
@@ -20,6 +21,63 @@ begin
   if exists (select 1 from pg_trigger where tgname = 'trg_games_practice_session') then
     raise exception '先に 040_practice_sessions_rollback.sql を実行してください';
   end if;
+end;
+$$;
+
+-- 040以降に発行した共有リンク(event_scope = 2)を無効化する(予定の指定が練習・公式戦のIDのため、列を削除すると039の関数で範囲が変わる)。
+-- 無効化したリンクは、039の保存期間の処理で30日後に削除される
+update schedule_shares set revoked_at = now() where event_scope = 2 and revoked_at is null;
+
+-- 共有リンクの関数を039の定義に戻す(event_scope の列を参照しない定義。同じシグネチャのため実行権限・緊急停止の状態は変わらない)
+create or replace function app_private.schedule_share_games(p_share public.schedule_shares)
+returns setof public.games
+language sql stable security definer set search_path = '' as $$
+  select g.* from public.games g
+   where g.team_id = p_share.team_id
+     and g.game_type in ('practice', 'shooting')
+     and g.game_date between p_share.start_date and p_share.end_date
+     and (p_share.event_ids is null or g.id = any(p_share.event_ids));
+$$;
+
+create or replace function public.save_shared_attendance(p_token text, p_game_id uuid, p_player_id uuid, p_response text, p_schedule_key text)
+returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  r record;
+  s public.schedule_shares;
+  g public.games;
+  v_cutoff date := app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date);
+begin
+  select * into r from app_private.schedule_share_open(p_token);
+  if r.status <> 'ok' then
+    return jsonb_build_object('status', r.status);
+  end if;
+  s := r.share;
+  if not ('attendance' = any(s.kinds))
+     or not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
+    return jsonb_build_object('status', 'forbidden');
+  end if;
+  if (p_response is not null and p_response not in ('yes', 'maybe', 'no')) or p_schedule_key is null or char_length(p_schedule_key) > 300 then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+  -- 対象の予定(共有期間内・選んだ予定)を、更新されないようロックして読む(予定の変更が先に確定していれば、変更後の行を読む)
+  select g2.* into g from public.games g2
+   where g2.id = p_game_id and g2.team_id = s.team_id and g2.game_type in ('practice', 'shooting')
+     and g2.game_date between s.start_date and s.end_date
+     and (s.event_ids is null or g2.id = any(s.event_ids))
+     for share;
+  if g.id is null or g.game_date < v_cutoff then
+    return jsonb_build_object('status', 'out_of_scope');
+  end if;
+  if p_schedule_key is distinct from app_private.schedule_key_of(g) then
+    return jsonb_build_object('status', 'stale');
+  end if;
+
+  insert into public.practice_attendance (team_id, game_id, player_id, response, schedule_key)
+  values (s.team_id, g.id, p_player_id, p_response, case when p_response is null then null else app_private.schedule_key_of(g) end)
+  on conflict (game_id, player_id) do update set response = excluded.response, schedule_key = excluded.schedule_key
+   where public.practice_attendance.team_id = excluded.team_id;
+  return jsonb_build_object('status', 'ok');
 end;
 $$;
 

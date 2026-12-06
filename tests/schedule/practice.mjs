@@ -244,6 +244,8 @@ try {
   await fb.getByTestId('session-menus').waitFor({ timeout: 10000 })
   check('040の適用前: 開催日ごとの練習の画面を開けるが、編集・削除のボタンは出さない', (await fb.getByRole('button', { name: '練習を編集' }).count()) === 0 && (await fb.getByRole('button', { name: '練習を削除' }).count()) === 0)
   await fb.close()
+  // 040は、テスト専用でないチームにこれまでの出欠があると適用を止める(共通のテストデータ tests/db/seed.sql にはTEAM Bの出欠がある)
+  sql(`delete from practice_attendance a where not exists (select 1 from team_attributes ta where ta.team_id = a.team_id and ta.is_test_team)`)
   psqlFile('supabase/migrations/040_practice_sessions.sql')
   check('040を適用し直すと、残っていたスクリメージ・シューティングが練習にまとまる', sql(`select count(*) from games where game_type in ('practice','shooting') and practice_session_id is null`) === '0')
   void card
