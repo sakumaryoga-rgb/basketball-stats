@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { ChevronLeft, Trash2, Check, Pencil, UserPlus } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
@@ -226,7 +227,7 @@ export function ShootingDetail({ teamId }) {
   )
 
   if (!session) {
-    return <p className="text-sm text-muted-foreground py-8 text-center">読み込み中...</p>
+    return <LoadingState />
   }
 
   // 完了済みで、まだ「記録を修正する」を押していない間は読み取り専用にする

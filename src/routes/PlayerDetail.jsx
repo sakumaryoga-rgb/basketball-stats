@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { ChevronLeft, Pencil } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
@@ -279,7 +280,7 @@ export function PlayerDetail({ teamId }) {
   }, [periodGames])
 
   if (!player) {
-    return <p className="text-sm text-muted-foreground py-8 text-center">読み込み中...</p>
+    return <LoadingState />
   }
 
   return (

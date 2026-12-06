@@ -7,10 +7,10 @@ import { LoadingState } from '@/components/fun/LoadingState'
 import { PracticeHeatmap } from '@/components/fun/PracticeHeatmap'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
+import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { usePracticeSessions } from '@/hooks/usePracticeSessions'
-import { useAttendance } from '@/hooks/useAttendance'
 import { formatEventTime, practiceDayAction } from '@/lib/schedule'
 import { createPracticeSession, officialAsEvent, sessionAsEvent, sessionHeld, sessionPlace } from '@/lib/practiceSessions'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
@@ -67,11 +67,10 @@ export function Practice({ teamId }) {
   )
   const shootingSummaries = useShootingParticipants(visibleGames.filter((g) => g.game_type === 'shooting').map((g) => g.id))
   // 表示中の練習の出欠(回答した人がいる練習だけ表示する)
-  const visibleEvents = useMemo(() => visible.filter((s) => !s.virtual).map(sessionAsEvent), [visible])
-  const attendance = useAttendance(attendanceBackend, teamId, visibleEvents, players)
   // シューティング画面で「ワークアウトを完了する」を押した直後だけ表示する完了メッセージ
   const [flashMessage, setFlashMessage] = useState(location.state?.flashMessage ?? null)
   const [creating, setCreating] = useState(false)
+  const [schedulePicker, setSchedulePicker] = useState(false) // SCHEDULEを開く前の「WHO ARE YOU?」
   // 同じ日に練習が複数あるとき、どの練習を開くかを選ぶ
   const [dayChoice, setDayChoice] = useState(null) // { date, sessions }
 
@@ -182,6 +181,13 @@ export function Practice({ teamId }) {
       {(scheduleFeature || scheduleBackend === 'demo') && (
       <Link
         to="/practice/schedule"
+        onClick={(e) => {
+          // 利用できるチームでは、毎回「WHO ARE YOU?」で入力する選手を選んでから開く(他の選手の予定を誤って更新しないため)。
+          // キャンセルした場合はSCHEDULEへ移らない
+          if (!scheduleEntitled || players.length === 0) return
+          e.preventDefault()
+          setSchedulePicker(true)
+        }}
         className="press -mt-3 flex items-center gap-3 rounded-2xl border bg-card px-3 py-3 shadow-xs hover:shadow-md"
       >
         <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
@@ -206,6 +212,13 @@ export function Practice({ teamId }) {
         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </Link>
       )}
+      <MemberPickerSheet
+        open={schedulePicker}
+        onOpenChange={setSchedulePicker}
+        roster={players}
+        selectedId={null}
+        onSelect={(id) => navigate('/practice/schedule', { state: { scheduleMemberId: id } })}
+      />
 
       <div className="flex flex-col gap-3">
         <SectionHeader icon={Dumbbell} title="PRACTICE" sub="練習(スクリメージ・シューティング)">
@@ -235,7 +248,6 @@ export function Practice({ teamId }) {
                     scores={scrimmageScores}
                     shootingSummaries={shootingSummaries}
                     roster={players}
-                    responses={s.virtual ? null : attendance.byEvent.get(s.id)}
                   />
                 </li>
               ))}

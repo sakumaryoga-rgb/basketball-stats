@@ -153,7 +153,7 @@ export function TournamentGames({ teamId }) {
   }
 
   if (!tournament) {
-    return <p className="text-sm text-muted-foreground py-8 text-center">読み込み中...</p>
+    return <LoadingState />
   }
 
   return (

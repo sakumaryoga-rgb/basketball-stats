@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ChevronLeft, Share2, ChevronRight, CloudOff, Loader2, MapPin, Plus, Users, UserRound } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
@@ -11,14 +11,14 @@ import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { useAttendance } from '@/hooks/useAttendance'
 import { useScheduleMember } from '@/hooks/useScheduleMember'
+import { useLatestMasks } from '@/hooks/useLatestMasks'
 import { subscribeSchedule } from '@/lib/scheduleApi'
 import {
-  DAY_STATUS,
   FULL_MASK,
   addDays,
   attendanceSummary,
   availableForEvent,
-  dayStatus,
+  cycleAllDay,
   formatEventTime,
   hourCounts,
   maxConcurrent,
@@ -30,6 +30,7 @@ import {
 } from '@/lib/schedule'
 import { parseLocalDate } from '@/lib/dates'
 import { PageHeader } from '@/components/fun/PageHeader'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { WeekGrid } from '@/components/schedule/WeekGrid'
 import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
@@ -104,11 +105,16 @@ export function PracticeSchedule({ teamId, teamName }) {
   const { players } = usePlayers(teamId)
   const roster = useMemo(() => teamRoster(players), [players])
   const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
-  const { member, select: selectMember } = useScheduleMember(teamId, roster)
+  // PRACTICEの「SCHEDULE」から来たときは、直前の「WHO ARE YOU?」で選んだ選手。それ以外(カレンダーの日付・直接開いた)は未選択から選ぶ
+  const location = useLocation()
+  const { member, select: selectMember } = useScheduleMember(teamId, roster, location.state?.scheduleMemberId ?? null)
   const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
   const { events, error: eventsError, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
   const attendance = useAttendance(backend, teamId, events, roster)
   const loadFailed = !!(availability.loadError || eventsError || attendance.error)
+  // 最初の取得が終わるまでは、空のグリッドではなくローディングを表示する(週の切り替えなどの後の取得では表示しない)
+  const [firstLoaded, setFirstLoaded] = useState(false)
+  if (!firstLoaded && (availability.loaded || loadFailed)) setFirstLoaded(true)
   function reloadAll() {
     availability.refresh()
     refreshEvents()
@@ -239,12 +245,21 @@ export function PracticeSchedule({ teamId, teamName }) {
     availability.setDays(member.id, changes)
   }
 
-  function toggleDayBlock(date, block) {
-    writeDays({ [date]: toggleBlock(memberMasks.get(date) ?? null, block) })
+  // 直前の操作の結果から計算する(描画前に同じ日を続けて押しても、先に選んだブロックを消さない)
+  const latestMasks = useLatestMasks(memberMasks)
+  function writeDay(date, mask) {
+    if (blockedInPreview() || !member) return writeDays({ [date]: mask })
+    latestMasks.set(date, mask)
+    writeDays({ [date]: mask })
   }
 
+  function toggleDayBlock(date, block) {
+    writeDay(date, toggleBlock(latestMasks.get(date), block))
+  }
+
+  // 未回答 → 終日OK → 終日NG → 未回答(一部だけ入力済みの日は終日OKから)
   function toggleAllDay(date) {
-    writeDays({ [date]: dayStatus(memberMasks.get(date)) === DAY_STATUS.allDay ? null : FULL_MASK })
+    writeDay(date, cycleAllDay(latestMasks.get(date)))
   }
 
   const openEvent = events.find((e) => e.id === openEventId) ?? null
@@ -326,9 +341,8 @@ export function PracticeSchedule({ teamId, teamName }) {
         <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">お申し込みは完了していません。料金は発生していません。</p>
       )}
 
-      {(detected === 'supabase' || detected === 'demo') && !entitlements.loaded && (
-        <p className="py-10 text-center text-sm text-muted-foreground">読み込み中...</p>
-      )}
+      {/* 機能の確認・利用状況・最初のスケジュールの取得中は、全ページ共通のローディングを表示する */}
+      {(detected == null || ((detected === 'supabase' || detected === 'demo') && !entitlements.loaded) || (ready && !firstLoaded && !loadFailed)) && <LoadingState />}
       {(detected === 'supabase' || detected === 'demo') && entitlements.loaded && !entitled && (
         entitlements.error ? (
           <div className="flex flex-col items-center gap-3 rounded-2xl border bg-card px-4 py-8 text-center">
@@ -365,7 +379,7 @@ export function PracticeSchedule({ teamId, teamName }) {
         </div>
       )}
 
-      {ready && (
+      {ready && firstLoaded && (
       <>
       <div className="grid grid-cols-2 gap-1 rounded-2xl bg-muted p-1" role="tablist" aria-label="表示の切り替え">
         {[

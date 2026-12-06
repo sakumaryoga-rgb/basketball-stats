@@ -87,6 +87,16 @@ export function toggleBlock(mask, block) {
   return normalizeMask(mask, next)
 }
 
+// 終日ボタンの3段階の切り替え: 未回答 → 終日OK → 終日NG → 未回答。
+// 一部の時間帯だけ入力されている日は、最初のタップで終日OKにする(1日分を上書きする)。
+// 未回答(null = 行なし)と終日NG(0)は別の値として扱う
+export function cycleAllDay(mask) {
+  const st = dayStatus(mask)
+  if (st === DAY_STATUS.allDay) return 0
+  if (st === DAY_STATUS.unavailable) return null
+  return FULL_MASK
+}
+
 // --- 週・日付 ---
 
 // PRACTICEカレンダーと同じ日曜始まり

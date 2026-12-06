@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react'
+import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { Loader2 } from 'lucide-react'
 import { useSession } from '@/hooks/useSession'
 import { useTeams } from '@/hooks/useTeams'
 import { useActiveShareToken } from '@/hooks/useActiveShareToken'
@@ -30,12 +30,9 @@ import { InAppBrowserBanner } from '@/components/InAppBrowserBanner'
 import { ExternalBrowserGate } from '@/components/ExternalBrowserGate'
 import { UpdatePrompt } from '@/components/UpdatePrompt'
 
+// ルートの遅延読み込み・アプリの起動時の読み込み表示(全ページ共通のローディング)
 function FullScreenLoader() {
-  return (
-    <div className="min-h-svh flex items-center justify-center">
-      <Loader2 className="size-6 animate-spin text-muted-foreground" />
-    </div>
-  )
+  return <FullScreenLoading />
 }
 
 // AdminDashboardはRecharts等、一般ユーザー向け画面では使わない依存を含むため、

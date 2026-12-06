@@ -7,10 +7,12 @@ import { setOutboxShareActor } from '@/lib/availabilityOutbox'
 import { useAvailability } from '@/hooks/useAvailability'
 import { useAttendance } from '@/hooks/useAttendance'
 import { useScheduleMember } from '@/hooks/useScheduleMember'
-import { addDays, formatEventTime, scheduleKey, todayStr, toggleBlock, dayStatus, DAY_STATUS, FULL_MASK, weekDates, weekStartOf } from '@/lib/schedule'
+import { useLatestMasks } from '@/hooks/useLatestMasks'
+import { addDays, cycleAllDay, formatEventTime, scheduleKey, todayStr, toggleBlock, weekDates, weekStartOf } from '@/lib/schedule'
 import { dateWithDay, shortDate } from '@/lib/scheduleShare'
 import { parseLocalDate } from '@/lib/dates'
 import { Basketball } from '@/components/fun/Basketball'
+import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { WeekGrid } from '@/components/schedule/WeekGrid'
 import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
@@ -98,20 +100,53 @@ function openTeamApp(teamId, path = '/practice') {
   window.location.replace(new URL(path, window.location.origin).href)
 }
 
-const COMPLETE_DELAY_MS = 3000
+const COMPLETE_SECONDS = 3
 
-// 提出の完了(画面中央のポップアップ)
-function CompletePopup() {
+// 提出後にアプリへ戻る(自動・手動で共通の処理)。
+// 所属の確認はサーバーで行う(RLSで自分の所属だけが見える team_members を読む。checkJoinedTeam)。
+//   ・そのチームに所属している認証済みの端末: そのチームのアプリ画面
+//   ・所属していない・未認証の端末: オンボーディング画面(チームへの参加は、通常の招待URL・参加の手順でだけ行う)
+// 共有リンクを使っただけではチームに参加しない。選手の選択は所属の確認ではない。team_members は作らない。
+// 移動先のURLにはトークンを含めない(固定のパス。共有リンクの # 以降は引き継がない)
+async function goToApp(teamId) {
+  if (await checkJoinedTeam(teamId)) openTeamApp(teamId)
+  else window.location.replace(new URL('/onboarding', window.location.origin).href)
+}
+
+// 提出の完了(画面中央のポップアップ)。3秒のカウントダウンの後、または「こちら」をタップしたときに goToApp で移動する
+function CompletePopup({ teamId }) {
+  const [left, setLeft] = useState(COMPLETE_SECONDS)
+  const leaving = useRef(false)
+  const leave = useCallback(() => {
+    if (leaving.current) return
+    leaving.current = true
+    goToApp(teamId)
+  }, [teamId])
+  useEffect(() => {
+    if (left <= 0) {
+      leave()
+      return
+    }
+    const timer = setTimeout(() => setLeft((n) => n - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [left, leave])
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6" role="dialog" aria-modal="true" aria-labelledby="shared-complete-title">
       <div className="flex w-full max-w-xs flex-col items-center gap-2 rounded-3xl bg-card px-6 py-7 text-center shadow-xl animate-in fade-in zoom-in-95 duration-200">
         <span className="flex size-14 items-center justify-center rounded-full bg-emerald-500 text-white">
           <Check className="size-8" strokeWidth={3} />
         </span>
-        <p id="shared-complete-title" className="mt-1 text-lg font-bold">
-          ご回答ありがとうございます
+        <p id="shared-complete-title" className="mt-1 text-base font-bold leading-snug">
+          スケジュールを提出しました。
+          <br />
+          ご協力ありがとうございます。
         </p>
-        <p className="text-sm text-muted-foreground">スケジュールの提出が完了しました。</p>
+        <p className="text-sm text-muted-foreground" aria-live="polite">
+          この画面はあと<span className="mx-0.5 font-heading text-lg tabular-nums text-foreground" data-testid="complete-countdown">{Math.max(left, 0)}</span>秒で自動的にアプリへ戻ります。
+        </p>
+        <button type="button" onClick={leave} className="mt-1 text-sm font-bold text-primary underline underline-offset-4">
+          自動的に戻らない場合はこちらをタップ
+        </button>
       </div>
     </div>
   )
@@ -169,7 +204,7 @@ export function SharedSchedule() {
       </Center>
     )
   }
-  if (!meta) return <Center title="読み込み中..." />
+  if (!meta) return <FullScreenLoading />
   if (meta.status !== 'ok') {
     return (
       <Center icon={Link2Off} title={STATUS_TEXT[meta.status] ?? STATUS_TEXT.invalid}>
@@ -227,18 +262,21 @@ function SharedContent({ meta, today, onReload }) {
     return map
   }, [availability.byDate, member, dates])
 
+  // 直前の操作の結果から計算する(描画前に同じ日を続けて押しても、先に選んだブロックを消さない)
+  const latestMasks = useLatestMasks(memberMasks)
   function writeDays(changes) {
     if (!member) {
       setPickerOpen(true)
       return
     }
     const inRange = Object.fromEntries(Object.entries(changes).filter(([d]) => d >= share.start_date && d <= share.end_date))
+    for (const [d, mask] of Object.entries(inRange)) latestMasks.set(d, mask)
     if (Object.keys(inRange).length) availability.setDays(member.id, inRange)
   }
 
   // 提出: 回答は押した時点で自動で保存している。提出では、未送信・保存中の回答の保存が終わるまで待ち、
-  // すべて保存できたら完了のポップアップを出す(未回答の予定があっても提出できる)。3秒後、このチームに参加済みの端末だけ通常のアプリへ移る
-  const [submit, setSubmit] = useState({ state: 'idle', error: '' }) // idle | submitting | popup | done
+  // すべて保存できたら完了のポップアップを出す(未回答の予定があっても提出できる)。3秒後にアプリへ戻る(goToApp)
+  const [submit, setSubmit] = useState({ state: 'idle', error: '' }) // idle | submitting | popup
   const submitting = useRef(false)
   async function handleSubmit() {
     if (submitting.current) return
@@ -250,10 +288,8 @@ function SharedContent({ meta, today, onReload }) {
         setSubmit({ state: 'idle', error: '保存できていない回答があります。通信状況を確認して、もう一度「スケジュールを提出する」を押してください' })
         return
       }
+      // 完了のポップアップ(3秒後に goToApp でアプリへ戻る)
       setSubmit({ state: 'popup', error: '' })
-      const [joinedNow] = await Promise.all([checkJoinedTeam(teamId), new Promise((r) => setTimeout(r, COMPLETE_DELAY_MS))])
-      if (joinedNow) openTeamApp(teamId)
-      else setSubmit({ state: 'done', error: '' })
     } finally {
       submitting.current = false
     }
@@ -263,21 +299,9 @@ function SharedContent({ meta, today, onReload }) {
   const heading = share.title ? `${share.title}の${writable ? 'スケジュール確認' : '練習予定'}` : writable ? 'スケジュール確認' : '練習予定'
   const weekEvents = events.filter((e) => e.game_date >= dates[0] && e.game_date <= dates[6])
 
-  if (submit.state === 'done') {
-    // 通常のアプリへ移れない端末(チームに未参加・別の端末・LINE内ブラウザなど)は、ここで終える
-    return (
-      <Center icon={Check} title="ご回答ありがとうございます">
-        <p className="text-sm text-muted-foreground">スケジュールの提出が完了しました。</p>
-        <Button variant="ghost" className="text-xs" onClick={() => setSubmit({ state: 'idle', error: '' })}>
-          回答を見直す
-        </Button>
-      </Center>
-    )
-  }
-
   return (
     <Shell>
-      {submit.state === 'popup' && <CompletePopup />}
+      {submit.state === 'popup' && <CompletePopup teamId={teamId} />}
       <header className="flex flex-col gap-1">
         <p className="font-heading text-[10px] tracking-[0.2em] text-primary">BASKETBALL STATS</p>
         <h1 className="truncate font-heading text-3xl leading-none tracking-wide" data-testid="shared-team">
@@ -389,9 +413,9 @@ function SharedContent({ meta, today, onReload }) {
             rosterSize={0}
             events={has('events') || has('attendance') ? weekEvents : []}
             editableDates={editableDates}
-            onToggleBlock={(date, block) => writeDays({ [date]: toggleBlock(memberMasks.get(date) ?? null, block) })}
+            onToggleBlock={(date, block) => writeDays({ [date]: toggleBlock(latestMasks.get(date), block) })}
             onSelectCell={() => {}}
-            onDayAllDay={(date) => writeDays({ [date]: dayStatus(memberMasks.get(date)) === DAY_STATUS.allDay ? null : FULL_MASK })}
+            onDayAllDay={(date) => writeDays({ [date]: cycleAllDay(latestMasks.get(date)) })}
             onDayHeader={(date) => editableDates.has(date) && setDayMenu(date)}
             onEventClick={(id) => document.getElementById(`shared-event-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
           />

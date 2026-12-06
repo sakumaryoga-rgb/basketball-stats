@@ -115,6 +115,11 @@ async function openDevice() {
   }, { token: USER, user: U1, team: TEAM, player: P1 })
   const page = await ctx.newPage()
   await page.goto(URL_)
+  // 入力するメンバーは端末に記憶しないため、毎回「WHO ARE YOU?」で選ぶ
+  const picker = page.getByRole('dialog').filter({ hasText: 'WHO ARE YOU?' })
+  await picker.waitFor({ timeout: 20000 })
+  await picker.getByText('A選手', { exact: true }).tap()
+  await picker.waitFor({ state: 'hidden', timeout: 10000 })
   await page.locator(`[data-block="${D}|9"]`).waitFor({ timeout: 20000 })
   return page
 }

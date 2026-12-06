@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Check } from 'lucide-react'
 import { BLOCKS, BLOCK_HOURS, HOURS, blockState, dayStatus, DAY_STATUS, eventLanes, eventMinuteSpan, formatBlock, formatEventTime } from '@/lib/schedule'
+import { useGridTap } from '@/components/schedule/useGridTap'
 import { parseLocalDate } from '@/lib/dates'
 import { cn } from '@/lib/utils'
 
@@ -39,7 +40,9 @@ function heatClass(count, total) {
 }
 
 // 週間スケジュールのグリッド(横=7日、縦=0〜24時)。ページ全体と一緒に縦スクロールする(グリッドだけの内部スクロールは持たない)。
-// mode='me': 選択中のメンバーの参加可能時間帯を、2時間ごとのブロックをタップして選択・解除する(長押し・ドラッグは不要)。
+// mode='me': 選択中のメンバーの参加可能時間帯を、2時間ごとのブロックをタップして選択・解除する。
+//   タップの判定は useGridTap(指の座標から押したブロックを計算し、ブラウザの click の補正・二重発火を使わない)。
+//   終日ボタンは 未回答 → 終日OK → 終日NG → 未回答 の順に切り替える。
 // mode='team': 1時間ごとの参加可能人数をヒートマップで表示し、タップした枠の内訳を下に表示する。
 // 練習予定は開始〜終了の時間帯を塗りつぶしたブロックで重ね(自分の予定・チーム全体で同じ表示)、タップすると出欠を入力する画面を開く。
 // 予定と重なる時間帯の参加可能時間は、日付をタップして開く1日分の入力画面で入力する。
@@ -57,13 +60,14 @@ export function WeekGrid({
   selected, // { date, hour } チーム表示で選んだ枠
   onToggleBlock, // (date, block) 自分の入力: 2時間ブロックの切り替え
   onSelectCell, // (date, hour) チーム表示: 枠の選択
-  onDayAllDay, // (date) 終日OKの切り替え
+  onDayAllDay, // (date) 終日ボタン(未回答 → 終日OK → 終日NG → 未回答)
   onDayHeader, // (date) 日付見出しのタップ
   onEventClick, // (eventId) 練習予定のタップ
   editableDates, // Set(date) 入力できる日(スケジュール共有リンクの期間)。省略時はすべての日
 }) {
   const isMe = mode === 'me'
   const canEdit = (date) => !editableDates || editableDates.has(date)
+  const { rootRef, shouldIgnoreClick } = useGridTap({ enabled: isMe, rowHeight: ROW_H, canEdit, onToggleBlock, onAllDay: onDayAllDay })
 
   const eventsByDate = useMemo(() => {
     const map = new Map()
@@ -75,7 +79,7 @@ export function WeekGrid({
   }, [events])
 
   return (
-    <div data-no-pull-refresh className="relative touch-manipulation overflow-clip rounded-2xl border bg-card select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]" data-testid="week-grid">
+    <div ref={rootRef} data-no-pull-refresh className="relative touch-manipulation overflow-clip rounded-2xl border bg-card select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]" data-testid="week-grid">
       {/* 日付の見出し(ページを縦スクロールしても上に固定) */}
       <div className="sticky top-0 z-30 flex border-b bg-card/95 backdrop-blur">
         <div className="w-8 shrink-0" />
@@ -92,6 +96,7 @@ export function WeekGrid({
             <div key={date} className={cn('flex min-w-0 flex-1 flex-col items-center gap-0.5 px-0.5 pt-1 pb-1', date === focusDate && 'bg-primary/10')}>
               <button
                 type="button"
+                data-day-header
                 onClick={() => onDayHeader(date)}
                 aria-label={`${d.getMonth() + 1}月${d.getDate()}日(${DAY_LABELS[wd]})`}
                 className="press flex w-full flex-col items-center rounded-lg py-0.5 leading-none"
@@ -109,21 +114,23 @@ export function WeekGrid({
               {isMe ? (
                 <button
                   type="button"
+                  data-allday={date}
                   disabled={!canEdit(date)}
-                  onClick={() => onDayAllDay(date)}
-                  aria-pressed={status === DAY_STATUS.allDay}
-                  aria-label={`${d.getMonth() + 1}月${d.getDate()}日を終日参加可能にする`}
+                  onClick={() => !shouldIgnoreClick() && onDayAllDay(date)}
+                  data-state={status}
+                  aria-label={`${d.getMonth() + 1}月${d.getDate()}日: ${
+                    status === DAY_STATUS.allDay ? '終日OK(タップで終日NG)' : status === DAY_STATUS.unavailable ? '終日NG(タップで未回答)' : status === DAY_STATUS.partial ? '一部の時間帯を入力済み(タップで終日OK)' : '未回答(タップで終日OK)'
+                  }`}
                   className={cn(
-                    'flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none disabled:invisible',
+                    'flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none whitespace-nowrap disabled:invisible',
                     status === DAY_STATUS.allDay
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : status === DAY_STATUS.unavailable
-                        ? 'bg-destructive text-white'
-                        : 'bg-muted text-muted-foreground'
+                        ? 'bg-destructive text-white shadow-sm'
+                        : 'border border-dashed border-muted-foreground/40 bg-background text-muted-foreground'
                   )}
                 >
-                  {status === DAY_STATUS.allDay && <Check className="pointer-events-none size-3 shrink-0" strokeWidth={3} />}
-                  {status === DAY_STATUS.unavailable ? 'NG' : '終日'}
+                  <span className="pointer-events-none">{status === DAY_STATUS.unavailable ? '終日NG' : '終日OK'}</span>
                 </button>
               ) : (
                 <span className="flex h-7 w-full flex-col items-center justify-center rounded-md bg-muted text-[9px] leading-none text-muted-foreground">
@@ -140,6 +147,7 @@ export function WeekGrid({
                 <button
                   key={e.id}
                   type="button"
+                  data-event-block
                   onClick={() => onEventClick(e.id)}
                   aria-label={`${eventStyle(e).label} 時間未定の練習予定。タップで出欠を入力`}
                   className={cn('press w-full truncate rounded px-0.5 text-[9px] font-bold leading-4', eventStyle(e).pill)}
@@ -173,6 +181,7 @@ export function WeekGrid({
           return (
             <div
               key={date}
+              data-cells={isMe ? date : undefined}
               className={cn(
                 'relative min-w-0 flex-1 border-r last:border-r-0',
                 date === focusDate && 'bg-primary/5',
@@ -192,7 +201,7 @@ export function WeekGrid({
                         aria-pressed={state === 'full'}
                         style={{ height: ROW_H * BLOCK_HOURS }}
                         disabled={!canEdit(date)}
-                        onClick={() => onToggleBlock(date, b)}
+                        onClick={() => !shouldIgnoreClick() && onToggleBlock(date, b)}
                         className={cn(
                           'relative flex w-full items-center justify-center border-b border-border/60',
                           b % 3 === 2 && 'border-border',
@@ -238,6 +247,7 @@ export function WeekGrid({
                   <button
                     key={e.id}
                     type="button"
+                    data-event-block
                     onClick={() => onEventClick(e.id)}
                     aria-label={`${eventStyle(e).label} ${formatEventTime(e)}。タップで出欠を入力`}
                     className={cn(

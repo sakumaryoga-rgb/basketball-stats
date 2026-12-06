@@ -26,6 +26,15 @@ Service Worker関連コード(`src/main.jsx`, `src/lib/swUpdate.js`) / 更新モ
 `registerType`とWorkboxの`clientsClaim`設定の不備で、この機能が本番で一度も正常動作していな
 かった実績があるため。
 
+## 画面を追加・変更するとき(全ページ共通のローディング)
+
+- 読み込み中の表示は、既存の共通コンポーネント(`src/components/fun/LoadingState.jsx`)を使う。新しいデザインのローディングを個別に作らない。
+  - ページ内の読み込み: `<LoadingState />`
+  - 画面全体(ルートの遅延読み込みの `Suspense` の fallback、アプリの起動時、共有リンクなどの独立した画面): `<FullScreenLoading />`
+- 初回の読み込み(認証情報・所属チーム・選手・予定などの初期取得)の間は、白い画面や「まだ〜がありません」の空状態を出さず、必ずローディングを表示する。
+- セルの選択・ボタンの切り替えなどの軽い操作では、ローディング画面を表示しない(押した結果をその場で反映する)。
+- 新しいページを `lazy` で読み込む場合は、`Suspense fallback={<FullScreenLoader />}`(App.jsx。中身は `FullScreenLoading`)を使う。
+
 ## 開発・運用方針(環境とリリースの流れ)
 
 ### 環境構成

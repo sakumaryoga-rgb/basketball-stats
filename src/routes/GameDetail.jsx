@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { createPortal } from 'react-dom'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { Undo2, ChevronLeft, Minus, Plus, Play, Pause, UserPlus, Check, Repeat, FileText, Flag, Pencil, Trash2, X } from 'lucide-react'
@@ -462,7 +463,7 @@ export function GameDetail({ teamId }) {
   const lastEventLabel = lastEvent ? STAT_KEY_LABEL[lastEvent.stat_key] : null
 
   if (!game) {
-    return <p className="text-sm text-muted-foreground py-8 text-center">読み込み中...</p>
+    return <LoadingState />
   }
 
   // 2Q制(前半・後半・1OT)はperiod_systemを持つ公式試合のみ対象。スクリメージ/シューティングは

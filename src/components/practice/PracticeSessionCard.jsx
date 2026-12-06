@@ -4,7 +4,7 @@ import { DateTile } from '@/components/fun/DateTile'
 import { WinRing } from '@/components/fun/WinRing'
 import { gameResult } from '@/lib/record'
 import { formatEventTime, attendanceSummary } from '@/lib/schedule'
-import { menuTitle, sessionAsEvent, sessionPlace } from '@/lib/practiceSessions'
+import { menuTitle, sessionPlace } from '@/lib/practiceSessions'
 import { RESPONSES } from '@/components/schedule/responses'
 import { cn } from '@/lib/utils'
 
@@ -104,7 +104,8 @@ export function AttendanceLine({ event, roster, responses, compact = false }) {
 }
 
 // PRACTICE一覧の練習カード: 開催日・場所・時刻と、その日のスクリメージ・シューティングの結果。出欠は回答があるときだけ表示する
-export function PracticeSessionCard({ session, index = 0, held, scores, shootingSummaries, roster, responses }) {
+// (予定の出欠の回答者・参加人数は表示しない。出欠はSCHEDULEで管理する)
+export function PracticeSessionCard({ session, index = 0, held, scores, shootingSummaries }) {
   const place = sessionPlace(session)
   const scrimmages = session.games.filter((g) => g.game_type === 'practice')
   const shootings = session.games.filter((g) => g.game_type === 'shooting')
@@ -139,7 +140,6 @@ export function PracticeSessionCard({ session, index = 0, held, scores, shooting
           ))}
         </ul>
       )}
-      {!session.virtual && <AttendanceLine event={sessionAsEvent(session)} roster={roster} responses={responses} compact />}
     </div>
   )
 }
