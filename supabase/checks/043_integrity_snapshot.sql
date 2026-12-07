@@ -1,6 +1,6 @@
 -- 既存データの整合性確認(読み取りのみ。何も変更しない)。043 の適用前と適用直後、切り戻しの前後に同じSQLを実行し、全列が同じことを確かめる
 -- ・041・042 の適用時と同じ21項目(20テーブル・ビューの「件数:全列のハッシュ値」と auth.users の件数)。行は全列を JSON(to_jsonb)にしてから比べる
--- ・043 で追加する列(event_attendance.note)だけを to_jsonb から外して比べる(適用前は存在しないため、外しても結果は同じ)。
+-- ・043 で追加する列(event_attendance.note・schedule_shares.notes_allowed)だけを to_jsonb から外して比べる(適用前は存在しないため、外しても結果は同じ)。
 --   041 で追加した列(大会の時刻・tournament_id・tournament_ids)は、041 の適用後は既存のデータとして比べる
 -- ・切り戻しでは、メモだけの行(回答のない行)を削除する。切り戻しの前後で event_attendance の件数が変わる場合は、
 --   043_rollback_counts.sql の note_only_rows の件数と一致することを確かめる(そのほかの20項目は同じであること)
@@ -22,7 +22,7 @@ select
   (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.player_availability x) y) as player_availability,
   (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.practice_attendance x) y) as practice_attendance,
   (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) - array['note']::text[] as j from public.event_attendance x) y) as event_attendance,
-  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.schedule_shares x) y) as schedule_shares,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) - array['notes_allowed']::text[] as j from public.schedule_shares x) y) as schedule_shares,
   (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.team_members x) y) as team_members,
   (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.team_feature_grants x) y) as team_feature_grants,
   (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.team_subscriptions x) y) as team_subscriptions,

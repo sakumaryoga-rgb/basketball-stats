@@ -8,6 +8,10 @@ Migration 043(出欠のメモ)適用手順書
 ・各SQLの冒頭の「期待値」と結果を照らし合わせる。想定と違えば、次へ進まず止める。
 
 手順
+ 0. 本番DBの最新のバックアップを取得する(適用の直前に必ず行う)
+      ・Supabase のダッシュボード(Database → Backups)で、最新の自動バックアップの日時が直近であることを確かめる。
+        直近でなければ、バックアップ(または Point in Time Recovery の復元ポイントの確認)を取ってから進む
+      ・取得した日時を記録する(問題が起きたときの最後の手段。通常の障害対応はデータを保持する緊急対応の手順で行う)
  1. supabase/checks/043_applied_status.sql
       has_041 = true、applied_043 = false、share_links_stopped(結果を控える)
  2. supabase/checks/043_precheck.sql
@@ -21,13 +25,17 @@ Migration 043(出欠のメモ)適用手順書
  5. supabase/checks/043_integrity_snapshot.sql
       event_attendance の note 以外の21項目が手順3と同じこと
  6. supabase/checks/043_postcheck.sql
-      applied_043 = true、notes = 0、note_only_rows = 0、notes_stopped = false、invalid_notes = 0
+      applied_043 = true、notes = 0、note_only_rows = 0、notes_stopped = false、invalid_notes = 0、
+      shares_notes_allowed = 0(既存の共有リンクはメモに対応しない)
       attendance_* / attendance_md5 / shares_by_scope / share_links_stopped が手順2と同じ
       share_note_acl: 共有リンクが稼働中なら 'anon=1 authenticated=1'、緊急停止中なら 'anon=0 authenticated=0'
  7. supabase/checks/043_permissions_check.sql
-      各列の期待値(SQLの冒頭)と同じこと。note_status_acl = get_attendance_note_status:0010、note_switch_closed = true
+      各列の期待値(SQLの冒頭)と同じこと。note_status_acl = get_attendance_note_status:0010、note_status_definer = true、
+      note_switch_closed = true、delete_guard = 'trigger=1 enabled=1 before_delete=1'、delete_guard_acl = event_attendance_note_delete_guard:0000、
+      attendance_delete_acl = 'authenticated=1 anon=0'
  8. supabase/checks/043_applied_status.sql
-      applied_043 = true、note_switch = true、share_links_stopped が手順1と同じ、notes_stopped = false
+      applied_043 = true、note_switch = true、share_links_stopped が手順1と同じ、notes_stopped = false、
+      delete_guard = true、notes_allowed_column = true、notes_rpc_mismatch = false
  9. (任意)supabase/checks/043_retention_check.sql
 10. Tokyo Comets でのリリース後確認(メモの登録・変更・削除、練習・大会の画面のMEMO、共有リンク(Scope 3)の大会とメモ)
 
@@ -38,6 +46,8 @@ Migration 043(出欠のメモ)適用手順書
     (2つの停止状態は独立。片方の再開は、もう片方の停止を解除しない)
 ・完全な切り戻し(メモを削除。承認が必要): supabase/rollbacks/043_attendance_notes_rollback.sql
     実行前に 043_rollback_counts.sql で件数を確認。メモがあると既定で中断し、v_approve = 'DELETE-043-NOTES' のときだけ削除する
+    実行後に 043_rollback_verify.sql で、043 の追加物が残っていないこと・変更した権限・関数が 041 の状態に戻っていることを確認する
+    (期待値は SQL の冒頭)
 
 参考(読み取り専用): supabase/checks/043_share_scope_diagnosis.sql(共有リンクの範囲の切り分け)、
                     supabase/checks/043_standalone_official_games.sql(大会に属さない公式戦の件数。2026-12-07 本番で 0 件を確認済み)

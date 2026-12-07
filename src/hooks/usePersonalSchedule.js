@@ -127,7 +127,13 @@ export function usePersonalSchedule({ backend, teamId, roster, initialMemberId =
     if (blocked()) return null
     setSubmitError('')
     const result = await draft.submit(refreshAll)
-    if (!result || result.ok) return result
+    if (!result) return result
+    if (result.ok) {
+      // メモの保存の停止中に残している未保存のメモがある: 回答は保存済み。完了の画面から自動で移動せず(呼び出し側)、メモが残っていることを知らせる
+      if (result.heldNotes > 0)
+        setSubmitError('出欠の回答を保存しました。メモは受付を停止しているため保存していません(入力したメモは画面に残っています。受付の再開後に提出できます。画面を離れると消えます)')
+      return result
+    }
     const parts = []
     if (result.saved > 0) parts.push(`${result.total}件中${result.saved}件は保存しました`)
     if (result.notesStopped) {

@@ -7,7 +7,8 @@
 --   share_links_stopped: 043_precheck.sql と同じ(緊急停止の状態を変えない)
 --   share_note_acl: 共有リンクが稼働中なら 'anon=1 authenticated=1'、緊急停止中なら 'anon=0 authenticated=0'
 --   notes_stopped = false(メモの保存の停止・再開の設定。適用直後は保存できる状態)
---   invalid_notes = 0(300文字を超える・空白だけ・公式戦のメモがない。制約で保存できない)
+--   invalid_notes = 0
+--   shares_notes_allowed = 0(既存の共有リンクはすべてメモに対応しない。043 の後に発行したリンクだけが対応する)(300文字を超える・空白だけ・公式戦のメモがない。制約で保存できない)
 select
   exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'note') as applied_043,
   (select count(*) from public.event_attendance where note is not null)                           as notes,
@@ -24,4 +25,5 @@ select
     || ' authenticated=' || (case when has_function_privilege('authenticated', 'public.save_shared_attendance_note(text, uuid, uuid, text)', 'execute') then '1' else '0' end) as share_note_acl,
   coalesce((select not saving_enabled from app_private.attendance_note_switch where id), true) as notes_stopped,
   (select count(*) from public.event_attendance
-    where note is not null and (char_length(note) > 300 or btrim(note) = '' or event_kind = 'official'))   as invalid_notes;
+    where note is not null and (char_length(note) > 300 or btrim(note) = '' or event_kind = 'official'))   as invalid_notes,
+  (select count(*) from public.schedule_shares where notes_allowed)                                as shares_notes_allowed;

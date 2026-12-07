@@ -14,8 +14,9 @@ const AVAILABILITY_CHUNK = 62 // 1回の保存で送る日数(共有リンクの
 //     すべて成功したときだけ ok。失敗した分は入力のまま残し、もう一度提出できる。予定が変わっていた出欠(stale)は破棄して知らせる
 //   ・出欠のメモ(練習・大会)も同じく画面の中だけに持ち、提出で保存する(メモだけの変更も提出の対象。回答とは別に保存し、回答は変えない)
 // 保存済みの値は呼び出し側から渡す(saved)。キー: 参加可能時間 `${playerId}|${date}`、出欠・メモ `${eventId}|${playerId}`
-// notesWritable: メモを保存できるか(メモの保存の停止中は false)。false の間は、入力中だったメモを消さずに残したまま、
-//   提出の対象・未提出の件数に含めない(出欠の回答・参加可能時間だけを提出できる)。再開すると、残しておいたメモがまた提出の対象になる
+// notesWritable: メモを保存できるか(メモの保存の停止中は false)。false の間は、入力中だったメモを消さずに残したまま(heldNoteCount)、
+//   提出の対象・提出できる件数(dirtyCount)には含めない(出欠の回答・参加可能時間だけを提出できる)。
+//   ただし未保存の入力として、離脱の確認・選手の切り替えの確認の対象(dirty)には含める。再開すると、残しておいたメモがまた提出の対象になる
 export function useScheduleDraft({ backend, teamId, notesWritable = true }) {
   const [avail, setAvail] = useState(() => new Map()) // key -> { base, value }
   const [att, setAtt] = useState(() => new Map()) // key -> { event, playerId, base, value }
@@ -43,7 +44,9 @@ export function useScheduleDraft({ backend, teamId, notesWritable = true }) {
     const e = notes.get(`${eventId}|${playerId}`)
     return notesWritable && !!e && noteChanged(e)
   }
-  const noteDirtyCount = notesWritable ? [...notes.values()].filter(noteChanged).length : 0
+  const changedNoteCount = [...notes.values()].filter(noteChanged).length
+  const noteDirtyCount = notesWritable ? changedNoteCount : 0
+  const heldNoteCount = notesWritable ? 0 : changedNoteCount // メモの保存の停止中に残している未保存のメモ
 
   // fn(現在の表示の値) → 新しい値。提出中は変更を受け付けない
   const editMask = useCallback((playerId, date, saved, fn) => {
@@ -164,6 +167,8 @@ export function useScheduleDraft({ backend, teamId, notesWritable = true }) {
       failed,
       stale: staleAtt.size,
       notesStopped,
+      // 提出の対象にしなかった未保存のメモ(メモの保存の停止中)。呼び出し側は、これがあれば完了の画面から自動で移動しない
+      heldNotes: notesWritable ? 0 : [...notes.values()].filter(noteChanged).length,
       total: availItems.length + attItems.length + noteItems.length,
       error: lastError,
     }
@@ -181,7 +186,9 @@ export function useScheduleDraft({ backend, teamId, notesWritable = true }) {
     discard,
     submit,
     submitting,
+    // dirtyCount: 提出できる件数(提出ボタン)。dirty: 未保存の入力があるか(離脱・選手の切り替えの確認。停止中に残しているメモを含む)
     dirtyCount: avail.size + att.size + noteDirtyCount,
-    dirty: avail.size + att.size + noteDirtyCount > 0,
+    heldNoteCount,
+    dirty: avail.size + att.size + noteDirtyCount + heldNoteCount > 0,
   }
 }

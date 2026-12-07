@@ -39,6 +39,10 @@
 --     停止・再開は supabase/ops/043_disable_notes.sql / 043_enable_notes.sql だけで行う。
 --     アプリは get_attendance_note_status()(authenticated だけ。停止の状態だけを返す)・共有画面は get_shared_schedule の
 --     share.notes で停止中かを知り、停止中は新しいメモの入力欄を出さない(設定のテーブルは公開しない)
+--     停止中は、メモのある出欠の行をアプリ・共有リンクから直接削除することもできない(トリガー trg_event_attendance_note_delete_guard。
+--     予定・選手・チームの削除に伴う連鎖削除・保存期間の削除処理・運営者の操作は止めない)
+--   ・既存の共有リンクのメモ: 043 の適用前に発行したリンクではメモを取得・保存しない(schedule_shares.notes_allowed = false)。
+--     043 の適用後に発行したリンクだけがメモに対応する。既存のリンクの公開範囲(練習・公式戦・大会・出欠・参加可能時間)は変えない
 --   ・保存期間: メモは出欠の行と一緒に、開催日から1年で削除の対象になる(既存の削除処理のまま。自動削除は開始しない)
 --   ・予定の削除: 出欠の行と一緒にメモも削除される(既存の外部キーの ON DELETE CASCADE)
 --
@@ -98,6 +102,10 @@ begin
                   and policyname = 'schedule feature required' and permissive = 'RESTRICTIVE') then
     raise exception '出欠の RLS(schedule feature required)が 041 のままではないため中断します';
   end if;
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'notes_allowed')
+     or exists (select 1 from pg_trigger where tgrelid = 'public.event_attendance'::regclass and tgname = 'trg_event_attendance_note_delete_guard') then
+    raise exception '043 の一部が残っています。適用状況の確認SQL(043_applied_status.sql)で状態を確かめてください';
+  end if;
   if not exists (select 1 from pg_trigger where tgrelid = 'public.event_attendance'::regclass and tgname = 'trg_event_attendance_validate' and not tgisinternal) then
     raise exception '出欠のトリガー(trg_event_attendance_validate)が見つからないため中断します';
   end if;
@@ -141,6 +149,13 @@ $$;
 revoke all on function public.get_attendance_note_status() from public, anon, authenticated, service_role;
 grant execute on function public.get_attendance_note_status() to authenticated;
 
+-- 共有リンクごとのメモの公開の可否。043 の適用前に発行した既存のリンクは false(メモを取得・保存できない)、
+-- 043 の適用後に発行するリンクは true(列の既定値。create_schedule_share は変更しない = 列を指定しないため既定値になる)。
+-- 選手の選択は本人確認ではないため、既存のリンクに新しい情報(メモ)を自動で公開しない。既存のリンクの練習・公式戦・大会・
+-- 出欠回答・参加可能時間の公開範囲(kinds・event_scope・期間・対象の予定)は変えない
+alter table public.schedule_shares add column notes_allowed boolean not null default false;
+alter table public.schedule_shares alter column notes_allowed set default true;
+
 -- ---------------------------------------------------------------------------
 -- 2. 出欠の行の整合性(041 の関数にメモの扱いを加える。トリガー・シグネチャ・権限は同じ)
 -- ---------------------------------------------------------------------------
@@ -150,6 +165,8 @@ declare
   v_key text;
   v_date date;
   v_note_only boolean;
+  v_same_ident boolean := false;
+  v_note_changed boolean;
 begin
   -- メモ: 前後の空白(Unicodeの空白を含む)を除き、空なら未設定(null)
   if new.note is not null then
@@ -176,18 +193,28 @@ begin
     raise exception 'この選手は回答できません' using errcode = '42501';
   end if;
 
+  -- 識別情報(チーム・予定の種類・予定・選手)が変わらない更新か
+  v_same_ident := tg_op = 'UPDATE'
+    and new.team_id = old.team_id and new.event_kind = old.event_kind
+    and new.event_id = old.event_id and new.player_id = old.player_id;
+  -- メモの変更(識別情報が変わる更新は、メモを別の行へ移す操作としてメモの変更に含める)
+  v_note_changed := (tg_op = 'INSERT' and new.note is not null)
+    or (tg_op = 'UPDATE' and (new.note is distinct from old.note or (not v_same_ident and new.note is not null)));
+
   -- メモの保存の停止中(043_disable_notes.sql)は、メモの登録・変更・削除を拒否する(note を送らない出欠の保存はそのまま)
-  if (new.note is not null and tg_op = 'INSERT') or (tg_op = 'UPDATE' and new.note is distinct from old.note) then
+  if v_note_changed then
     if not app_private.attendance_note_saving_enabled() then
       raise exception 'attendance_note_disabled' using errcode = '42501', hint = 'メモの保存を停止しています';
     end if;
   end if;
 
-  -- メモだけの変更(回答・schedule_key は変えない)。回答の照合をしない(再確認待ちの回答は再確認待ちのまま残る)
-  v_note_only := tg_op = 'UPDATE'
+  -- 回答を変えない更新(識別情報・回答・schedule_key がすべて同じ。メモだけの変更・同じメモの再送を含む)は回答の照合をしない。
+  -- 回答・schedule_key は書き換わらないため、再確認待ちの回答は再確認待ちのまま残り、確定済みにはならない。
+  -- 識別情報が変わる更新は、回答の照合・保存期間・チーム・選手・予定の確認をすべて行う(メモだけの変更として扱わない)。
+  -- (PostgREST の upsert・共有リンクの関数は、INSERT の段階でもこのトリガーを通る。回答を送る保存は INSERT の段階で照合される)
+  v_note_only := v_same_ident
     and new.response is not distinct from old.response
-    and new.schedule_key is not distinct from old.schedule_key
-    and new.note is distinct from old.note;
+    and new.schedule_key is not distinct from old.schedule_key;
 
   if new.response is null then
     new.schedule_key := null;
@@ -201,7 +228,7 @@ begin
   end if;
 
   -- 保存期間を過ぎた予定には、新しいメモを付けない(メモの削除 = null はできる)
-  if new.note is not null and (tg_op = 'INSERT' or new.note is distinct from old.note)
+  if new.note is not null and v_note_changed
      and v_date < app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date) then
     raise exception 'schedule_expired' using errcode = '22023', hint = '保存期間を過ぎた予定にはメモを登録できません';
   end if;
@@ -212,11 +239,38 @@ end;
 $$;
 revoke all on function app_private.event_attendance_validate() from public, anon, authenticated, service_role;
 
+-- メモの保存の停止中に、メモのある出欠の行をアプリ・共有リンク(anon・authenticated)から直接削除させない
+-- (行の削除でメモが消えるのを防ぐ)。次の削除は止めない:
+--   ・メモのない出欠の行の削除
+--   ・予定・選手・チームの削除に伴う外部キーの連鎖削除(ON DELETE CASCADE。参照整合性の処理はトリガーの中から実行されるため
+--     pg_trigger_depth() が 2 以上になる)
+--   ・保存期間を過ぎたデータの削除処理(purge_expired_schedule_data。SECURITY DEFINER の関数・pg_cron の中で実行される)
+--   ・運営者が SQL Editor(postgres・service_role)で行う削除・043 の切り戻し
+-- 出欠の回答の解除は、これまでどおり response = null の保存で行う(行は削除しない)。
+-- 実行するロールは SET ROLE で切り替わる設定 role で判定する(PostgREST は anon・authenticated に SET ROLE する)
+create or replace function app_private.event_attendance_note_delete_guard() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if old.note is not null
+     and pg_trigger_depth() < 2
+     and coalesce(current_setting('role', true), '') in ('anon', 'authenticated')
+     and not app_private.attendance_note_saving_enabled() then
+    raise exception 'attendance_note_disabled' using errcode = '42501', hint = 'メモの保存を停止しているため、メモのある出欠は削除できません';
+  end if;
+  return old;
+end;
+$$;
+revoke all on function app_private.event_attendance_note_delete_guard() from public, anon, authenticated, service_role;
+create trigger trg_event_attendance_note_delete_guard
+  before delete on public.event_attendance
+  for each row execute function app_private.event_attendance_note_delete_guard();
+
 -- ---------------------------------------------------------------------------
 -- 3. スケジュール共有リンク
 -- ---------------------------------------------------------------------------
 -- 共有の内容(041 の関数を同じシグネチャ・実行権限のまま置き換える)。
--- 041 からの変更: share に event_scope・notes_supported(043 の適用後は true)・notes(メモを保存できるか。メモの保存の停止中は false)を加える / 選んだ選手の出欠に note を加え、メモだけの行(回答なし)も返す。
+-- 041 からの変更: share に event_scope・notes_supported・notes・is_test_team を加える。
+-- メモ(選んだ選手の分だけ)は、043 の適用後に発行したリンク(schedule_shares.notes_allowed)でだけ返す / 選んだ選手の出欠に note を加え、メモだけの行(回答なし)も返す。
 -- メモを返すのは選んだ選手1人分だけ(p_player_id)。ほかの選手の回答・メモは返さない
 create or replace function public.get_shared_schedule(p_token text, p_player_id uuid default null)
 returns jsonb
@@ -243,8 +297,16 @@ begin
       'kinds', to_jsonb(s.kinds), 'start_date', s.start_date, 'end_date', s.end_date,
       'title', s.title, 'deadline', s.deadline,
       'event_scope', s.event_scope,
-      'notes_supported', true,
-      'notes', app_private.attendance_note_saving_enabled()
+      -- メモ: 043 の適用後に発行したリンク(notes_allowed)で、出欠回答を含むものだけ。
+      -- notes = メモを保存できるか(リンクが対応 かつ メモの保存が停止中でない かつ メモの保存の関数を実行できる = 共有リンクの
+      -- 停止・039 の手順での再開などで実行権限が戻っていない場合は false。入力欄を出す条件と、保存できる条件を一致させる)
+      'notes_supported', s.notes_allowed and 'attendance' = any(s.kinds),
+      'notes', s.notes_allowed and 'attendance' = any(s.kinds)
+               and app_private.attendance_note_saving_enabled()
+               and has_function_privilege('anon', 'public.save_shared_attendance_note(text, uuid, uuid, text)', 'execute'),
+      -- 開発・テスト専用チームか(Previewのアプリが、テスト専用チーム以外の共有リンクを閲覧のみにするために使う。
+      -- DB側の認可(トークン・RLS)とは別。本番のアプリでは使わない)
+      'is_test_team', coalesce((select a.is_test_team from public.team_attributes a where a.team_id = s.team_id), false)
     ),
     'events', case when s.kinds && array['events', 'attendance']::text[] then coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -279,11 +341,11 @@ begin
       ), '[]'::jsonb) else '[]'::jsonb end,
       'attendance', case when 'attendance' = any(s.kinds) then coalesce((
         select jsonb_agg(jsonb_build_object('game_id', ea.event_id, 'kind', ea.event_kind, 'response', ea.response,
-                                            'schedule_key', ea.schedule_key, 'note', ea.note))
+                                            'schedule_key', ea.schedule_key, 'note', case when s.notes_allowed then ea.note end))
           from public.event_attendance ea
           join app_private.schedule_share_events(s) x on x.kind = ea.event_kind and x.id = ea.event_id
          where ea.player_id = p_player_id and ea.team_id = s.team_id
-           and (ea.response is not null or ea.note is not null)
+           and (ea.response is not null or (s.notes_allowed and ea.note is not null))
       ), '[]'::jsonb) else '[]'::jsonb end
     ));
   end if;
@@ -314,7 +376,8 @@ begin
     return jsonb_build_object('status', r.status);
   end if;
   s := r.share;
-  if not ('attendance' = any(s.kinds))
+  -- 043 の適用前に発行したリンクでは、メモを保存しない(取得もしない)
+  if not s.notes_allowed or not ('attendance' = any(s.kinds))
      or not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
     return jsonb_build_object('status', 'forbidden');
   end if;

@@ -222,7 +222,8 @@ export function PracticeSchedule({ teamId, teamName }) {
 
   async function handleSubmit() {
     const result = await ctl.submit(() => Promise.all([availability.refresh(), attendance.refresh()]))
-    if (result?.ok) setSubmitted(true)
+    // メモの保存の停止中に残している未保存のメモがあるときは、完了の画面(自動で移動する)を出さない(入力を失わせない)
+    if (result?.ok && !result.heldNotes) setSubmitted(true)
   }
 
   const openEvent = events.find((e) => e.id === openEventId) ?? null

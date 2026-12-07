@@ -14,7 +14,9 @@
 --   ・app_private.event_attendance_validate / public.get_shared_schedule は 041 の定義に戻す(シグネチャ・実行権限は同じ。
 --     共有リンクの緊急停止中の状態も変わらない)
 --   ・public.save_shared_attendance_note は削除する
---   ・メモの保存の停止・再開の設定(app_private.attendance_note_switch・attendance_note_saving_enabled・get_attendance_note_status)は削除する
+--   ・メモの保存の停止・再開の設定(app_private.attendance_note_switch・attendance_note_saving_enabled・get_attendance_note_status)、
+--     停止中の削除の防止(trg_event_attendance_note_delete_guard)、共有リンクのメモの公開の可否(schedule_shares.notes_allowed)は削除する
+--   ・変更した権限は 041 の状態に戻す(event_attendance の authenticated のテーブル単位の挿入・更新・削除。RLS のポリシーは 043 で変更していない)
 --   ・メモの保存の停止(043_disable_notes.sql)で付けた列単位の権限が残っていれば、041 と同じテーブル単位の権限に戻す
 -- ロック: 出欠のテーブルだけを最初に取得する(043 の適用SQLと同じ)。5秒以内に取れなければ中断する(何も変更されない)
 -- 全体を1つのトランザクションで実行する。再適用は 043_attendance_notes.sql をそのまま実行する
@@ -51,11 +53,17 @@ $$;
 
 drop function if exists public.save_shared_attendance_note(text, uuid, uuid, text);
 
+-- メモの保存の停止中の削除の防止(043 で追加したトリガー)を外す(メモだけの行の削除の前に外す)
+drop trigger if exists trg_event_attendance_note_delete_guard on public.event_attendance;
+drop function if exists app_private.event_attendance_note_delete_guard();
+
 -- メモだけの行(回答なし)を削除し、列・制約を外す
 delete from public.event_attendance where response is null and note is not null;
 alter table public.event_attendance drop constraint if exists event_attendance_note_kind;
 alter table public.event_attendance drop constraint if exists event_attendance_note_length;
 alter table public.event_attendance drop column note;
+-- 共有リンクごとのメモの公開の可否(043 で追加)。リンクの公開範囲(kinds・event_scope・期間・対象)は変わらない
+alter table public.schedule_shares drop column if exists notes_allowed;
 
 -- 列単位の権限(043_disable_notes.sql)が残っていれば外し、041 と同じテーブル単位の権限に戻す
 revoke insert, update on table public.event_attendance from authenticated;

@@ -17,6 +17,7 @@ import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
 import { MemberSelectCard, PersonalScheduleDialogs, PersonalScheduleGrid, ScheduleEventCard, WeekNav } from '@/components/schedule/PersonalSchedule'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { isPreviewReadOnly } from '@/lib/deployEnv'
 
 const STATUS_TEXT = {
   invalid: 'このリンクは無効です',
@@ -172,6 +173,16 @@ function SharedContent({ meta, today, onReload }) {
   const kinds = share.kinds
   const has = (k) => kinds.includes(k)
   const writable = has('availability') || has('attendance')
+  // Previewでの書き込み制限(通常画面と同じ isPreviewReadOnly)。Previewも本番DBにつながっているため、開発・テスト専用チーム
+  // (share.is_test_team。043 の適用後に届く)以外の共有リンクは閲覧のみ。判定できない(043 の適用前・値がない)ときも書き込まない。
+  // 本番のアプリでは常に false(既存の共有リンクの動きは変わらない)。DB側の認可(共有トークン・RLS)とは別の、画面側の制限
+  const previewReadOnly = isPreviewReadOnly('supabase', { is_test_team: share.is_test_team === true })
+  const [readOnlyNotice, setReadOnlyNotice] = useState('')
+  const blockedInPreview = () => {
+    if (!previewReadOnly) return false
+    setReadOnlyNotice('Preview版では、開発・テスト専用チーム以外の共有リンクからは入力・提出できません(閲覧のみ)')
+    return true
+  }
   const roster = meta.roster
   const events = meta.events
   const joined = useJoinedTeam(teamId)
@@ -198,6 +209,7 @@ function SharedContent({ meta, today, onReload }) {
     availability,
     attendance,
     isEditableDate: (date) => date >= share.start_date && date <= share.end_date,
+    blocked: blockedInPreview,
     autoAsk: writable,
     // 出欠のメモ: 共有リンクの関数が対応している(migration 043 の適用後。share.notes_supported)、出欠回答を含むリンクだけ。
     // メモの保存の停止中(share.notes = false)は新しいメモの入力欄を出さず、選んだ選手の保存済みのメモを読み取り専用で表示する
@@ -213,7 +225,8 @@ function SharedContent({ meta, today, onReload }) {
   async function handleSubmit() {
     const result = await ctl.submit(() => Promise.all([has('availability') ? availability.refresh() : null, has('attendance') ? attendance.refresh() : null]))
     if (!result) return
-    if (result.ok) {
+    // メモの保存の停止中に残している未保存のメモがあるときは、完了の画面(3秒後にアプリへ移動する)を出さない(入力を失わせない)
+    if (result.ok && !result.heldNotes) {
       setCompleted(true)
       return
     }
@@ -271,6 +284,12 @@ function SharedContent({ meta, today, onReload }) {
             onEventClick={(id) => document.getElementById(`shared-event-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
           />
         </section>
+      )}
+
+      {writable && previewReadOnly && (
+        <p className="rounded-xl border border-dashed border-orange-400 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-300" data-testid="shared-preview-readonly">
+          {readOnlyNotice || 'Preview版のため、この共有リンクは閲覧のみです(入力・提出は開発・テスト専用チームの共有リンクで確認してください)'}
+        </p>
       )}
 
       {(has('events') || has('attendance')) && (

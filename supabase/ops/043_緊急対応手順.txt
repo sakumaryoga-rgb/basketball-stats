@@ -2,6 +2,9 @@ Migration 043(出欠のメモ)緊急対応手順(データを保持する)
 ==========================================================
 
 前提
+・043 の適用後の正規の手順は、この手順書の 043_*.sql(supabase/ops/043_disable_notes.sql・043_enable_notes.sql・
+  043_disable_share_links.sql・043_enable_share_links.sql)。039_disable_share_links.sql / 039_enable_share_links.sql は使わない
+  (誤って使った場合の確認・復旧は「5」)。
 ・043 の適用後に、メモの機能が原因の不具合が起きた場合の手順。登録済みのメモ・出欠の回答は削除しない。
 ・作業はすべて Supabase の SQL Editor で、運営者が実行する。各SQLの末尾の確認の結果(期待値)を必ず見る。
 ・完全な切り戻し(043_attendance_notes_rollback.sql)はメモを削除するため、最後の手段とする(手順 4)。
@@ -22,7 +25,10 @@ Migration 043(出欠のメモ)緊急対応手順(データを保持する)
      ・メモの保存の停止・再開の設定を「停止」にする。トリガーが、アプリ・共有リンク・旧クライアントのどの経路からの
        メモの登録・変更・削除も拒否する
      ・念のため、アプリの event_attendance の挿入・更新の権限を note 以外の列に絞り、共有リンクのメモの保存の実行権限を外す
-     ・共有画面にはメモの欄を出さない(get_shared_schedule の share.notes = false)
+     ・共有画面にはメモの入力欄を出さない(get_shared_schedule の share.notes = false)
+     ・メモのある出欠の行を、アプリ・共有リンクから直接削除させない(トリガー trg_event_attendance_note_delete_guard)。
+       メモのない出欠の行の削除、予定・選手・チームの削除に伴う連鎖削除、保存期間の削除処理、運営者の操作は止めない
+       (出欠の回答の解除は、行の削除ではなく response = null の保存のため、停止中もできる)
      ・出欠の回答の保存、登録済みのメモの表示、共有リンクの閲覧・回答・参加可能時間の入力は続けて使える
      ・画面の動き(共有リンク・ログインした通常画面で同じ):
        - 新しいメモの入力欄を出さない。保存済みのメモは既存の閲覧権限のまま読み取り専用で表示する(練習・大会の画面のMEMO一覧も同じ)
@@ -58,7 +64,20 @@ Migration 043(出欠のメモ)緊急対応手順(データを保持する)
    (4) 043_integrity_snapshot.sql をもう一度実行し、event_attendance 以外の20項目が (2) と同じこと、
        event_attendance の件数の差が (1) の note_only_rows と同じことを確かめる
    (5) 043_applied_status.sql で applied_043 = false、share_links_stopped が (0) と同じことを確かめる
+   (6) 043_rollback_verify.sql で leftovers = ''、attendance_table_acl = 'insert=1 update=1 delete=1'、attendance_policies = 5、
+       validate_is_041 = true、shared_is_041 = true を確かめる(変更した権限・関数が 041 の状態に戻っている)
    再適用: supabase/migrations/043_attendance_notes.sql をそのまま実行する(043_precheck.sql → 適用 → 043_postcheck.sql)
+
+5. 039 の手順を誤って使った場合の確認・復旧
+   ・043 の適用後に 039_enable_share_links.sql で共有リンクを再開すると、共有リンクのメモの保存の関数
+     (save_shared_attendance_note)の実行権限は戻らない(039 はこの関数を知らないため)。
+     このとき共有画面は share.notes = false となりメモの入力欄を出さない(保存できない状態で入力欄を出さない)。
+     出欠・参加可能時間の入力はできる。データは変わらない
+   ・確認: supabase/checks/043_applied_status.sql の notes_rpc_mismatch(true なら食い違いあり)・share_notes_active
+   ・復旧: supabase/ops/043_enable_share_links.sql を実行する。メモの保存の停止中(notes_stopped = true)なら、メモの保存の関数の
+     実行権限は戻さない(メモの保存は止まったまま)。実行後に notes_rpc_mismatch = false を確かめる
+   ・039_disable_share_links.sql で停止した場合も、メモの保存の関数は関数の中で共有リンクの停止を確かめるため保存しない。
+     再開は 043_enable_share_links.sql で行う
 
 触らないもの
 ・自動削除ジョブ(038)は開始しない。決済の設定は変えない。040〜042 の SQL は書き換えない。

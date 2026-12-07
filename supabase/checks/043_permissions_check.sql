@@ -9,6 +9,10 @@
 --             (緊急停止中: 3つとも 0000)
 --   internal_fns_acl: attendance_note_saving_enabled:0000 event_attendance_validate:0000
 --   note_status_acl: get_attendance_note_status:0010(authenticated だけ。anon・PUBLIC は実行できない)
+--   note_status_definer = true(get_attendance_note_status が SECURITY DEFINER・search_path = '' に固定)
+--   delete_guard = 'trigger=1 enabled=1 before_delete=1'(メモの保存の停止中の直接の削除の防止)
+--   delete_guard_acl: event_attendance_note_delete_guard:0000、delete_guard_definer = true
+--   attendance_delete_acl = 'authenticated=1 anon=0'(出欠の削除の権限は 040 のまま。メモのない行の削除は制限しない)
 --   note_switch_closed = true(メモの保存の停止・再開の設定は anon・authenticated から読み書きできない)
 --   share_note_definer = true(SECURITY DEFINER・search_path = '' に固定)
 --   share_fn_overloads = 'get_shared_schedule=1 save_shared_attendance=1 save_shared_attendance_note=1'(重複定義がない)
@@ -18,7 +22,8 @@ with fn(label, sig) as (
          ('save_shared_attendance_note', 'public.save_shared_attendance_note(text, uuid, uuid, text)'),
          ('event_attendance_validate', 'app_private.event_attendance_validate()'),
          ('attendance_note_saving_enabled', 'app_private.attendance_note_saving_enabled()'),
-         ('get_attendance_note_status', 'public.get_attendance_note_status()')
+         ('get_attendance_note_status', 'public.get_attendance_note_status()'),
+         ('event_attendance_note_delete_guard', 'app_private.event_attendance_note_delete_guard()')
 ),
 acl as (
   select f.label, p.oid, p.proowner, coalesce(p.proacl, acldefault('f', p.proowner)) as a, p.prosecdef, p.proconfig
@@ -52,4 +57,12 @@ select
   (select string_agg(proname || '=' || c, ' ' order by proname) from (
      select p.proname, count(*) c from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname in ('get_shared_schedule', 'save_shared_attendance', 'save_shared_attendance_note')
-      group by p.proname) x)                                                                      as share_fn_overloads;
+      group by p.proname) x)                                                                      as share_fn_overloads,
+  (select definer_fixed from bits where label = 'get_attendance_note_status')                   as note_status_definer,
+  (select 'trigger=1 enabled=' || (case when t.tgenabled <> 'D' then '1' else '0' end)
+          || ' before_delete=' || (case when (t.tgtype & 2) = 2 and (t.tgtype & 8) = 8 then '1' else '0' end)
+     from pg_trigger t where t.tgrelid = 'public.event_attendance'::regclass and t.tgname = 'trg_event_attendance_note_delete_guard') as delete_guard,
+  (select acl_bits from bits where label = 'event_attendance_note_delete_guard')               as delete_guard_acl,
+  (select definer_fixed from bits where label = 'event_attendance_note_delete_guard')           as delete_guard_definer,
+  'authenticated=' || (case when has_table_privilege('authenticated', 'public.event_attendance', 'delete') then '1' else '0' end)
+    || ' anon=' || (case when has_table_privilege('anon', 'public.event_attendance', 'delete') then '1' else '0' end) as attendance_delete_acl;

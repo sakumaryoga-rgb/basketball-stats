@@ -40,7 +40,8 @@ export function EventAttendanceAnswer({ teamId, event, roster, backend, attendan
 
   async function submit() {
     const result = await ctl.submit(() => attendance.refresh())
-    if (result?.ok) {
+    // メモの保存の停止中に残している未保存のメモがあるときは、回答の画面を閉じず完了の画面も出さない(入力を失わせない)
+    if (result?.ok && !result.heldNotes) {
       setSheetOpen(false)
       setCompleted(true)
     }
