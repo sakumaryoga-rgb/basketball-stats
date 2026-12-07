@@ -57,10 +57,13 @@ function currentRecord() {
   }
 }
 
-// この端末で、現在の版に同意済みか。userId を渡すと、別の匿名アカウントで同意した記録は同意済みとみなさない
-export function hasCurrentConsent(userId = null) {
+// この端末で、現在の版に同意済みか。userId を渡すと、別の匿名アカウントで同意した記録は同意済みとみなさない。
+// sessionChecked: セッションを確かめた結果、ログイン中のアカウントがない(userId なし)場合。以前の匿名アカウントで同意した記録は
+// 新しく作るアカウントの同意ではないため、同意済みとみなさない(アカウントがない時点の同意だけを有効とする)
+export function hasCurrentConsent(userId = null, { sessionChecked = false } = {}) {
   if (typeof window === 'undefined') return false
   const rec = currentRecord()
+  if (rec && sessionChecked && !userId) return !rec.userId
   if (rec) return !userId || !rec.userId || rec.userId === userId
   const main = readJson(CONSENT_STORAGE_KEY, null)
   return !!main && main.termsVersion === TERMS_VERSION && main.privacyVersion === PRIVACY_VERSION

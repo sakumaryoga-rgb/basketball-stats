@@ -568,6 +568,59 @@ try {
     await ctx.close()
   }
 
+  const seedPending = (ctx, list, extra = {}) => ctx.addInitScript(({ list, extra }) => {
+    if (sessionStorage.getItem('__pend')) return
+    sessionStorage.setItem('__pend', '1')
+    if (localStorage.getItem('__pend')) return
+    localStorage.setItem('__pend', '1')
+    localStorage.setItem('termsAndPrivacyConsentPending', JSON.stringify(list))
+    for (const [k, v] of Object.entries(extra)) localStorage.setItem(k, v)
+  }, { list, extra })
+  // ===== 10b. 同意処理の残確認(第3版レビュー) =====
+  {
+    // セッションがない(以前の匿名アカウントのセッションが失われた)端末で、以前のアカウントの同意を流用しない
+    const OLDU = '00000000-0000-0000-0000-0000000000cf'
+    const { ctx, page } = await device({ consent: current })
+    await ctx.addInitScript(({ k, u }) => { if (!sessionStorage.getItem('__old')) { sessionStorage.setItem('__old', '1'); localStorage.setItem(k, JSON.stringify({ agreedAt: new Date().toISOString(), userId: u })) } }, { k: `termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`, u: OLDU })
+    const log = watchJoin(page)
+    await page.goto(`${BASE}/t/${INVITE}`)
+    await dialog(page).waitFor({ timeout: 15000 }).catch(() => {})
+    await sleep(2000)
+    check('残確認: セッションがない端末では、以前の匿名アカウントで同意した記録を流用せず同意を求める(匿名アカウントの作成・参加をしない)', (await dialogOpen(page)) && log.length === 0, { log, open: await dialogOpen(page) })
+    await page.goto(`${BASE}/onboarding`)
+    await dialog(page).waitFor({ timeout: 15000 }).catch(() => {})
+    check('残確認: セッションがない端末のオンボーディングでも、以前のアカウントの同意を流用しない', await dialogOpen(page))
+    await ctx.close()
+  }
+  {
+    // 同じアカウント・同じ版なら繰り返し求めない(仕様の維持)
+    const { ctx, page } = await device({ user: U1, team: TEAM, consent: current })
+    await ctx.addInitScript(({ k, u }) => localStorage.setItem(k, JSON.stringify({ agreedAt: new Date().toISOString(), userId: u })), { k: `termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`, u: U1 })
+    await page.goto(`${BASE}/games`)
+    await sleep(2000)
+    await page.goto(`${BASE}/onboarding?add=1`)
+    await sleep(1500)
+    check('残確認: 同じ端末・同じアカウント・同じ版では、同意の画面を繰り返し表示しない(GAMES・オンボーディング)', !(await dialogOpen(page)))
+    await ctx.close()
+  }
+  {
+    // claimUnbound: 別の匿名アカウントに結び付いた未記録の同意を、ログイン中のアカウントに付け替えない。アカウントのない時点の同意だけを結び付ける
+    const OLDU = '00000000-0000-0000-0000-0000000000ce'
+    const NEWU2 = '00000000-0000-0000-0000-0000000000cd'
+    sql(`insert into auth.users(id) values ('${NEWU2}') on conflict do nothing; delete from user_consents where user_id in ('${OLDU}', '${NEWU2}')`)
+    const { ctx, page } = await device({ user: NEWU2, team: TEAM, consent: current })
+    await seedPending(ctx, [
+      { userId: OLDU, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, agreedAt: '2026-12-07T00:00:00.000Z' },
+      { userId: null, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, agreedAt: '2026-12-07T00:00:01.000Z' },
+    ], { [`termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`]: JSON.stringify({ agreedAt: '2026-12-07T00:00:01.000Z', userId: null }) })
+    await page.goto(`${BASE}/games`)
+    await sleep(3000)
+    const pend = await pending(page)
+    check('残確認(claimUnbound): 以前のアカウントの未記録の同意は付け替えず、そのアカウントでも記録しない(端末に残す)', pend.length === 1 && pend[0].userId === OLDU && sql(`select count(*) from user_consents where user_id = '${OLDU}'`) === '0', pend)
+    check('残確認(claimUnbound): アカウントのない時点の同意だけを、ログイン中のアカウントに結び付けて1件記録する', rows(NEWU2) === '1', rows(NEWU2))
+    await ctx.close()
+  }
+
   // ===== 11. 記録(page_views・client_errors)の秘密情報の伏せ字(ローカル=本番と同じ扱いで記録する) =====
   {
     // 無効な招待リンク: 従来どおりエラーを表示し、その画面で起きたエラーの記録に招待トークンを残さない
@@ -609,14 +662,6 @@ try {
   const [W1, W2, W3, W4, W5, W6, W7] = WU
   sql(`insert into auth.users(id) values ${WU.map((u) => `('${u}')`).join(',')} on conflict do nothing; insert into team_members(team_id, user_id) values ${WU.map((u) => `('${TEAM}', '${u}')`).join(',')} on conflict do nothing`)
   const allRows = (u) => sql(`select count(*) from user_consents where user_id = '${u}'`)
-  const seedPending = (ctx, list, extra = {}) => ctx.addInitScript(({ list, extra }) => {
-    if (sessionStorage.getItem('__pend')) return
-    sessionStorage.setItem('__pend', '1')
-    if (localStorage.getItem('__pend')) return
-    localStorage.setItem('__pend', '1')
-    localStorage.setItem('termsAndPrivacyConsentPending', JSON.stringify(list))
-    for (const [k, v] of Object.entries(extra)) localStorage.setItem(k, v)
-  }, { list, extra })
   const openGate = async (page) => {
     await page.goto(`${BASE}/games`)
     await dialog(page).waitFor({ timeout: 15000 })

@@ -143,7 +143,8 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     ;(async () => {
       const { data } = await supabase.auth.getSession()
       if (!mounted.current) return
-      const agreed = hasCurrentConsent(data?.session?.user?.id ?? null)
+      // セッションがない場合、以前の匿名アカウントで同意した記録は流用しない(新しく作るアカウントで同意を求める)
+      const agreed = hasCurrentConsent(data?.session?.user?.id ?? null, { sessionChecked: true })
       setShowConsent(!agreed)
       if (!token) return
       if (agreed) {
