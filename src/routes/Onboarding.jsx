@@ -5,6 +5,7 @@ import { supabase } from '@/supabaseClient'
 import { cn } from '@/lib/utils'
 import { TERMS_VERSION, PRIVACY_VERSION } from '@/lib/legal'
 import { saveShareUrl, getAllShareUrls } from '@/lib/shareUrlStore'
+import { ensureAuthUser } from '@/lib/authSession'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -36,6 +37,38 @@ function hasCurrentConsent() {
     return parsed.termsVersion === TERMS_VERSION && parsed.privacyVersion === PRIVACY_VERSION
   } catch {
     return false
+  }
+}
+
+// 同意記録をサーバーに保存済みのユーザー。匿名ユーザーはチームへの参加・作成のときに作るため、
+// 同意した時点ではユーザーがまだいないことがある。その場合は、参加・作成でユーザーを作った後に保存する
+const CONSENT_RECORDED_KEY = 'termsAndPrivacyConsentRecordedUser'
+
+async function recordConsent(userId) {
+  if (!userId || !hasCurrentConsent()) return
+  try {
+    if (localStorage.getItem(CONSENT_RECORDED_KEY) === `${userId}|${TERMS_VERSION}|${PRIVACY_VERSION}`) return
+    const { error } = await supabase.from('user_consents').insert({
+      user_id: userId,
+      terms_version: TERMS_VERSION,
+      privacy_version: PRIVACY_VERSION,
+    })
+    if (error) throw error
+    localStorage.setItem(CONSENT_RECORDED_KEY, `${userId}|${TERMS_VERSION}|${PRIVACY_VERSION}`)
+  } catch (err) {
+    // 失敗しても同意自体は端末に記録済みなので、利用をブロックしない
+    console.error('同意記録のサーバー保存に失敗しました(端末には記録済みです)', err?.code ?? '')
+  }
+}
+
+// 参加・作成の直前に有効なログイン状態(匿名ユーザー)を確保する。確保できなければエラーの文言を返す
+async function prepareUser() {
+  try {
+    const userId = await ensureAuthUser()
+    recordConsent(userId)
+    return { userId }
+  } catch (err) {
+    return { error: err?.message || 'ログインの準備ができませんでした。時間をおいてもう一度お試しください' }
   }
 }
 
@@ -109,24 +142,14 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
       JSON.stringify({ termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, agreedAt: new Date().toISOString() })
     )
     setShowConsent(false)
-    // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す
-    // (失敗しても同意自体はローカルに記録済みなので、利用をブロックしない)
-    try {
-      const { data: userData } = await supabase.auth.getUser()
-      if (userData?.user?.id) {
-        await supabase.from('user_consents').insert({
-          user_id: userData.user.id,
-          terms_version: TERMS_VERSION,
-          privacy_version: PRIVACY_VERSION,
-        })
-      }
-    } catch (err) {
-      console.error('同意記録のサーバー保存に失敗しました(端末には記録済みです)', err)
-    }
+    // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す。
+    // ここでは匿名ユーザーを作らない(まだユーザーがいなければ、参加・作成でユーザーを作った後に保存する)
+    const { data } = await supabase.auth.getSession()
+    await recordConsent(data.session?.user?.id)
   }
 
-  async function finishJoin(teamId) {
-    await onTeamJoined(teamId)
+  async function finishJoin(teamId, userId) {
+    await onTeamJoined(teamId, userId)
     navigate('/games', { replace: true })
   }
 
@@ -135,6 +158,13 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     if (!token) return
     let cancelled = false
     ;(async () => {
+      const { userId, error: authError } = await prepareUser()
+      if (cancelled) return
+      if (authError) {
+        setError(authError)
+        setAutoJoining(false)
+        return
+      }
       const { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: token })
       const result = Array.isArray(data) ? data[0] : data
       if (cancelled) return
@@ -144,7 +174,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
         return
       }
       saveShareUrl(result.out_team_id, `${window.location.origin}/t/${token}`, result.out_team_name)
-      await finishJoin(result.out_team_id)
+      await finishJoin(result.out_team_id, userId)
     })()
     return () => {
       cancelled = true
@@ -157,6 +187,12 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     e.preventDefault()
     setSaving(true)
     setError('')
+    const { userId, error: authError } = await prepareUser()
+    if (authError) {
+      setSaving(false)
+      setError(authError)
+      return
+    }
     const { data, error: rpcError } = await supabase.rpc('create_team', { team_name: teamName.trim() })
     setSaving(false)
     if (rpcError) {
@@ -170,6 +206,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
       teamId: team.id,
       teamName: team.name,
       shareUrl,
+      userId,
     })
   }
 
@@ -186,6 +223,12 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     if (!entry) return
     setSaving(true)
     setError('')
+    const { userId, error: authError } = await prepareUser()
+    if (authError) {
+      setSaving(false)
+      setError(authError)
+      return
+    }
     const rememberedToken = extractShareToken(entry.shareUrl)
     const { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: rememberedToken })
     const result = Array.isArray(data) ? data[0] : data
@@ -198,13 +241,19 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
       return
     }
     saveShareUrl(result.out_team_id, `${window.location.origin}/t/${rememberedToken}`, result.out_team_name)
-    await finishJoin(result.out_team_id)
+    await finishJoin(result.out_team_id, userId)
   }
 
   async function handleJoin(e) {
     e.preventDefault()
     setSaving(true)
     setError('')
+    const { userId, error: authError } = await prepareUser()
+    if (authError) {
+      setSaving(false)
+      setError(authError)
+      return
+    }
     let token = extractShareToken(joinInput)
     let { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: token })
     let result = Array.isArray(data) ? data[0] : data
@@ -227,7 +276,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
       return
     }
     saveShareUrl(result.out_team_id, `${window.location.origin}/t/${token}`, result.out_team_name)
-    await finishJoin(result.out_team_id)
+    await finishJoin(result.out_team_id, userId)
   }
 
   // 共有URLも「別のチームを追加」の意図もなく、既にチームを持った状態で
@@ -312,7 +361,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
             <p className="px-1 text-xs leading-relaxed text-muted-foreground">
               このリンクはあとからTEAMタブでも確認できます(この端末のみ)。念のため、メンバーへ送るかメモしておいてください。
             </p>
-            <Button className="h-12 text-base font-bold" onClick={() => finishJoin(pendingShareReveal.teamId)}>
+            <Button className="h-12 text-base font-bold" onClick={() => finishJoin(pendingShareReveal.teamId, pendingShareReveal.userId)}>
               保存しました。はじめる
             </Button>
           </div>

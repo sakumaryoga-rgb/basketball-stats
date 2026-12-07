@@ -100,7 +100,7 @@ function MainApp() {
   const location = useLocation()
   const navigate = useNavigate()
   const { session, loading: sessionLoading } = useSession()
-  const { teams, activeTeam, loading: teamsLoading, refresh: refreshTeams, switchTeam } = useTeams(session)
+  const { teams, activeTeam, loading: teamsLoading, refresh: refreshTeams, switchTeam } = useTeams(session, sessionLoading)
   useActiveShareToken(activeTeam?.id)
   usePageViewTracking(session?.user?.id, activeTeam?.id)
   useErrorTracking(session?.user?.id)
@@ -113,12 +113,14 @@ function MainApp() {
     navigate({ pathname: to, search: '' }, { replace: true })
   }
 
-  async function handleTeamJoined(teamId) {
-    await refreshTeams()
+  // userId: 参加・作成の処理で確かめたuser_id(ensureAuthUser)。匿名ユーザーを作った直後でも、そのユーザーの所属を読み直す
+  async function handleTeamJoined(teamId, userId) {
+    await refreshTeams(userId)
     switchTeam(teamId)
   }
 
-  if (sessionLoading || !session || teamsLoading) {
+  // セッションがない(まだ匿名ユーザーを作っていない)場合も、読み込みが終われば画面を表示する(チーム未所属としてオンボーディングへ)
+  if (sessionLoading || teamsLoading) {
     return (
       <>
         <UpdatePrompt />
