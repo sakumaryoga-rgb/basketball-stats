@@ -29,6 +29,8 @@ const U = `00000000-0000-0000-0000-00000000${tag}0e1`
 const UO = `00000000-0000-0000-0000-00000000${tag}0e2`
 sql(`insert into auth.users(id) values ('${U}'), ('${UO}') on conflict do nothing; insert into team_members(team_id, user_id) values ('${TEAM}', '${U}') on conflict do nothing; delete from team_members where user_id = '${UO}'; delete from user_consents where user_id in ('${U}', '${UO}'); delete from page_views where user_id in ('${U}', '${UO}'); delete from client_errors where user_id in ('${U}', '${UO}')`)
 info('044 の適用', sql(`select case when has_table_privilege('authenticated', 'public.page_views', 'SELECT') then '適用前' else '適用後' end`))
+const with045 = sql(`select count(*) from pg_trigger where not tgisinternal and tgname = 'log_mask_on_insert'`) === '2'
+info('045 の適用', with045 ? '適用後' : '適用前')
 
 const envDir = mkdtempSync(path.join(tmpdir(), 'compat-env-'))
 writeFileSync(path.join(envDir, '.env'), `VITE_SUPABASE_URL=${BASE}\nVITE_SUPABASE_ANON_KEY=${jwt({ role: 'anon' })}\n`)
@@ -72,7 +74,7 @@ try {
     await sleep(1500)
     const row = sql(`select path || ' | ' || message from client_errors where user_id = '${U}' and message like '%COMPAT044 http%' order by created_at desc limit 1`)
     info('招待URLの画面のエラーの記録(path | message)', row.replace(BAD, '<平文のトークン>').replace(BAD, '<平文のトークン>'))
-    if (label !== 'main') check('招待URLの画面のエラーの記録に、招待トークンを残さない', row !== '' && !row.includes(BAD) && row.startsWith('/t/:token'), row)
+    if (label !== 'main' || with045) check(label === 'main' ? '現行 main: 045 の適用後は、修正前のクライアントの記録も DB 側で伏せられる' : '招待URLの画面のエラーの記録に、招待トークンを残さない', row !== '' && !row.includes(BAD) && row.startsWith('/t/:token'), row)
     else check('現行 main: 招待URLの画面のエラーの記録に招待トークンが残る(修正前の動作の再現。先行リリースの対象)', row.includes(BAD), row)
     await ctx.close()
   }
