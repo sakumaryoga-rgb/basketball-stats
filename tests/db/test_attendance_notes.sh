@@ -259,6 +259,43 @@ $P -f supabase/ops/043_enable_notes.sql >/dev/null 2>&1
 upsert_note $UA $A practice $SN $PA1 "'再開後に削除するメモ'" >/dev/null
 check '再開後の削除: メモの保存を再開すると、メモのある出欠の行もこれまでどおり削除できる・権限は 043 の適用時と同じ' "$(as_user $UA "delete from event_attendance where event_id = '$SN' and player_id = '$PA1' returning 'deleted'")|$($T -f supabase/checks/043_permissions_check.sql | cut -d'|' -f5,16)" 'deleted|select=1 insert=1 update=1|authenticated=1 anon=0'
 
+# --- 共有リンクのメモの保存: 予定の行のロックと、ロック後の最新の開催日・チーム・共有期間・保存期間の確認 ---
+SC=aaaaaaaa-5555-0000-0000-0000000000c1; TC=aaaaaaaa-1111-0000-0000-0000000000c1
+$P -c "insert into practice_sessions(id, team_id, session_date, location) values ('$SC', '$A', current_date + 2, '会場C'); insert into tournaments(id, team_id, name, game_date) values ('$TC', '$A', '大会C', current_date + 3)" >/dev/null
+row_c() { $T -c "select coalesce(response, '-') || '|' || coalesce(schedule_key, '-') || '|' || coalesce(note, '(null)') from event_attendance where event_id = '$1' and player_id = '$PA1'"; }
+check 'ロック: 共有期間内の練習・大会には、共有リンクからメモを保存できる' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SC', '$PA1', '期間内の練習')->>'status'")|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$TC', '$PA1', '期間内の大会')->>'status'")|$(row_c $SC)|$(row_c $TC)" 'ok|ok|-|-|期間内の練習|-|-|期間内の大会'
+$P -c "update practice_sessions set session_date = current_date + 30 where id = '$SC'; update tournaments set game_date = current_date + 30 where id = '$TC'" >/dev/null
+check 'ロック: 共有期間の外へ移動した練習・大会には保存しない(out_of_scope・メモは変わらない)' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SC', '$PA1', '期間外')->>'status'")|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$TC', '$PA1', '期間外')->>'status'")|$(row_c $SC)|$(row_c $TC)" 'out_of_scope|out_of_scope|-|-|期間内の練習|-|-|期間内の大会'
+$P -c "update practice_sessions set session_date = current_date + 2 where id = '$SC'; update tournaments set game_date = current_date + 3 where id = '$TC'" >/dev/null
+# 並行実行: 予定の日付を共有期間の外へ変える更新(未確定でロックを持ったまま2秒待つ)の途中でメモを保存する。
+# メモの保存は予定の行のロックで待ち、更新の確定後の最新の開催日で確かめるため、共有期間の外へのメモの保存は成立しない
+concurrent() { # $1 practice|tournament $2 event $3 commit|rollback
+  local tbl col; if [ "$1" = practice ]; then tbl=practice_sessions; col=session_date; else tbl=tournaments; col=game_date; fi
+  $T -c "begin; update $tbl set $col = current_date + 30 where id = '$2'; select pg_sleep(2); $3;" >/dev/null 2>&1 &
+  local bg=$!
+  sleep 0.5
+  local t0=$(date +%s)
+  local st=$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$2', '$PA1', '並行で保存したメモ')->>'status'")
+  local waited=$(( $(date +%s) - t0 ))
+  wait $bg
+  echo "$st|$([ $waited -ge 1 ] && echo waited || echo nowait)"
+}
+check '並行実行(練習): 予定の変更の確定を待ってから確かめ、共有期間の外へのメモの保存は成立しない' "$(concurrent practice $SC commit)|$(row_c $SC)" 'out_of_scope|waited|-|-|期間内の練習'
+check '並行実行(大会): 予定の変更の確定を待ってから確かめ、共有期間の外へのメモの保存は成立しない' "$(concurrent tournament $TC commit)|$(row_c $TC)" 'out_of_scope|waited|-|-|期間内の大会'
+$P -c "update practice_sessions set session_date = current_date + 2 where id = '$SC'; update tournaments set game_date = current_date + 3 where id = '$TC'" >/dev/null
+check '並行実行(練習): 予定の変更が取り消された(rollback)場合は、待った後に保存できる' "$(concurrent practice $SC rollback)|$(row_c $SC)" 'ok|waited|-|-|並行で保存したメモ'
+check '並行実行(大会): 予定の変更が取り消された(rollback)場合は、待った後に保存できる' "$(concurrent tournament $TC rollback)|$(row_c $TC)" 'ok|waited|-|-|並行で保存したメモ'
+# 保存期間: 共有期間に含まれていても、開催日から1年を過ぎた予定には保存しない(ロック後の開催日で確認)
+OLD_SHARE_TOKEN=$(as_user $UA "select token from create_schedule_share('$A', array['attendance'], current_date, current_date + 6, null, '', null)")
+$P -c "update schedule_shares set start_date = current_date - 410 where token_hash = encode(extensions.digest('$OLD_SHARE_TOKEN', 'sha256'), 'hex')" >/dev/null
+check '保存期間: 共有期間に含まれていても、保存期間を過ぎた予定にはメモを保存しない' "$(as_anon "select save_shared_attendance_note('$OLD_SHARE_TOKEN', '$SOLD', '$PA1', '期限切れ')->>'status'")|$($T -c "select count(*) from event_attendance where event_id = '$SOLD' and note is not null")" 'out_of_scope|0'
+# 再確認待ちの回答: 共有リンクからのメモだけの保存は従来どおり(日時・場所の変更だけを理由に拒否しない。回答は再確認待ちのまま)
+KEY_SC=$($T -c "select app_private.practice_session_key(s) from practice_sessions s where id = '$SC'")
+as_anon "select save_shared_attendance('$NEW_TOKEN', '$SC', '$PA1', 'yes', '$KEY_SC')" >/dev/null
+$P -c "update practice_sessions set location = '会場Cの変更後' where id = '$SC'" >/dev/null
+check '再確認待ち: 共有リンクからのメモだけの保存はでき、回答・schedule_key は変わらない(再確認待ちのまま)' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SC', '$PA1', '会場変更後のメモ')->>'status'")|$(row_c $SC)|$($T -c "select schedule_key <> app_private.practice_session_key(s) from event_attendance ea join practice_sessions s on s.id = ea.event_id where ea.event_id = '$SC' and ea.player_id = '$PA1'")" "ok|yes|$KEY_SC|会場変更後のメモ|t"
+$P -c "delete from practice_sessions where id = '$SC'; delete from tournaments where id = '$TC'; delete from schedule_shares where token_hash = encode(extensions.digest('$OLD_SHARE_TOKEN', 'sha256'), 'hex')" >/dev/null   # 以降のテストに影響させない
+
 # --- 039 の手順で共有リンクを再開した場合の、share.notes とメモの保存の関数の実行権限の一致 ---
 $P -f supabase/ops/043_disable_share_links.sql >/dev/null 2>&1
 $P -f supabase/ops/039_enable_share_links.sql >/dev/null 2>&1

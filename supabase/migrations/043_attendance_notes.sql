@@ -361,6 +361,7 @@ declare
   r record;
   s public.schedule_shares;
   x record;
+  v_date date;
   v_cutoff date := app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date);
 begin
   -- 共有リンクの緊急停止(039_disable_share_links.sql)中は保存しない(出欠の保存の実行権限で判定する)
@@ -386,6 +387,21 @@ begin
   end if;
   select * into x from app_private.schedule_share_events(s) e where e.id = p_game_id;
   if x.id is null or x.event_date < v_cutoff or x.kind not in ('practice', 'tournament') then
+    return jsonb_build_object('status', 'out_of_scope');
+  end if;
+  -- 予定の行をロックし(save_shared_attendance と同じ方式・同じ順序: 予定の行 → event_attendance)、ロック後の最新の
+  -- 開催日・チーム・共有期間・保存期間で確かめ直す。共有の対象の確認とメモの保存の間に、予定の日付が共有期間の外へ
+  -- 変更された場合は保存しない(同時に変更されても、どちらか一方の後に処理される)。
+  -- メモだけの保存のため、schedule_key は照合しない(日時・場所の変更だけを理由に拒否しない。回答は再確認待ちのまま)
+  v_date := null;
+  if x.kind = 'practice' then
+    select ps.session_date into v_date from public.practice_sessions ps
+     where ps.id = x.id and ps.team_id = s.team_id and ps.session_date between s.start_date and s.end_date for share;
+  else
+    select t.game_date into v_date from public.tournaments t
+     where t.id = x.id and t.team_id = s.team_id and t.game_date between s.start_date and s.end_date for share;
+  end if;
+  if v_date is null or v_date < v_cutoff then
     return jsonb_build_object('status', 'out_of_scope');
   end if;
 
