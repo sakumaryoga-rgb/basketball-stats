@@ -240,15 +240,17 @@ try {
 // ===== 4. 新機能が含まれないこと・PWA の通常の更新 =====
 const git = (...a) => execFileSync('git', ['-C', ROOT, ...a], { encoding: 'utf8' }).trim()
 const changed = git('diff', '--name-only', '907f7d5', 'HEAD').split('\n').filter(Boolean)
-const allowed = ['src/hooks/useErrorTracking.js', 'src/hooks/usePageViewTracking.js', 'src/lib/logPath.js', 'src/lib/sanitizeErrorText.js', 'src/lib/deployEnv.js', 'src/routes/Onboarding.jsx', 'tests/schedule/log_mask.mjs', 'tests/hotfix/hotfix_smoke.mjs']
+const allowed = ['src/hooks/useErrorTracking.js', 'src/hooks/usePageViewTracking.js', 'src/lib/logPath.js', 'src/lib/sanitizeErrorText.js', 'src/lib/deployEnv.js', 'src/routes/Onboarding.jsx', 'tests/schedule/log_mask.mjs', 'tests/hotfix/hotfix_smoke.mjs', 'package.json', 'package-lock.json']
 check('main(907f7d5)からの変更は記録の伏せ字・Preview の抑止・テストだけ', changed.every((f) => allowed.includes(f)), changed)
-check('supabase/migrations・規約(legal.js・Terms・PrivacyPolicy)・App.jsx(画面の構成)・package.json は main と同じ', git('diff', '--stat', '907f7d5', 'HEAD', '--', 'supabase', 'src/lib/legal.js', 'src/routes/Terms.jsx', 'src/routes/PrivacyPolicy.jsx', 'src/App.jsx', 'package.json', 'vercel.json', 'api') === '')
+check('supabase/migrations・規約(legal.js・Terms・PrivacyPolicy)・App.jsx(画面の構成)・api・vercel.json は main と同じ', git('diff', '--stat', '907f7d5', 'HEAD', '--', 'supabase', 'src/lib/legal.js', 'src/routes/Terms.jsx', 'src/routes/PrivacyPolicy.jsx', 'src/App.jsx', 'vercel.json', 'api') === '')
 const onb = git('diff', '907f7d5', 'HEAD', '--', 'src/routes/Onboarding.jsx')
 check('Onboarding.jsx の変更は Preview での同意のサーバー記録の抑止だけ(参加・同意の順序は main のまま)', onb.split('\n').filter((l) => /^[+-][^+-]/.test(l)).every((l) => /isPreviewDeployment|Preview|preview|console\.debug|return|^\+\s*\}$/.test(l)), onb)
 const js = readdirSync(path.join(distProd, 'assets')).filter((f) => f.endsWith('.js')).map((f) => readFileSync(path.join(distProd, 'assets', f), 'utf8')).join('\n')
 const markers = ['schedule_shares', 'get_team_entitlements', 'practice_attendance', 'attendance_notes', 'player_availability', 'redeem_schedule', 'ReconsentGate', 'schedule_purge', '/api/billing', 'reconsent']
 const found = markers.filter((m) => js.includes(m))
 check('ビルドに新機能(スケジュール・出欠・出欠メモ・共有リンク・プロ版・再同意・自動削除)の処理が含まれない', found.length === 0, found)
+const verOnly = git('diff', '-U0', '907f7d5', 'HEAD', '--', 'package.json', 'package-lock.json').split('\n').filter((l) => /^[+-]\s/.test(l))
+check('package.json・package-lock.json の main との差分はバージョンの番号だけ(依存関係・スクリプトは同じ)', verOnly.every((l) => /^[+-]\s+"version": "23\.3\.[12]",$/.test(l)), verOnly)
 check('規約・プライバシーポリシーの版は main と同じ', git('show', '907f7d5:src/lib/legal.js') === readFileSync(path.join(ROOT, 'src/lib/legal.js'), 'utf8').trim())
 const sw = readFileSync(path.join(distProd, 'sw.js'), 'utf8')
 check('PWA: vite.config.js・更新の案内の処理は main と同じ(registerType: prompt。強制更新しない)', git('diff', '--stat', '907f7d5', 'HEAD', '--', 'vite.config.js', 'src/main.jsx', 'src/components') === '' && /registerType:\s*'prompt'/.test(readFileSync(path.join(ROOT, 'vite.config.js'), 'utf8')))
