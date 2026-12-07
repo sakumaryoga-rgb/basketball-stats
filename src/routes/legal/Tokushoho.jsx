@@ -26,7 +26,7 @@ export function Tokushoho() {
       title="特定商取引法に基づく表記"
       notice={
         (!isBusinessInfoComplete() || !PAID_TERMS_STATUS.final) && (
-          <DraftNotice>有料機能は提供開始前です。料金・課金の単位・提供開始日は未定で、現在はお申し込みを受け付けていません。この表記は確定前の案です。</DraftNotice>
+          <DraftNotice>有料機能は提供開始前です。料金・課金の単位・提供開始日は未定で、現在はお申し込みを受け付けていません。この表記は確定前の案です。支払時期・提供時期・契約期間・自動更新・解約方法などは、現在の決済の仕組みを前提に月額制を仮定した検討段階の案で、確定した販売条件ではありません。</DraftNotice>
         )
       }
     >

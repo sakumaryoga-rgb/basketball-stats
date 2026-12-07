@@ -1,55 +1,160 @@
 import { supabase } from '@/supabaseClient'
 import { PRIVACY_VERSION, TERMS_VERSION } from '@/lib/legal'
+import { isPreviewDeployment } from '@/lib/deployEnv'
 
-// 利用規約・プライバシーポリシーへの同意の記録(端末内 + サーバーの追記専用ログ user_consents)。
-// オンボーディングの同意ポップアップと、改定時の再同意(ReconsentGate)で共通に使う。
+// 利用規約・プライバシーポリシーへの同意の記録。オンボーディングの同意ポップアップと、改定時の再同意(ReconsentGate)で共通に使う。
 // この同意は本サービス全体の利用条件への同意で、プロ版の申し込み・有料の契約・料金への同意ではない
 // (有料機能利用規約への同意は、有料機能の申し込み時に別に求める)。
+//
+// 端末での同意と、サーバーへの記録(追記専用ログ user_consents)を分けて管理する:
+//   ・端末での同意(versionedKey): 同意した版・日時・匿名アカウント。これがあれば同意の画面を出さない
+//     (サーバーへの記録に失敗しても、同じ版への同意をもう一度求めない)
+//   ・未記録の同意(PENDING_KEY): サーバーへの記録が済んでいない同意。起動時・通信の復旧時・画面に戻ったときに記録し直す
+//   ・記録済み(RECORDED_KEY): サーバーへの記録が済んだ「匿名アカウント|利用規約の版|プライバシーポリシーの版」
+// 重複の防止: 記録の前に、同じ匿名アカウント・同じ版の行がサーバーにあるかを確かめ(本人の行は読める)、なければ追記する。
+//   同じ端末の複数のタブ・連続した操作は、Web Locks(使えない環境ではタブの中の1つの処理)で1つずつ実行する。
+//   DB に一意の制約はないため、Web Locks が使えない環境で複数のタブが同時に記録すると、重複する可能性は残る(DB の変更はしない)。
+// 匿名アカウント: 未記録の同意は、同意した時点の匿名アカウントに結び付け、そのアカウントでログインしているときだけ記録する
+//   (別の匿名アカウントで記録しない)。同意した時点でアカウントがまだない場合(オンボーディング)は、参加・作成で作ったアカウントに結び付ける。
+// 日時: サーバーの agreed_at は、記録した時点のサーバーの日時(既定値)。端末で同意した日時は端末にだけ残す
+//   (user_consents に端末の日時の列はない。再試行で記録した場合、agreed_at は同意した日時より後になる)。
+// Preview: 本番DBにつながるため、サーバーへは記録しない(端末での同意・再同意の流れだけを確かめられる)。
 
 // 旧フラグ(agreedToTermsAndPrivacyAt)からキー名を変更し、チェックボックス必須の
 // より厳密な同意フローに変わったことを機に、既存利用者にも再同意を求める。
 export const CONSENT_STORAGE_KEY = 'termsAndPrivacyConsent'
 // 版ごとの同意の記録。旧版のアプリ(PWAの更新前)が CONSENT_STORAGE_KEY を旧版の値で上書きしても、
-// 新版で同意済みであることが失われないように、版ごとのキーにも残す
+// 新版で同意済みであることが失われないように、版ごとのキーにも残す。値: { agreedAt, userId(なければ null) }
 const versionedKey = (terms, privacy) => `${CONSENT_STORAGE_KEY}:${terms}|${privacy}`
-// 同意記録をサーバーに保存済みのユーザー。匿名ユーザーはチームへの参加・作成のときに作るため、
-// 同意した時点ではユーザーがまだいないことがある。その場合は、参加・作成でユーザーを作った後に保存する
-const CONSENT_RECORDED_KEY = 'termsAndPrivacyConsentRecordedUser'
+const PENDING_KEY = 'termsAndPrivacyConsentPending'
+const RECORDED_KEY = 'termsAndPrivacyConsentRecordedUser'
+const recordedValue = (userId) => `${userId}|${TERMS_VERSION}|${PRIVACY_VERSION}`
 
-export function hasCurrentConsent() {
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? JSON.parse(raw) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function currentRecord() {
+  const raw = (() => {
+    try {
+      return localStorage.getItem(versionedKey(TERMS_VERSION, PRIVACY_VERSION))
+    } catch {
+      return null
+    }
+  })()
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw)
+    return v && typeof v === 'object' ? v : { agreedAt: raw, userId: null }
+  } catch {
+    return { agreedAt: raw, userId: null } // 以前の形式(日時の文字列だけ)
+  }
+}
+
+// この端末で、現在の版に同意済みか。userId を渡すと、別の匿名アカウントで同意した記録は同意済みとみなさない
+export function hasCurrentConsent(userId = null) {
+  if (typeof window === 'undefined') return false
+  const rec = currentRecord()
+  if (rec) return !userId || !rec.userId || rec.userId === userId
+  const main = readJson(CONSENT_STORAGE_KEY, null)
+  return !!main && main.termsVersion === TERMS_VERSION && main.privacyVersion === PRIVACY_VERSION
+}
+
+// この端末で、以前の版を含めて同意したことがあるか(改定の再同意と、初めての同意の文言の切り替えに使う)
+export function hasAnyPastConsent() {
   if (typeof window === 'undefined') return false
   try {
-    if (localStorage.getItem(versionedKey(TERMS_VERSION, PRIVACY_VERSION))) return true
-    const raw = localStorage.getItem(CONSENT_STORAGE_KEY)
-    if (!raw) return false
-    const parsed = JSON.parse(raw)
-    return parsed.termsVersion === TERMS_VERSION && parsed.privacyVersion === PRIVACY_VERSION
+    return !!localStorage.getItem(CONSENT_STORAGE_KEY) || Object.keys(localStorage).some((k) => k.startsWith(`${CONSENT_STORAGE_KEY}:`))
   } catch {
     return false
   }
 }
 
-export function saveConsent() {
+function readPending() {
+  const list = readJson(PENDING_KEY, [])
+  return Array.isArray(list) ? list : []
+}
+function writePending(list) {
+  try {
+    if (list.length) localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-10)))
+    else localStorage.removeItem(PENDING_KEY)
+  } catch {
+    // 保存できない環境では再試行しない(端末での同意は記録済み)
+  }
+}
+const sameEntry = (a, b) => a.userId === b.userId && a.terms === b.terms && a.privacy === b.privacy
+
+// 端末に同意を記録し、サーバーへの記録を未記録として登録する(同じ内容の未記録の同意は重ねない)。userId: 同意した時点の匿名アカウント
+export function saveConsent(userId = null) {
   const agreedAt = new Date().toISOString()
   localStorage.setItem(CONSENT_STORAGE_KEY, JSON.stringify({ termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, agreedAt }))
-  localStorage.setItem(versionedKey(TERMS_VERSION, PRIVACY_VERSION), agreedAt)
+  localStorage.setItem(versionedKey(TERMS_VERSION, PRIVACY_VERSION), JSON.stringify({ agreedAt, userId: userId ?? null }))
+  if (isPreviewDeployment()) return // Preview: サーバーへは記録しない
+  const entry = { userId: userId ?? null, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, agreedAt }
+  const list = readPending()
+  if (!list.some((e) => sameEntry(e, entry))) writePending([...list, entry])
 }
 
-export async function recordConsent(userId) {
-  if (!userId || !hasCurrentConsent()) return
-  try {
-    if (localStorage.getItem(CONSENT_RECORDED_KEY) === `${userId}|${TERMS_VERSION}|${PRIVACY_VERSION}`) return
-    const { error } = await supabase.from('user_consents').insert({
-      user_id: userId,
-      terms_version: TERMS_VERSION,
-      privacy_version: PRIVACY_VERSION,
-    })
-    if (error) throw error
-    localStorage.setItem(CONSENT_RECORDED_KEY, `${userId}|${TERMS_VERSION}|${PRIVACY_VERSION}`)
-  } catch (err) {
-    // 失敗しても同意自体は端末に記録済みなので、利用をブロックしない
-    console.error('同意記録のサーバー保存に失敗しました(端末には記録済みです)', err?.code ?? '')
-  }
+// 同意した時点でアカウントがなかった未記録の同意を、参加・作成で作ったアカウントに結び付ける
+function claimUnbound(userId) {
+  const list = readPending()
+  if (!list.some((e) => e.userId == null)) return
+  writePending(list.map((e) => (e.userId == null ? { ...e, userId } : e)).filter((e, i, all) => all.findIndex((x) => sameEntry(x, e)) === i))
+  const rec = currentRecord()
+  if (rec && rec.userId == null) localStorage.setItem(versionedKey(TERMS_VERSION, PRIVACY_VERSION), JSON.stringify({ ...rec, userId }))
+}
+
+async function withLock(fn) {
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) return navigator.locks.request('basketball-stats-consent-sync', fn)
+  return fn()
+}
+
+let inFlight = null // 同じタブの中での重複した実行を1つにまとめる
+
+// 未記録の同意のうち、ログイン中の匿名アカウントのものをサーバーに記録する(失敗したものは残して次の機会に再試行する)
+export function syncPendingConsents(userId) {
+  if (!userId || typeof window === 'undefined' || isPreviewDeployment()) return Promise.resolve()
+  claimUnbound(userId)
+  if (inFlight) return inFlight
+  inFlight = withLock(async () => {
+    for (const entry of readPending()) {
+      if (entry.userId !== userId) continue // 別の匿名アカウントの同意は、このアカウントで記録しない
+      const done = () => {
+        writePending(readPending().filter((e) => !sameEntry(e, entry)))
+        if (entry.terms === TERMS_VERSION && entry.privacy === PRIVACY_VERSION) localStorage.setItem(RECORDED_KEY, recordedValue(userId))
+      }
+      try {
+        if (entry.terms === TERMS_VERSION && entry.privacy === PRIVACY_VERSION && localStorage.getItem(RECORDED_KEY) === recordedValue(userId)) {
+          done()
+          continue
+        }
+        const { data, error: readError } = await supabase
+          .from('user_consents')
+          .select('id')
+          .eq('user_id', userId)
+          .eq('terms_version', entry.terms)
+          .eq('privacy_version', entry.privacy)
+          .limit(1)
+        if (readError) throw readError
+        if (!data?.length) {
+          const { error } = await supabase.from('user_consents').insert({ user_id: userId, terms_version: entry.terms, privacy_version: entry.privacy })
+          if (error) throw error
+        }
+        done()
+      } catch (err) {
+        // 失敗しても同意自体は端末に記録済みなので、利用をブロックしない(次の機会に再試行する)
+        console.error('同意記録のサーバー保存に失敗しました(端末には記録済みです。あとで再試行します)', err?.code ?? '')
+      }
+    }
+  }).finally(() => {
+    inFlight = null
+  })
+  return inFlight
 }
 
 // 利用規約・プライバシーポリシーの画面を、この版で開いたか(同意ポップアップの「確認済み」の表示)

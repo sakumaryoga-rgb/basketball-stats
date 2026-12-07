@@ -24,6 +24,7 @@ import { Leaders } from '@/routes/Leaders'
 import { TeamSettings } from '@/routes/TeamSettings'
 import { ContactForm } from '@/routes/ContactForm'
 import { ReconsentGate } from '@/components/legal/ReconsentGate'
+import { useConsentSync } from '@/hooks/useConsentSync'
 import { PrivacyPolicy } from '@/routes/PrivacyPolicy'
 import { Terms } from '@/routes/Terms'
 import { OperatorInfo } from '@/routes/OperatorInfo'
@@ -116,6 +117,7 @@ function MainApp() {
   useActiveShareToken(activeTeam?.id)
   usePageViewTracking(session?.user?.id, activeTeam?.id)
   useErrorTracking(session?.user?.id)
+  useConsentSync(session?.user?.id)
 
   // チームの切り替え。表示するチーム(localStorageのactiveTeamId)を変えるだけで、
   // team_members(所属情報)には触れない。URLに残っている切り替え前チームの共有トークン(?t=)は

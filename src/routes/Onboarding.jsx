@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BarChart3, Check, ChevronLeft, Dumbbell, Plus, Trophy, UserPlus } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { cn } from '@/lib/utils'
-import { hasCurrentConsent, recordConsent, saveConsent, viewedCurrentDocs } from '@/lib/consent'
+import { hasCurrentConsent, saveConsent, syncPendingConsents, viewedCurrentDocs } from '@/lib/consent'
 import { saveShareUrl, getAllShareUrls } from '@/lib/shareUrlStore'
 import { ensureAuthUser } from '@/lib/authSession'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,7 @@ import { ConsentDialog } from '@/components/legal/ConsentDialog'
 async function prepareUser() {
   try {
     const userId = await ensureAuthUser()
-    recordConsent(userId)
+    syncPendingConsents(userId) // 同意した時点でアカウントがなかった同意を、このアカウントに結び付けて記録する
     return { userId }
   } catch (err) {
     return { error: err?.message || 'ログインの準備ができませんでした。時間をおいてもう一度お試しください' }
@@ -86,12 +86,13 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
   const [viewedPrivacy] = useState(() => viewedCurrentDocs().privacy)
 
   async function handleAgree() {
-    saveConsent()
-    setShowConsent(false)
-    // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す。
-    // ここでは匿名ユーザーを作らない(まだユーザーがいなければ、参加・作成でユーザーを作った後に保存する)
+    // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す(失敗しても後で再試行する)。
+    // ここでは匿名ユーザーを作らない(まだユーザーがいなければ、参加・作成でユーザーを作った後に記録する)
     const { data } = await supabase.auth.getSession()
-    await recordConsent(data.session?.user?.id)
+    const userId = data.session?.user?.id ?? null
+    saveConsent(userId)
+    setShowConsent(false)
+    await syncPendingConsents(userId)
   }
 
   async function finishJoin(teamId, userId) {
