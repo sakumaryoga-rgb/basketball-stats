@@ -20,6 +20,7 @@ const ROUTE_PATTERNS = [
   '/players',
   '/players/:id',
   '/leaders',
+  '/pro',
   '/team',
 ]
 

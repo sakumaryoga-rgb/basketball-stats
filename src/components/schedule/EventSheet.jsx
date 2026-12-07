@@ -4,6 +4,7 @@ import { CalendarClock, ChevronDown, ChevronRight, MapPin, Pencil, Share2, UserR
 import { GameSetupSheet, SetupField, SetupSection } from '@/components/fun/GameSetupSheet'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { Input } from '@/components/ui/input'
+import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
 import { Button } from '@/components/ui/button'
 import { positionColor } from '@/lib/positionStyle'
 import { formatDate } from '@/lib/format'
@@ -206,14 +207,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
             <SetupField id="event-date" label="開催日">
               <Input id="event-date" type="date" required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="h-11 rounded-xl text-base" />
             </SetupField>
-            <div className="grid grid-cols-2 gap-2">
-              <SetupField id="event-start" label="開始">
-                <Input id="event-start" type="time" step={900} value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} className="h-11 rounded-xl text-base" />
-              </SetupField>
-              <SetupField id="event-end" label="終了">
-                <Input id="event-end" type="time" step={900} value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} className="h-11 rounded-xl text-base" />
-              </SetupField>
-            </div>
+            <TimeRangeFields idPrefix="event" value={form} onChange={(t) => setForm({ ...form, start: t.start, end: t.end })} />
             <SetupField id="event-location" label="場所">
               <Input id="event-location" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="任意" className="h-11 rounded-xl text-base" />
             </SetupField>

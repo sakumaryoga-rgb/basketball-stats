@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Check, CloudOff, Link2Off } from 'lucide-react'
+import { CloudOff, Link2Off } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { fetchSharedSchedule, setShareToken } from '@/lib/scheduleApi'
 import { useAvailability } from '@/hooks/useAvailability'
@@ -12,6 +12,7 @@ import { Basketball } from '@/components/fun/Basketball'
 import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
+import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
 import { MemberSelectCard, PersonalScheduleDialogs, PersonalScheduleGrid, ScheduleEventCard, WeekNav } from '@/components/schedule/PersonalSchedule'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -90,8 +91,6 @@ function openTeamApp(teamId, path = '/practice') {
   window.location.replace(new URL(path, window.location.origin).href)
 }
 
-const COMPLETE_SECONDS = 3
-
 // 提出後にアプリへ戻る(自動・手動で共通の処理)。
 // 所属の確認はサーバーで行う(RLSで自分の所属だけが見える team_members を読む。checkJoinedTeam)。
 //   ・そのチームに所属している認証済みの端末: そのチームのアプリ画面
@@ -101,45 +100,6 @@ const COMPLETE_SECONDS = 3
 async function goToApp(teamId) {
   if (await checkJoinedTeam(teamId)) openTeamApp(teamId)
   else window.location.replace(new URL('/onboarding', window.location.origin).href)
-}
-
-// 提出の完了(画面中央のポップアップ)。3秒のカウントダウンの後、または「こちら」をタップしたときに goToApp で移動する
-function CompletePopup({ teamId }) {
-  const [left, setLeft] = useState(COMPLETE_SECONDS)
-  const leaving = useRef(false)
-  const leave = useCallback(() => {
-    if (leaving.current) return
-    leaving.current = true
-    goToApp(teamId)
-  }, [teamId])
-  useEffect(() => {
-    if (left <= 0) {
-      leave()
-      return
-    }
-    const timer = setTimeout(() => setLeft((n) => n - 1), 1000)
-    return () => clearTimeout(timer)
-  }, [left, leave])
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6" role="dialog" aria-modal="true" aria-labelledby="shared-complete-title">
-      <div className="flex w-full max-w-xs flex-col items-center gap-2 rounded-3xl bg-card px-6 py-7 text-center shadow-xl animate-in fade-in zoom-in-95 duration-200">
-        <span className="flex size-14 items-center justify-center rounded-full bg-emerald-500 text-white">
-          <Check className="size-8" strokeWidth={3} />
-        </span>
-        <p id="shared-complete-title" className="mt-1 text-base font-bold leading-snug">
-          スケジュールを提出しました。
-          <br />
-          ご協力ありがとうございます。
-        </p>
-        <p className="text-sm text-muted-foreground" aria-live="polite">
-          この画面はあと<span className="mx-0.5 font-heading text-lg tabular-nums text-foreground" data-testid="complete-countdown">{Math.max(left, 0)}</span>秒で自動的にアプリへ戻ります。
-        </p>
-        <button type="button" onClick={leave} className="mt-1 text-sm font-bold text-primary underline underline-offset-4">
-          自動的に戻らない場合はこちらをタップ
-        </button>
-      </div>
-    </div>
-  )
 }
 
 // スケジュール共有リンク(/s#トークン)の画面。ログインせず(匿名ユーザーを作らず)、チームにも参加しない。
@@ -261,7 +221,7 @@ function SharedContent({ meta, today, onReload }) {
 
   return (
     <Shell>
-      {completed && <CompletePopup teamId={teamId} />}
+      {completed && <SubmitCompletePopup onLeave={() => goToApp(teamId)} />}
       <header className="flex flex-col gap-1">
         <p className="font-heading text-[10px] tracking-[0.2em] text-primary">BASKETBALL STATS</p>
         <h1 className="truncate font-heading text-3xl leading-none tracking-wide" data-testid="shared-team">

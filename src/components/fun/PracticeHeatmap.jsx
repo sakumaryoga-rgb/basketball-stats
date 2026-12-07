@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Flame } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { parseLocalDate, toDateStr } from '@/lib/dates'
 import { useAvailability } from '@/hooks/useAvailability'
-import { hourCounts, maxConcurrent } from '@/lib/schedule'
+import { hourCounts, maxConcurrent, tournamentsByDate } from '@/lib/schedule'
 import { sessionHeld } from '@/lib/practiceSessions'
 
 // 日本のカレンダーアプリと同じ日曜始まりにする(見慣れた並びと揃えるため)
@@ -18,7 +18,7 @@ function sundayOf(d) {
 // 練習(親)と公式戦を、実際の月間カレンダーに日付入りで並べるヒーローカード。体育館の床(ウッド)をイメージした背景。
 // 日付の表示:
 //   練習 = 記録のある練習(スクリメージ・シューティングのどれかに記録がある)。塗りつぶし
-//   公式戦 = その日に公式戦がある。金色の点
+//   大会・公式戦 = その日に大会がある(大会の日程・大会の公式戦の開催日。試合がまだない大会も含む。同じ大会は1つ)。金色の点
 //   予定 = まだ記録のない練習・公式戦(今後の予定や、予定として作っただけのもの)。点線の枠(練習の塗りつぶし・公式戦の点と併用)
 //   今日 = 枠線(ほかの表示と併用)
 // 各日付の人数バッジ:
@@ -27,7 +27,7 @@ function sundayOf(d) {
 // availabilityBackend: 参加可能人数を表示するときのデータ取得先('supabase' | 'demo')。
 // 有料機能を利用できないチームでは null を渡し、人数は表示しない(カレンダー自体は無料)
 // sessions: 練習(親)の一覧(usePracticeSessions)。heldIds: 記録のあるスクリメージ・シューティングのID(useHeldSessions)
-export function PracticeHeatmap({ sessions, officialGames = [], heldIds, teamId, roster = [], onDayClick, availabilityBackend = null }) {
+export function PracticeHeatmap({ sessions, officialGames = [], tournaments = [], heldIds, teamId, roster = [], onDayClick, availabilityBackend = null }) {
   // 表示中の月(0 = 今月、-1 = 先月、1 = 来月 ...)。練習の予定を立てるため未来の月にも進める
   const [monthOffset, setMonthOffset] = useState(0)
   const monthFirst = new Date(new Date().getFullYear(), new Date().getMonth() + monthOffset, 1)
@@ -61,11 +61,13 @@ export function PracticeHeatmap({ sessions, officialGames = [], heldIds, teamId,
       if (sessionHeld(s, heldIds)) entry.practice++
       else entry.planned++
     }
-    for (const g of officialGames) {
-      if (!g.game_date) continue
-      const entry = entryOf(g.game_date)
-      entry.official++
-      if (g.status === 'scheduled') entry.planned++
+    // 大会(大会の日程と、その大会の公式戦の開催日)。同じ日の同じ大会は1件。まだ記録のない(予定の)試合がある、または試合がまだない大会は「予定」
+    for (const [date, day] of tournamentsByDate(tournaments, officialGames)) {
+      const entry = entryOf(date)
+      for (const { games } of day.values()) {
+        entry.official++
+        if (games.length === 0 || games.some((g) => g.status === 'scheduled')) entry.planned++
+      }
     }
 
     const first = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1)
@@ -106,7 +108,7 @@ export function PracticeHeatmap({ sessions, officialGames = [], heldIds, teamId,
       cursor.setDate(cursor.getDate() - 7)
     }
     return { year, month, weeks, monthCount, weekStreak, total: held.length }
-  }, [sessions, officialGames, monthOffset, heldIds])
+  }, [sessions, officialGames, tournaments, monthOffset, heldIds])
 
   return (
     <div
@@ -181,7 +183,7 @@ export function PracticeHeatmap({ sessions, officialGames = [], heldIds, teamId,
                     type="button"
                     key={cell.key}
                     onClick={() => onDayClick?.(cell.key)}
-                    aria-label={`${cell.key} ${cell.practice ? `練習${cell.practice}回・` : ''}${cell.official ? `公式戦${cell.official}試合・` : ''}${cell.planned ? `予定${cell.planned}件・` : ''}${avail ? (allUnavailable ? '入力した全員が参加不可' : `同じ時間帯に参加できる最大${max}人`) : '参加可能日時は未入力'}。タップで予定・参加状況を開く`}
+                    aria-label={`${cell.key} ${cell.practice ? `練習${cell.practice}回・` : ''}${cell.official ? `大会${cell.official}件・` : ''}${cell.planned ? `予定${cell.planned}件・` : ''}${avail ? (allUnavailable ? '入力した全員が参加不可' : `同じ時間帯に参加できる最大${max}人`) : '参加可能日時は未入力'}。タップで予定・参加状況を開く`}
                     className={cn(
                       'press relative flex h-10 flex-col items-center justify-center rounded-md text-xs font-bold tabular-nums leading-none',
                       count > 0
@@ -236,7 +238,7 @@ export function PracticeHeatmap({ sessions, officialGames = [], heldIds, teamId,
           </span>
           <span className="flex items-center gap-1">
             <span className="size-2 rounded-full bg-chart-3 ring-1 ring-black/10" />
-            公式戦
+            大会
           </span>
           <span className="flex items-center gap-1">
             <span className="size-2.5 rounded-sm outline-2 outline-dashed outline-primary" />

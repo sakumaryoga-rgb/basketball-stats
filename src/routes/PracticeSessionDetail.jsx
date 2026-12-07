@@ -6,8 +6,7 @@ import { usePlayers } from '@/hooks/usePlayers'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
-import { useScheduleBackend } from '@/hooks/useScheduleBackend'
-import { useEntitlements } from '@/hooks/useEntitlements'
+import { useProPlan } from '@/hooks/useProPlan'
 import { useAttendance } from '@/hooks/useAttendance'
 import { teamRoster } from '@/lib/roster'
 import { formatEventTime } from '@/lib/schedule'
@@ -16,6 +15,7 @@ import { ScrimmageRow, ShootingRow } from '@/components/practice/PracticeSession
 import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { AttendanceOverview } from '@/components/schedule/AttendanceOverview'
+import { ProLockedPreview } from '@/components/pro/ProLockedPreview'
 import { DateTile } from '@/components/fun/DateTile'
 import { LoadingState } from '@/components/fun/LoadingState'
 import { Button } from '@/components/ui/button'
@@ -25,7 +25,7 @@ import { cn } from '@/lib/utils'
 
 // 練習の画面: 開催日・場所・時刻と、その練習のスクリメージ・シューティング。ここから直接作成・閲覧でき、練習の編集・削除もできる。
 // スクリメージ・シューティングの作成では、開催日・場所を入力しない(練習のものを使う)。
-// スケジュール機能を使えるチームでは、この練習(親)の出欠の参加状況を表示する(確認専用。出欠の入力・スケジュール調整はここではしない。記録には使わない)
+// この練習(親)の出欠の参加状況を表示する(プロ版の機能。確認専用。出欠の入力・スケジュール調整はここではしない。記録には使わない)
 export function PracticeSessionDetail({ teamId }) {
   const { id: rawId } = useParams()
   const id = decodeURIComponent(rawId)
@@ -40,9 +40,9 @@ export function PracticeSessionDetail({ teamId }) {
   const scores = useTeamScoresByGame(scrimmages.map((g) => g.id), 'player_practice_game_stats')
   const shootingSummaries = useShootingParticipants(shootings.map((g) => g.id))
   const heldIds = useHeldSessions(games)
-  const { backend: scheduleBackend } = useScheduleBackend()
-  const { feature } = useEntitlements(teamId, scheduleBackend)
-  const attendanceBackend = feature('schedule')?.active ? scheduleBackend : null
+  // 参加状況はプロ版の機能。利用できないチームでは出欠を取得せず(attendanceBackend = null)、固定のダミーのプレビューを表示する
+  const pro = useProPlan(teamId)
+  const attendanceBackend = pro.attendanceBackend
   // この練習(親)単位の出欠(event_attendance)。仮の練習(040の適用前)には出欠がない
   // (useAttendance は予定の日時・場所の値で取り直しを判定するため、毎回の配列の作り直しでは取得し直さない)
   const attendanceEvents = session && !session.virtual && attendanceBackend ? [sessionAsEvent(session)] : []
@@ -71,7 +71,7 @@ export function PracticeSessionDetail({ teamId }) {
   const place = sessionPlace(session)
   const held = sessionHeld(session, heldIds)
   const editable = !session.virtual && available !== false
-  const hasAttendance = !session.virtual && attendanceBackend
+  const hasAttendance = !session.virtual
 
   async function handleDelete() {
     setDeleting(true)
@@ -161,7 +161,11 @@ export function PracticeSessionDetail({ teamId }) {
             参加状況
             <span className="font-sans text-[10px] font-normal tracking-normal text-muted-foreground">(出欠の回答)</span>
           </p>
-          {attendance.error && !attendance.loaded ? (
+          {!pro.loaded ? (
+            <LoadingState />
+          ) : !pro.active ? (
+            <ProLockedPreview />
+          ) : attendance.error && !attendance.loaded ? (
             <p className="flex items-center gap-1.5 text-xs font-bold text-destructive">
               <CloudOff className="size-4 shrink-0" />
               出欠を読み込めませんでした

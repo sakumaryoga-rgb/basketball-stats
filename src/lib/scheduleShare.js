@@ -119,7 +119,7 @@ export function buildShareMessage({ teamName, kinds, start, end, title, events =
   if (has('events') || has('attendance')) {
     if (events.length === 0) lines.push('この期間の練習予定はまだありません', '')
     for (const e of events) {
-      lines.push(`${dateWithDay(e.game_date)}${e.start_time ? formatEventTime(e) : ' 時間未定'}`)
+      lines.push(`${dateWithDay(e.game_date)}${e.start_time ? formatEventTime(e) : ` ${formatEventTime(e)}`}`)
       lines.push(e.kind === 'official' ? `公式戦${e.opponent_name ? ` vs ${e.opponent_name}` : ''}` : '練習')
       if (e.location) lines.push(e.location)
       lines.push('')

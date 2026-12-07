@@ -18,6 +18,7 @@ import { DateTile } from '@/components/fun/DateTile'
 import { ResultDots } from '@/components/fun/ResultDots'
 import { GameSetupSheet, OpponentField, SetupSection } from '@/components/fun/GameSetupSheet'
 import { LineupEditor } from '@/components/fun/LineupEditor'
+import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
 import { GuestDraftField } from '@/components/fun/GuestDraftField'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -248,16 +249,14 @@ export function TournamentGames({ teamId }) {
               {tournament.period_system === '2q' ? '2Q制' : '4Q制'}
             </span>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="game-start-time" className="text-xs">開始 (任意)</Label>
-              <Input id="game-start-time" type="time" step={900} value={startTime} onChange={(e) => setStartTime(e.target.value)} className="h-11 rounded-xl text-base" />
-            </div>
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="game-end-time" className="text-xs">終了 (任意)</Label>
-              <Input id="game-end-time" type="time" step={900} value={endTime} onChange={(e) => setEndTime(e.target.value)} className="h-11 rounded-xl text-base" />
-            </div>
-          </div>
+          <TimeRangeFields
+            idPrefix="game-time"
+            value={{ start: startTime, end: endTime }}
+            onChange={(t) => {
+              setStartTime(t.start)
+              setEndTime(t.end)
+            }}
+          />
         </SetupSection>
         <SetupSection icon={Shirt} title="LINEUP" sub="この試合のSTARTING FIVE(PLAYERSタブの設定が初期値)とゲスト">
           <LineupEditor players={draft.editorPlayers} value={draft.lineup} onChange={draft.setLineupDraft} scrollRef={sheetBodyRef} />

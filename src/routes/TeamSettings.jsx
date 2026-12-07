@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeftRight, ChevronDown, LogOut, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
+import { ArrowLeftRight, ChevronDown, ChevronRight, Crown, LogOut, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { discardOutboxForTeam } from '@/lib/availabilityOutbox'
 import { forgetLinksForTeam } from '@/lib/scheduleShare'
@@ -19,8 +19,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { HotZoneSection } from '@/components/HotZoneSection'
-import { useScheduleBackend } from '@/hooks/useScheduleBackend'
-import { useEntitlements } from '@/hooks/useEntitlements'
+import { useProPlan } from '@/hooks/useProPlan'
 import {
   Dialog,
   DialogTrigger,
@@ -208,39 +207,42 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
   )
 }
 
-// 有料拡張機能の利用状況(チームのメンバー全員が見られる)と、契約者向けの「契約の管理」への導線
+// プロ版(既存の有料機能「スケジュール調整・出欠管理」の利用権限)。チームのメンバー全員が見られる。
+// 利用できないチームは「プロ版にアップグレードする」(練習・大会の参加状況と同じ共通のアップグレード画面 /pro へ)。
+// 利用中のチームは利用中であることだけを表示し、契約を促す表示は出さない(無料開放中のチームを含む)
 function PaidFeaturesSection({ teamId }) {
-  const { backend } = useScheduleBackend()
-  const { feature, loaded } = useEntitlements(teamId, backend)
-  const f = feature('schedule')
-  if (!loaded || (backend !== 'supabase' && backend !== 'demo') || !f) return null
-  const until = f.access_until ? new Date(f.access_until) : null
+  const pro = useProPlan(teamId)
+  if (!pro.loaded) return null
+  const f = pro.feature
+  const until = f?.access_until ? new Date(f.access_until) : null
   const date = until ? `${until.getMonth() + 1}月${until.getDate()}日` : ''
-  const status = !f.active
-    ? '未契約'
+  const status = !pro.active
+    ? null
     : f.source === 'developer'
-      ? '開発者チーム(無料)'
+      ? '開発者チーム(無料開放)'
       : f.source === 'complimentary'
-        ? `特別無料開放${date ? `(${date}まで)` : ''}`
+        ? `無料開放中${date ? `(${date}まで)` : ''}`
         : f.cancel_at_period_end
           ? `解約予定(${date}まで利用可)`
           : '契約中'
   return (
     <section className="flex flex-col gap-2">
-      <SectionLabel>PAID EXTENSIONS</SectionLabel>
-      <div className="flex items-center gap-3 rounded-2xl border bg-card px-3 py-3">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-bold">{f.name}</p>
-          <p className="text-xs text-muted-foreground">{status}・月額{f.price_jpy}円(税込)</p>
-        </div>
-        {/* 利用中はチーム全体の予定を開く(個人の予定の入力は、PRACTICEのSCHEDULEボタン・共有リンクから) */}
-        <Link to={f.active ? '/practice/schedule?mode=team' : '/practice/schedule'} className="shrink-0 text-xs font-bold text-primary">
-          {f.active ? '開く' : '詳しく'}
-        </Link>
-      </div>
-      <Link to="/billing" className="px-1 text-xs text-muted-foreground underline">
-        契約の管理(契約者の方)
+      <SectionLabel>PRO</SectionLabel>
+      <Link to="/pro" className="press flex items-center gap-3 rounded-2xl border bg-card px-3 py-3 hover:bg-muted/40" data-testid="team-pro-link">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
+          <Crown className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-bold">{pro.active ? 'プロ版' : 'プロ版にアップグレードする'}</span>
+          <span className="block text-xs text-muted-foreground">{pro.active ? `利用中・${status}` : '練習・大会の参加状況などを利用できます(COMING SOON)'}</span>
+        </span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </Link>
+      {f?.source === 'subscription' && (
+        <Link to="/billing" className="px-1 text-xs text-muted-foreground underline">
+          契約の管理(契約者の方)
+        </Link>
+      )}
     </section>
   )
 }

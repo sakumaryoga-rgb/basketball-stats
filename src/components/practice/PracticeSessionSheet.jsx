@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { CalendarDays } from 'lucide-react'
 import { GameSetupSheet, SetupField, SetupSection } from '@/components/fun/GameSetupSheet'
 import { Input } from '@/components/ui/input'
+import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
 import { todayStr, trimTime, validateTimes } from '@/lib/schedule'
 
 function initialForm(session, defaults) {
@@ -65,14 +66,7 @@ export function PracticeSessionSheet({ open, onOpenChange, session, defaults, on
           <SetupField id="practice-location" label="場所">
             <Input id="practice-location" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="任意" className="h-11 rounded-xl text-base" />
           </SetupField>
-          <div className="grid grid-cols-2 gap-2">
-            <SetupField id="practice-start" label="開始 (任意)">
-              <Input id="practice-start" type="time" step={900} value={form.start} onChange={(e) => setForm({ ...form, start: e.target.value })} className="h-11 rounded-xl text-base" />
-            </SetupField>
-            <SetupField id="practice-end" label="終了 (任意)">
-              <Input id="practice-end" type="time" step={900} value={form.end} onChange={(e) => setForm({ ...form, end: e.target.value })} className="h-11 rounded-xl text-base" />
-            </SetupField>
-          </div>
+          <TimeRangeFields idPrefix="practice" value={form} onChange={(t) => setForm({ ...form, start: t.start, end: t.end })} />
         </div>
       </SetupSection>
     </GameSetupSheet>

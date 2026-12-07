@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ChevronLeft, CloudOff, Loader2, Plus, Share2, Users, UserRound } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
@@ -17,8 +17,7 @@ import {
   attendanceSummary,
   availableForEvent,
   hourCounts,
-  maxConcurrent,
-  playersAtHour,
+  playersOnDay,
   todayStr,
   weekDates,
   weekStartOf,
@@ -32,7 +31,7 @@ import { EventSheet } from '@/components/schedule/EventSheet'
 import { RESPONSES } from '@/components/schedule/responses'
 import { ScheduleDataNotice } from '@/components/schedule/ScheduleDataNotice'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
-import { SubmittedDialog } from '@/components/schedule/ScheduleDialogs'
+import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
 import { MemberSelectCard, PersonalScheduleDialogs, PersonalScheduleGrid, ScheduleEventCard, WeekNav } from '@/components/schedule/PersonalSchedule'
 import { usePersonalSchedule } from '@/hooks/usePersonalSchedule'
 import { ScheduleShareSheet } from '@/components/schedule/ScheduleShareSheet'
@@ -102,6 +101,7 @@ export function PracticeSchedule({ teamId, teamName }) {
   const roster = useMemo(() => teamRoster(players), [players])
   const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
   const location = useLocation()
+  const navigate = useNavigate()
   const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
   const { events, error: eventsError, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
   const attendance = useAttendance(backend, teamId, events, roster)
@@ -130,7 +130,6 @@ export function PracticeSchedule({ teamId, teamName }) {
   }
 
   const [openEventId, setOpenEventId] = useState(null)
-  const [selectedCell, setSelectedCell] = useState(null)
   const [create, setCreate] = useState(null) // 練習の作成({ defaults: 日付・時刻 })
   const [shareInitial, setShareInitial] = useState(null) // 共有シートの初期値(開いている間だけ)
   const shareAvailable = useShareAvailable(detected, teamId, entitled)
@@ -190,6 +189,11 @@ export function PracticeSchedule({ teamId, teamName }) {
     }
     setParams(next, { replace: true })
   }
+  // 日付の選択(日付の見出し・その日の時間帯のどこをタップしても、その日全体を選ぶ)
+  function selectDate(date) {
+    updateParams({ date, week: weekStart })
+  }
+
 
   // 終日参加可能の人数(チーム全体)。各時間帯の人数にも含まれる
   const allDayCountByDate = useMemo(() => {
@@ -207,13 +211,9 @@ export function PracticeSchedule({ teamId, teamName }) {
     return map
   }, [availability.byDate, dates, rosterIds])
 
-  // チーム表示で選んでいる枠。未選択なら、注目している日(なければ週の最初)の一番人数が多い時間帯
-  const activeCell = useMemo(() => {
-    if (selectedCell && dates.includes(selectedCell.date)) return selectedCell
-    const date = dates.includes(focusDate) ? focusDate : dates.includes(today) ? today : dates[0]
-    const { hour } = maxConcurrent(countsByDate.get(date))
-    return { date, hour: hour ?? 18 }
-  }, [selectedCell, dates, focusDate, today, countsByDate])
+  // チーム全体で選んでいる日(1日だけ)。URLの date(PRACTICEのカレンダーでタップした日・この画面で選んだ日)が表示中の週にあればその日、
+  // なければ今日(今週のとき)、それ以外は週の最初の日。グリッドの選択表示と下の参加可能状況は常にこの日を使う(週を切り替えても矛盾しない)
+  const activeDate = useMemo(() => (dates.includes(focusDate) ? focusDate : dates.includes(today) ? today : dates[0]), [dates, focusDate, today])
 
   async function handleSubmit() {
     const result = await ctl.submit(() => Promise.all([availability.refresh(), attendance.refresh()]))
@@ -223,8 +223,7 @@ export function PracticeSchedule({ teamId, teamName }) {
   const openEvent = events.find((e) => e.id === openEventId) ?? null
   const weekLabel = `${dayLabel(dates[0])} 〜 ${dayLabel(dates[6])}`
   const isThisWeek = weekStart === weekStartOf(today)
-  const atHour = playersAtHour(roster, availability.byDate.get(activeCell.date) ?? new Map(), activeCell.hour)
-  const activeDayMax = maxConcurrent(countsByDate.get(activeCell.date))
+  const onDay = playersOnDay(roster, availability.byDate.get(activeDate) ?? new Map())
 
   return (
     <div className="flex flex-col gap-3">
@@ -379,47 +378,42 @@ export function PracticeSchedule({ teamId, teamName }) {
           dates={dates}
           mode="team"
           today={today}
-          focusDate={params.get('date')}
+          focusDate={null}
+          selectedDate={activeDate}
           memberMasks={NO_MASKS}
           countsByDate={countsByDate}
           allDayCountByDate={allDayCountByDate}
           rosterSize={roster.length}
           events={events}
-          selected={activeCell}
           onToggleBlock={() => {}}
           onPaintBlock={() => {}}
-          onSelectCell={(date, hour) => setSelectedCell({ date, hour })}
+          onSelectCell={(date) => selectDate(date)}
           onDayAllDay={() => {}}
           onEventClick={(id) => setOpenEventId(id)}
-          onDayHeader={(date) => setSelectedCell({ date, hour: maxConcurrent(countsByDate.get(date)).hour ?? 18 })}
+          onDayHeader={(date) => selectDate(date)}
         />
       )}
 
       {mode === 'team' && (
         <section className="flex flex-col gap-3 rounded-2xl border bg-card p-3 shadow-xs">
           <div className="flex items-baseline justify-between gap-2">
-            <p className="font-bold tabular-nums">
-              {dayLabel(activeCell.date)} {activeCell.hour}:00〜{activeCell.hour + 1}:00
-            </p>
+            <p className="font-bold tabular-nums" data-testid="team-selected-date">{dayLabel(activeDate)}</p>
             <p className="text-xs text-muted-foreground">
-              参加可能 <span className="font-heading text-lg text-emerald-700 dark:text-emerald-400">{atHour.available.length}</span> / {roster.length}人
+              参加可能 <span className="font-heading text-lg text-emerald-700 dark:text-emerald-400">{onDay.available.length}</span> / {roster.length}人
             </p>
           </div>
-          <p className="-mt-2 text-[11px] text-muted-foreground">
-            この日に同じ時間帯で集まれる最大人数: {activeDayMax.max}人
-            {activeDayMax.hour != null && `(${activeDayMax.hour}:00〜 が最多)`}
-          </p>
+          {/* その日に一部でも参加可能な時間帯を登録している選手が「参加可能」。終日NGは「参加不可」、回答がない選手は「未回答」 */}
           <div className="flex flex-col gap-1">
             <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">参加可能</p>
-            <PlayerChips players={atHour.available} />
+            <PlayerChips players={onDay.available} />
           </div>
           <div className="flex flex-col gap-1">
             <p className="text-xs font-bold text-destructive">参加不可</p>
-            <PlayerChips players={atHour.unavailable} />
+            <PlayerChips players={onDay.unavailable} />
           </div>
           <div className="flex flex-col gap-1">
-            <p className="text-xs font-bold text-muted-foreground">未入力</p>
-            <PlayerChips players={atHour.unset} />
+            <p className="text-xs font-bold text-muted-foreground">未回答</p>
+            <PlayerChips players={onDay.unset} />
           </div>
           {backend === 'supabase' && (
             <div className="border-t pt-3">
@@ -428,17 +422,11 @@ export function PracticeSchedule({ teamId, teamName }) {
                 className="h-11 w-full rounded-xl text-xs"
                 onClick={() =>
                   !blockedInPreview() &&
-                  setCreate({
-                    defaults: {
-                      date: activeCell.date,
-                      start: `${String(activeCell.hour).padStart(2, '0')}:00`,
-                      end: activeCell.hour < 22 ? `${String(activeCell.hour + 2).padStart(2, '0')}:00` : '23:45',
-                    },
-                  })
+                  setCreate({ defaults: { date: activeDate, start: '', end: '' } })
                 }
               >
                 <Plus className="size-4" />
-                この時間に練習を作成
+                この日に練習を作成
               </Button>
             </div>
           )}
@@ -500,7 +488,8 @@ export function PracticeSchedule({ teamId, teamName }) {
       </>
       )}
 
-      <SubmittedDialog open={submitted} onOpenChange={setSubmitted} />
+      {/* 提出の完了(共有リンクと同じ画面)。3秒後または「こちら」で、所属しているチームのPRACTICEタブへ戻る */}
+      {submitted && <SubmitCompletePopup onLeave={() => navigate('/practice', { replace: true })} />}
       <PersonalScheduleDialogs ctl={ctl} />
 
       <EventSheet

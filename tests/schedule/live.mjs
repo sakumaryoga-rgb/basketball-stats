@@ -139,14 +139,20 @@ const record = (page, sel) => page.evaluate((s) => {
 }, sel)
 const logOf = (page) => page.evaluate(() => window.__log.filter((v, i, a) => i === 0 || v !== a[i - 1]))
 const pressed = async (page, b) => (await page.locator(`[data-block="${D}|${b}"]`).getAttribute('aria-pressed')) === 'true'
-// 提出して、完了のポップアップを閉じる(入力中は保存されない)
+// 提出して、完了のポップアップの「こちら」でPRACTICEへ戻る(検証用のページではSCHEDULEに戻る。入力中は保存されない)
+const leaveDone = async (page) => {
+  const before = await page.evaluate(() => window.__practiceVisits ?? 0)
+  await page.getByRole('button', { name: '自動的に戻らない場合はこちらをタップ' }).tap()
+  await page.waitForFunction((n) => (window.__practiceVisits ?? 0) > n, before, { timeout: 5000 })
+  // SCHEDULEを開き直すと、入力する選手はもう一度「WHO ARE YOU?」で選ぶ
+  await pickMember(page)
+}
 const submitButton = (page) => page.getByRole('button', { name: /スケジュールを提出する|提出しています/ })
 const saved = async (page) => {
   await submitButton(page).tap()
   const done = page.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' })
   await done.waitFor({ timeout: 15000 })
-  await done.getByRole('button', { name: '閉じる' }).tap()
-  await done.waitFor({ state: 'hidden', timeout: 5000 })
+  await leaveDone(page)
 }
 const visible = (page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
 const block = (page, b) => page.locator(`[data-block="${D}|${b}"]`)
@@ -228,15 +234,24 @@ try {
   }
 
   // 1. 選択 → 解除(タップした瞬間に反映、途中で元に戻らない)
+  // 提出完了後はPRACTICEへ戻り(検証用のページではSCHEDULEを開き直す)画面が作り直されるため、表示の記録は提出ごとに取り直す
   await record(a, `[data-block="${D}|9"]`)
   await block(a, 9).tap()
   check('選択: タップした瞬間に表示される', await pressed(a, 9))
-  await saved(a)
+  await submitButton(a).tap()
+  await a.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' }).waitFor({ timeout: 15000 })
+  await sleep(500)
+  const log1 = await logOf(a)
+  await leaveDone(a)
+  await record(a, `[data-block="${D}|9"]`)
   await block(a, 9).tap()
   check('解除: タップした瞬間に消える', !(await pressed(a, 9)))
-  await saved(a)
+  await submitButton(a).tap()
+  await a.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' }).waitFor({ timeout: 15000 })
   await sleep(500)
-  check('選択 → 解除: 表示は false→true→false の1往復だけ(消えて再び現れるちらつきがない)', JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true', 'false']), await logOf(a))
+  const log2 = await logOf(a)
+  await leaveDone(a)
+  check('選択 → 解除: 表示は false→true、true→false の1回ずつだけ(提出中に消えて再び現れるちらつきがない)', JSON.stringify(log1) === JSON.stringify(['false', 'true']) && JSON.stringify(log2) === JSON.stringify(['true', 'false']), { log1, log2 })
   check('選択 → 解除: DBも未入力', (await dbMask()) === null, await dbMask())
 
   // 2. 選択 → 解除 → 再選択を連続で
@@ -265,10 +280,11 @@ try {
   await submitButton(a).tap({ force: true }).catch(() => {})
   const done4 = a.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' })
   await done4.waitFor({ timeout: 15000 })
-  await done4.getByRole('button', { name: '閉じる' }).tap()
   await sleep(500)
   check('提出: 1回だけ保存し、表示が揺り戻らない', ctl.writes.length === 1 && JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), { writes: ctl.writes.length, log: await logOf(a) })
   check('提出: DBも一致', ((await dbMask()) & bits(0, 1, 2, 3)) === bits(0, 1, 2, 3), await dbMask())
+  await leaveDone(a)
+  check('提出完了: 「こちら」でPRACTICEへ戻る', true)
 
   // 5. 提出中に定期的な取り直し(画面復帰)が走り、保存前の古い値が返っても上書きされない
   ctl.writeDelays = [2500]
@@ -278,9 +294,9 @@ try {
   await sleep(900) // 保存の送信が始まってから
   await visible(a) // 取り直し(保存前の値を返す)
   await a.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' }).waitFor({ timeout: 15000 })
-  await a.getByRole('button', { name: '閉じる' }).tap()
   await sleep(800)
   check('提出中の取り直し: 古い値で表示が戻らない', JSON.stringify(await logOf(a)) === JSON.stringify(['false', 'true']), await logOf(a))
+  await leaveDone(a)
 
   // 6. 応答の順番の入れ替わり: 提出より前に始めた取得(遅い)が、提出の後に古い値を返す
   ctl.getDelays = [3000, 3000]

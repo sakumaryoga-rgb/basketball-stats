@@ -14,6 +14,7 @@ import { Practice } from '@/routes/Practice'
 import { PracticeSchedule } from '@/routes/PracticeSchedule'
 import { PracticeSessionDetail } from '@/routes/PracticeSessionDetail'
 import { Billing } from '@/routes/Billing'
+import { ProUpgrade } from '@/routes/ProUpgrade'
 import { PaidTerms } from '@/routes/legal/PaidTerms'
 import { Tokushoho } from '@/routes/legal/Tokushoho'
 import { ShootingDetail } from '@/routes/ShootingDetail'
@@ -197,6 +198,8 @@ function MainApp() {
               />
               <Route path="/players/:id" element={<PlayerDetail teamId={activeTeam.id} />} />
               <Route path="/leaders" element={<Leaders teamId={activeTeam.id} />} />
+              {/* プロ版のアップグレード画面(練習・大会の参加状況・TEAMタブから共通で開く。決済は行わない) */}
+              <Route path="/pro" element={<ProUpgrade teamId={activeTeam.id} />} />
               <Route
                 path="/team"
                 element={<TeamSettings team={activeTeam} teams={teams} onTeamUpdated={refreshTeams} onSwitchTeam={handleSwitchTeam} />}

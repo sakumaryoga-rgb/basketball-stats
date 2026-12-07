@@ -83,7 +83,7 @@ export function Practice({ teamId }) {
   // カレンダーの日付をタップしたとき(practiceDayAction): 予定がある日はその予定の既存の画面(複数なら選ぶ)、
   // 予定がない日はチーム全体の予定(その日を選んだ状態)。個人のスケジュール調整・「WHO ARE YOU?」は開かない
   function handleDayClick(date) {
-    const action = practiceDayAction(date, { sessions, officialGames })
+    const action = practiceDayAction(date, { sessions, officialGames, tournaments })
     if (action.type === 'choose') setDayChoice({ date, targets: action.targets })
     else navigate(action.url)
   }
@@ -109,6 +109,7 @@ export function Practice({ teamId }) {
       <PracticeHeatmap
         sessions={sessions}
         officialGames={officialGames}
+        tournaments={tournaments}
         heldIds={heldIds}
         teamId={teamId}
         roster={players}
@@ -127,7 +128,7 @@ export function Practice({ teamId }) {
               <ul className="flex flex-col gap-2">
                 {dayChoice.targets.map((t) => {
                   const official = t.kind !== 'practice'
-                  const tournamentName = t.kind === 'tournament' ? tournaments.find((x) => x.id === t.tournamentId)?.name : null
+                  const tournamentName = t.kind === 'tournament' ? (t.tournament?.name ?? tournaments.find((x) => x.id === t.tournamentId)?.name) : null
                   const title =
                     t.kind === 'practice'
                       ? formatEventTime(t.session)
@@ -140,7 +141,7 @@ export function Practice({ teamId }) {
                     t.kind === 'practice'
                       ? sessionPlace(t.session) || '場所未定'
                       : t.kind === 'tournament'
-                        ? `公式戦${t.games.length}試合${t.games[0].location ? ` ・ ${t.games[0].location}` : ''}`
+                        ? [t.games.length > 0 ? `公式戦${t.games.length}試合` : formatEventTime(t.tournament ?? {}), t.tournament?.location ?? t.games[0]?.location].filter(Boolean).join(' ・ ')
                         : `${formatEventTime(t.game)}${t.game.location ? ` ・ ${t.game.location}` : ''}`
                   return (
                     <li key={t.key}>

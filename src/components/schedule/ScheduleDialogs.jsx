@@ -1,28 +1,52 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 
-// 通常のSCHEDULEでの提出完了。閉じた後も、保存したスケジュールをそのまま確認できる
-export function SubmittedDialog({ open, onOpenChange }) {
+const COMPLETE_SECONDS = 3
+
+// スケジュールの提出完了(画面中央のポップアップ)。通常のSCHEDULEと共有リンクの画面で共通に使う。
+// すべて保存できたときだけ表示する(一部でも保存できなかった場合は表示しない)。3秒のカウントダウンの後、
+// または「こちら」をタップしたときに onLeave を1回だけ呼ぶ(移動先は呼び出し側: 通常の画面 = PRACTICE、共有リンク = 所属を確かめてアプリ・オンボーディング)
+export function SubmitCompletePopup({ onLeave }) {
+  const [left, setLeft] = useState(COMPLETE_SECONDS)
+  const leaving = useRef(false)
+  const latest = useRef(onLeave)
+  useEffect(() => {
+    latest.current = onLeave
+  })
+  const leave = useCallback(() => {
+    if (leaving.current) return
+    leaving.current = true
+    latest.current()
+  }, [])
+  useEffect(() => {
+    if (left <= 0) {
+      leave()
+      return
+    }
+    const timer = setTimeout(() => setLeft((n) => n - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [left, leave])
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xs">
-        <div className="flex flex-col items-center gap-2 pt-2 text-center">
-          <span className="flex size-14 items-center justify-center rounded-full bg-emerald-500 text-white">
-            <Check className="size-8" strokeWidth={3} />
-          </span>
-          <DialogHeader className="items-center">
-            <DialogTitle>スケジュールを提出しました</DialogTitle>
-            <DialogDescription>入力した内容を保存しました。</DialogDescription>
-          </DialogHeader>
-        </div>
-        <DialogFooter>
-          <Button className="w-full" onClick={() => onOpenChange(false)}>
-            閉じる
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-6" role="dialog" aria-modal="true" aria-labelledby="schedule-complete-title">
+      <div className="flex w-full max-w-xs flex-col items-center gap-2 rounded-3xl bg-card px-6 py-7 text-center shadow-xl animate-in fade-in zoom-in-95 duration-200">
+        <span className="flex size-14 items-center justify-center rounded-full bg-emerald-500 text-white">
+          <Check className="size-8" strokeWidth={3} />
+        </span>
+        <p id="schedule-complete-title" className="mt-1 text-base font-bold leading-snug">
+          スケジュールを提出しました。
+          <br />
+          ご協力ありがとうございます。
+        </p>
+        <p className="text-sm text-muted-foreground" aria-live="polite">
+          あと<span className="mx-0.5 font-heading text-lg tabular-nums text-foreground" data-testid="complete-countdown">{Math.max(left, 0)}</span>秒で自動的に戻ります。
+        </p>
+        <button type="button" onClick={leave} className="mt-1 text-sm font-bold text-primary underline underline-offset-4">
+          自動的に戻らない場合はこちらをタップ
+        </button>
+      </div>
+    </div>
   )
 }
 

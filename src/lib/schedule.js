@@ -187,7 +187,9 @@ export function eventLanes(events) {
   return result
 }
 
+// 開始・終了の両方が未設定の予定は「終日」(練習・大会・公式戦で共通。カレンダーでは日付の見出しの下に終日の予定として表示する)
 export function formatEventTime(event) {
+  if (!event.start_time && !event.end_time) return '終日'
   if (!event.start_time) return '時間未定'
   return event.end_time ? `${trimTime(event.start_time)}〜${trimTime(event.end_time)}` : `${trimTime(event.start_time)}〜`
 }
@@ -207,33 +209,38 @@ export function scheduleKey(event) {
   return `${event.game_date}|${trimTime(event.start_time)}|${trimTime(event.end_time)}|${(event.location ?? '').trim()}`
 }
 
+// 大会(tournaments)が予定に入る日。大会の日程(game_date)と、その大会に属する公式戦の開催日(重複は1つ)。
+// 試合がまだない大会も、大会の日程に表示する。戻り値: Map(date -> Map(tournamentId -> { tournament, games }))
+export function tournamentsByDate(tournaments = [], officialGames = []) {
+  const map = new Map()
+  const byId = new Map(tournaments.map((t) => [t.id, t]))
+  const add = (date, tournamentId, tournament, game) => {
+    if (!date) return
+    if (!map.has(date)) map.set(date, new Map())
+    const day = map.get(date)
+    if (!day.has(tournamentId)) day.set(tournamentId, { tournament, games: [] })
+    if (game) day.get(tournamentId).games.push(game)
+  }
+  for (const t of tournaments) add(t.game_date, t.id, t, null)
+  for (const g of officialGames) add(g.game_date, g.tournament_id ?? `game:${g.id}`, g.tournament_id ? (byId.get(g.tournament_id) ?? null) : null, g)
+  return map
+}
+
 // PRACTICEのカレンダーで日付をタップしたときの行き先(個人のスケジュール調整は開かない)。
 //   予定がある日: その予定の既存の画面(練習 = 練習(親)の画面、大会 = 大会の画面、大会に属さない公式戦 = 試合の画面)。
-//     同じ練習(親)のスクリメージ・シューティングは1つの練習、同じ大会の公式戦は1つの大会として扱う。複数あるときは選ぶ(開始時刻順)
+//     同じ練習(親)のスクリメージ・シューティングは1つの練習、同じ大会(試合がまだない大会も含む)は1つの大会として扱う。複数あるときは選ぶ(開始時刻順)
 //   予定がない日: チーム全体の予定(その日を選んだ状態。選手の選択は不要)
-// sessions: 練習(親)(session_date)。officialGames: 公式戦(game_date・tournament_id)
-export function practiceDayAction(date, { sessions = [], officialGames = [] } = {}) {
+// sessions: 練習(親)(session_date)。officialGames: 公式戦(game_date・tournament_id)。tournaments: 大会(game_date・name)
+export function practiceDayAction(date, { sessions = [], officialGames = [], tournaments = [] } = {}) {
   const targets = []
   for (const s of sessions) {
     if (s.session_date !== date) continue
     targets.push({ key: `session:${s.id}`, kind: 'practice', url: `/practice/sessions/${encodeURIComponent(s.id)}`, session: s, start: s.start_time })
   }
-  const tournaments = new Map()
-  for (const g of officialGames) {
-    if (g.game_date !== date) continue
-    if (g.tournament_id) {
-      const t = tournaments.get(g.tournament_id)
-      if (t) {
-        t.games.push(g)
-        if ((g.start_time ?? '99') < (t.start ?? '99')) t.start = g.start_time
-        continue
-      }
-      const target = { key: `tournament:${g.tournament_id}`, kind: 'tournament', url: `/games/t/${g.tournament_id}`, tournamentId: g.tournament_id, games: [g], start: g.start_time }
-      tournaments.set(g.tournament_id, target)
-      targets.push(target)
-    } else {
-      targets.push({ key: `game:${g.id}`, kind: 'official', url: `/games/${g.id}`, game: g, start: g.start_time })
-    }
+  for (const [id, { tournament, games }] of tournamentsByDate(tournaments, officialGames).get(date) ?? new Map()) {
+    const starts = [tournament?.start_time, ...games.map((g) => g.start_time)].filter(Boolean).sort()
+    if (id.startsWith('game:')) targets.push({ key: id, kind: 'official', url: `/games/${games[0].id}`, game: games[0], start: games[0].start_time })
+    else targets.push({ key: `tournament:${id}`, kind: 'tournament', url: `/games/t/${id}`, tournamentId: id, tournament, games, start: starts[0] ?? null })
   }
   targets.sort((a, b) => (a.start ?? '99').localeCompare(b.start ?? '99'))
   if (targets.length === 0) return { type: 'team', url: `/practice/schedule?mode=team&date=${date}` }
@@ -272,15 +279,19 @@ export function maxConcurrent(counts) {
   return { max, hour }
 }
 
-// ある1時間枠についての、選手の状態: 参加可能 / 参加不可(その日は入力済みでこの枠は不可) / 未入力
-export function playersAtHour(roster, masksByPlayer, hour) {
+
+// その日の参加可能状況(チーム全体の日付単位の表示)。
+//   available: その日に一部でも参加可能な時間帯を登録している選手(終日OKを含む)
+//   unavailable: 終日NG(参加可能な時間帯がない回答)
+//   unset: 未回答
+export function playersOnDay(roster, masksByPlayer) {
   const available = []
   const unavailable = []
   const unset = []
   for (const p of roster) {
     const mask = masksByPlayer.get(p.id)
     if (mask == null) unset.push(p)
-    else if (hasHour(mask, hour)) available.push(p)
+    else if (mask !== 0) available.push(p)
     else unavailable.push(p)
   }
   return { available, unavailable, unset }

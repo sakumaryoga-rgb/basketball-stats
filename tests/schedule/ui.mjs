@@ -60,7 +60,7 @@ try {
   meGeo = { e1: await geo(e1), e2: await geo(e2) }
   check('1(予定). 重なる2つの予定は、列の幅を2等分した大きさで表示する(つぶれない)', meGeo.e1.width >= meGeo.e1.col / 2 - 3 && meGeo.e2.width >= meGeo.e2.col / 2 - 3, meGeo)
   check('2. 練習予定は練習(親)単位で同じ色・「練習」と表示する(スクリメージ・シューティングの区分はない)', (await e1.evaluate((el) => getComputedStyle(el).backgroundColor)) === (await e2.evaluate((el) => getComputedStyle(el).backgroundColor)) && (await e1.textContent()).includes('練習'))
-  check('2. 時刻未定の予定も日付の下に表示する', await page.getByRole('button', { name: /時間未定の練習予定/ }).isVisible())
+  check('2. 時刻未定の予定も日付の下に表示する', await page.getByRole('button', { name: /終日の予定/ }).isVisible())
 
   // ===== 2+3. 予定のタップ → 既存の出欠入力画面、メンバーの切り替え =====
   const masksBeforeEventTap = JSON.stringify((await state()).masks)

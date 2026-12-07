@@ -47,10 +47,11 @@ function heatClass(count, total) {
 // mode='me': 選択中のメンバーの参加可能時間帯を、2時間ごとのブロックをタップ・なぞって選択・解除する。
 //   入力の判定は useGridInput(指の座標から押したブロックを計算し、ブラウザの click の補正・二重発火を使わない)。
 //   終日ボタンは 未回答 → 終日OK → 終日NG → 未回答 の順に切り替える。
-// mode='team': 1時間ごとの参加可能人数をヒートマップで表示し、タップした枠の内訳を下に表示する。
+// mode='team': 1時間ごとの参加可能人数をヒートマップで表示する。選択は日付単位(日付の見出し・その日の時間帯のどこをタップしてもその日を選ぶ)。
+//   選んだ日(selectedDate)は、見出しと時間帯の列全体を薄い赤(focusDate と同じ bg-primary/10)で示す。ヒートマップの色はそのまま。
 // 練習予定は開始〜終了の時間帯を塗りつぶしたブロックで重ね(自分の予定・チーム全体で同じ表示)、タップすると出欠を入力する画面を開く。
 // 予定と重なる時間帯の参加可能時間は、日付をタップして開く1日分の入力画面で入力する。
-// 時刻未定の予定は日付の下に表示する
+// 時刻が未設定(開始・終了とも空)の予定は終日の予定として、日付の見出しの下に表示する
 export function WeekGrid({
   dates,
   mode,
@@ -61,10 +62,10 @@ export function WeekGrid({
   allDayCountByDate, // Map(date -> number) 終日参加可能の人数(チーム全体)
   rosterSize,
   events,
-  selected, // { date, hour } チーム表示で選んだ枠
+  selectedDate, // チーム表示で選んでいる日(1日だけ)
   onToggleBlock, // (date, block) 自分の入力: 2時間ブロックの切り替え(タップ)
   onPaintBlock, // (date, block, on) 自分の入力: なぞる操作で選択(on)・解除(off)
-  onSelectCell, // (date, hour) チーム表示: 枠の選択
+  onSelectCell, // (date) チーム表示: 日付の選択(時間帯のセルをタップしたとき)
   onDayAllDay, // (date) 終日ボタン(未回答 → 終日OK → 終日NG → 未回答)
   onDayHeader, // (date) 日付見出しのタップ
   onEventClick, // (eventId) 練習予定のタップ
@@ -124,12 +125,17 @@ export function WeekGrid({
           const untimed = dayEvents.filter((e) => !eventMinuteSpan(e))
           const allDayCount = allDayCountByDate?.get(date) ?? 0
           return (
-            <div key={date} className={cn('flex min-w-0 flex-1 flex-col items-center gap-0.5 px-0.5 pt-1 pb-1', date === focusDate && 'bg-primary/10')}>
+            <div
+              key={date}
+              className={cn('flex min-w-0 flex-1 flex-col items-center gap-0.5 px-0.5 pt-1 pb-1', (date === focusDate || (!isMe && date === selectedDate)) && 'bg-primary/10')}
+              data-selected={(!isMe && date === selectedDate) || undefined}
+            >
               <button
                 type="button"
                 data-day-header
                 onClick={() => onDayHeader(date)}
                 aria-label={`${d.getMonth() + 1}月${d.getDate()}日(${DAY_LABELS[wd]})`}
+                aria-pressed={!isMe ? date === selectedDate : undefined}
                 className="press flex w-full flex-col items-center rounded-lg py-0.5 leading-none"
               >
                 <span className={cn('text-[10px] font-bold', wd === 0 ? 'text-red-600' : wd === 6 ? 'text-blue-600' : 'text-muted-foreground')}>{DAY_LABELS[wd]}</span>
@@ -180,7 +186,7 @@ export function WeekGrid({
                   type="button"
                   data-event-block
                   onClick={() => onEventClick(e.id)}
-                  aria-label={`${eventStyle(e).label} 時間未定の練習予定。タップで出欠を入力`}
+                  aria-label={`${eventStyle(e).label} 終日の予定。タップで出欠を入力`}
                   className={cn('press w-full truncate rounded px-0.5 text-[9px] font-bold leading-4', eventStyle(e).pill)}
                 >
                   {eventStyle(e).label}
@@ -216,6 +222,7 @@ export function WeekGrid({
               className={cn(
                 'relative min-w-0 flex-1 border-r last:border-r-0',
                 date === focusDate && 'bg-primary/5',
+                !isMe && date === selectedDate && 'bg-primary/10',
                 isMe && status === DAY_STATUS.unavailable && 'bg-destructive/10',
                 isMe && !canEdit(date) && 'bg-muted/60'
               )}
@@ -248,21 +255,18 @@ export function WeekGrid({
                   })
                 : HOURS.map((h) => {
                     const count = counts[h] ?? 0
-                    const isSelected = selected?.date === date && selected?.hour === h
                     return (
                       <button
                         key={h}
                         type="button"
-                        aria-label={`${date} ${h}:00〜${h + 1}:00 参加可能${count}人`}
-                        aria-pressed={isSelected}
+                        aria-label={`${date} ${h}:00〜${h + 1}:00 参加可能${count}人(タップでこの日を選択)`}
                         style={{ height: ROW_H }}
-                        onClick={() => onSelectCell(date, h)}
+                        onClick={() => onSelectCell(date)}
                         className={cn(
                           'relative flex w-full items-center justify-center border-b border-border/50 font-bold tabular-nums leading-none',
                           h % BLOCK_HOURS === 1 && 'border-border',
                           count >= 100 ? 'text-[8px]' : 'text-[10px]',
-                          heatClass(count, rosterSize),
-                          isSelected && 'ring-2 ring-inset ring-secondary'
+                          heatClass(count, rosterSize)
                         )}
                       >
                         {count > 0 ? count : null}

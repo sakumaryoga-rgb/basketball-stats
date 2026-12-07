@@ -12,6 +12,7 @@ import { LineupEditor } from '@/components/fun/LineupEditor'
 import { GuestDraftField } from '@/components/fun/GuestDraftField'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
 import { detectScheduleBackend, updatePracticeEvent } from '@/lib/scheduleApi'
 import { todayStr, validateTimes } from '@/lib/schedule'
 
@@ -22,14 +23,7 @@ function DatePlaceFields({ idPrefix, value, onChange }) {
       <SetupField id={`${idPrefix}-date`} label="開催日">
         <Input id={`${idPrefix}-date`} type="date" required value={value.date} onChange={(e) => onChange({ ...value, date: e.target.value })} className="h-11 rounded-xl text-base" />
       </SetupField>
-      <div className="grid grid-cols-2 gap-2">
-        <SetupField id={`${idPrefix}-start`} label="開始 (任意)">
-          <Input id={`${idPrefix}-start`} type="time" step={900} value={value.start} onChange={(e) => onChange({ ...value, start: e.target.value })} className="h-11 rounded-xl text-base" />
-        </SetupField>
-        <SetupField id={`${idPrefix}-end`} label="終了 (任意)">
-          <Input id={`${idPrefix}-end`} type="time" step={900} value={value.end} onChange={(e) => onChange({ ...value, end: e.target.value })} className="h-11 rounded-xl text-base" />
-        </SetupField>
-      </div>
+      <TimeRangeFields idPrefix={idPrefix} value={value} onChange={(t) => onChange({ ...value, start: t.start, end: t.end })} />
       <SetupField id={`${idPrefix}-location`} label="場所">
         <Input id={`${idPrefix}-location`} value={value.location} onChange={(e) => onChange({ ...value, location: e.target.value })} placeholder="任意" className="h-11 rounded-xl text-base" />
       </SetupField>

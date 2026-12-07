@@ -190,8 +190,9 @@ try {
   await c.getByRole('dialog').filter({ hasText: 'スケジュールを提出しました' }).waitFor({ timeout: 15000 })
   if (SHOTS) await c.screenshot({ path: `${SHOTS}/app-submitted.png` })
   check('通常画面: 提出で1回だけ保存し、完了のポップアップ', ctl.writes.length === 1 && (await dbMask(D1, P2)) === (bits(18, 19) | bits(12, 13, 14, 15)), [ctl.writes, await dbMask(D1, P2)])
-  await c.getByRole('button', { name: '閉じる' }).tap(); await sleep(400)
-  check('通常画面: 閉じた後も保存した内容を表示し、未提出なし', (await isOn(c, D1, 6)) && (await isOn(c, D1, 7)) && (await c.getByTestId('submit-status').textContent()).includes('提出済み'))
+  await c.getByRole('button', { name: '自動的に戻らない場合はこちらをタップ' }).tap()
+  await c.waitForURL((u) => new URL(u).pathname === '/practice', { timeout: 10000 })
+  check('通常画面: 完了のポップアップの「こちら」で、所属チームのPRACTICEタブへ戻る', new URL(c.url()).pathname === '/practice')
 } catch (e) {
   check('操作が最後まで完了する', false, String(e?.message ?? e).slice(0, 500))
 } finally {

@@ -59,7 +59,10 @@ const masks = new Map(many.map((id) => [id, S.FULL_MASK]))
 const counts = S.hourCounts(masks, many)
 check('同じ時間帯の参加可能人数に上限がない(150人全員を数える)', counts.every((c) => c === 150) && S.maxConcurrent(counts).max === 150, counts.slice(0, 3))
 const roster = many.map((id) => ({ id }))
-check('時間帯の内訳も全員を返す', S.playersAtHour(roster, masks, 18).available.length === 150)
+check('日付単位の内訳も全員を返す', S.playersOnDay(roster, masks).available.length === 150)
+const dayMasks = new Map([['a', bits(18)], ['b', 0], ['c', S.FULL_MASK]])
+const onDay = S.playersOnDay([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }], dayMasks)
+check('日付単位: 一部でも参加可能な時間がある選手は参加可能、終日NGは参加不可、未回答は未回答', onDay.available.map((p) => p.id).join() === 'a,c' && onDay.unavailable.map((p) => p.id).join() === 'b' && onDay.unset.map((p) => p.id).join() === 'd', onDay)
 
 // --- 4. 終日参加可能は各時間帯の人数に含まれる ---
 const mixed = new Map([['x', S.FULL_MASK], ['y', bits(18, 19)], ['z', 0]])
