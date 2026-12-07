@@ -72,7 +72,7 @@ export function ProUpgrade({ teamId }) {
         ここでのお申し込み・お支払いはできません。
       </p>
 
-      {pro.loaded && !pro.active && <ProRequestPanel teamId={teamId} />}
+      {pro.loaded && !pro.active && <ProRequestPanel teamId={teamId} readOnly={pro.previewReadOnly} />}
 
       <Link to="/practice" className="text-center text-xs text-muted-foreground underline">
         PRACTICEに戻る

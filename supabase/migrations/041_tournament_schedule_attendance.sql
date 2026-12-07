@@ -27,6 +27,14 @@
 --   ・追加の列はすべて null 可・既定値なし。古いバージョンのアプリ(列を送らない)からの大会の作成・変更はそのまま動く
 --   ・既存の出欠の行・主キー・列は変わらない(生成列の追加のみ)
 --
+-- 安全のための確認(どれかが想定と違えば、何も変更せずに中断する)
+--   ・040 が適用済みで、041 がまだ適用されていない(041 の列・関数がない。二重の適用はしない)
+--   ・置き換える CHECK 制約が 040 の名前・定義のまま(event_attendance_event_kind_check / schedule_shares_event_scope_check)。
+--     ほかに event_kind・event_scope を含む CHECK 制約がない(外すのはこの2つだけ。名前で指定する)
+--   ・置き換える関数が 040 のシグネチャで存在し、出欠の RLS(プロ版 = schedule の利用権限)が 040 のまま
+--   ・既存の共有リンクの event_scope が 1・2 だけ
+-- ロック: 変更する3つのテーブルを、最初に 大会 → 出欠 → 共有リンク の順で取得する(切り戻しSQLと同じ順序。デッドロックを避ける)。
+--   列の追加に必要な強いロックを最初に取るため、途中でロックを強める必要がない。5秒以内に取れなければ中断する(何も変更されない)
 -- 全体を1つのトランザクションで実行する。途中で失敗した場合は何も変更されない。
 
 begin;
@@ -35,8 +43,72 @@ set local lock_timeout = '5s';
 
 do $$
 begin
-  if to_regclass('public.event_attendance') is null or to_regclass('public.practice_sessions') is null then
+  if to_regclass('public.event_attendance') is null or to_regclass('public.practice_sessions') is null
+     or to_regclass('public.schedule_shares') is null then
     raise exception '先に 040_practice_sessions.sql を適用してください';
+  end if;
+end;
+$$;
+
+lock table public.tournaments, public.event_attendance, public.schedule_shares in access exclusive mode;
+
+do $$
+declare
+  v_missing text;
+begin
+  -- 041 が適用済み(または一部だけ残っている)なら中断する
+  if exists (select 1 from information_schema.columns where table_schema = 'public'
+              and ((table_name = 'tournaments' and column_name in ('start_time', 'end_time'))
+                or (table_name = 'event_attendance' and column_name = 'tournament_id')
+                or (table_name = 'schedule_shares' and column_name = 'tournament_ids')))
+     or to_regprocedure('app_private.tournament_key(public.tournaments)') is not null
+     or exists (select 1 from pg_constraint where conname = 'tournaments_time_order') then
+    raise exception '041 はすでに適用されているか、041 の一部が残っています。適用状況の確認SQL(041_042_applied_status.sql)で状態を確かめてください';
+  end if;
+  -- 置き換える CHECK 制約が 040 のまま
+  if (select pg_get_constraintdef(c.oid) from pg_constraint c
+       where c.conrelid = 'public.event_attendance'::regclass and c.conname = 'event_attendance_event_kind_check')
+     is distinct from 'CHECK ((event_kind = ANY (ARRAY[''practice''::text, ''official''::text])))' then
+    raise exception 'event_attendance_event_kind_check が 040 の定義と違うため中断します';
+  end if;
+  if (select pg_get_constraintdef(c.oid) from pg_constraint c
+       where c.conrelid = 'public.schedule_shares'::regclass and c.conname = 'schedule_shares_event_scope_check')
+     is distinct from 'CHECK ((event_scope = ANY (ARRAY[1, 2])))' then
+    raise exception 'schedule_shares_event_scope_check が 040 の定義と違うため中断します';
+  end if;
+  if exists (select 1 from pg_constraint c where c.conrelid = 'public.event_attendance'::regclass and c.contype = 'c'
+              and c.conname <> 'event_attendance_event_kind_check' and pg_get_constraintdef(c.oid) ilike '%event_kind%')
+     or exists (select 1 from pg_constraint c where c.conrelid = 'public.schedule_shares'::regclass and c.contype = 'c'
+              and c.conname <> 'schedule_shares_event_scope_check' and pg_get_constraintdef(c.oid) ilike '%event_scope%') then
+    raise exception 'event_kind・event_scope を含む想定外の CHECK 制約があるため中断します';
+  end if;
+  -- 置き換える関数・使う関数が 040 のシグネチャで存在する
+  select string_agg(f, ', ') into v_missing
+    from unnest(array[
+      'public.is_team_member(uuid)',
+      'app_private.event_belongs_to_team(uuid, text, uuid)',
+      'app_private.event_attendance_validate()',
+      'app_private.practice_session_key(public.practice_sessions)',
+      'app_private.schedule_key_of(public.games)',
+      'app_private.schedule_retention_cutoff(date)',
+      'app_private.count_expired_schedule_data(date)',
+      'app_private.purge_expired_schedule_data(date, text)',
+      'app_private.schedule_share_open(text)',
+      'app_private.schedule_share_events(public.schedule_shares)',
+      'public.create_schedule_share(uuid, text[], date, date, uuid[], text, date)',
+      'public.get_shared_schedule(text, uuid)',
+      'public.save_shared_attendance(text, uuid, uuid, text, text)'
+    ]) f
+   where to_regprocedure(f) is null;
+  if v_missing is not null then
+    raise exception '040 の関数が見つかりません(%)。040 の適用状況を確かめてください', v_missing;
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'event_attendance'
+                  and policyname = 'schedule feature required' and permissive = 'RESTRICTIVE') then
+    raise exception '出欠の RLS(schedule feature required)が 040 のままではないため中断します';
+  end if;
+  if exists (select 1 from public.schedule_shares where event_scope not in (1, 2)) then
+    raise exception '想定外の event_scope の共有リンクがあるため中断します';
   end if;
 end;
 $$;
@@ -44,32 +116,20 @@ $$;
 -- ---------------------------------------------------------------------------
 -- 1. 大会の開始・終了時刻
 -- ---------------------------------------------------------------------------
-alter table public.tournaments add column if not exists start_time time;
-alter table public.tournaments add column if not exists end_time time;
-alter table public.tournaments drop constraint if exists tournaments_time_order;
+alter table public.tournaments add column start_time time;
+alter table public.tournaments add column end_time time;
 alter table public.tournaments add constraint tournaments_time_order
   check (start_time is null or end_time is null or end_time > start_time);
 
 -- ---------------------------------------------------------------------------
 -- 2. 大会単位の出欠
 -- ---------------------------------------------------------------------------
--- event_kind の制約を置き換える(040 で列に付けた check の名前は自動のため、定義から探して外す)
-do $$
-declare r record;
-begin
-  for r in
-    select c.conname from pg_constraint c
-     where c.conrelid = 'public.event_attendance'::regclass and c.contype = 'c'
-       and pg_get_constraintdef(c.oid) ilike '%event_kind%'
-  loop
-    execute format('alter table public.event_attendance drop constraint %I', r.conname);
-  end loop;
-end;
-$$;
+-- event_kind の制約を置き換える(040 の制約を名前で指定して外す。定義は最初の確認で 040 のままであることを確かめている)
+alter table public.event_attendance drop constraint event_attendance_event_kind_check;
 alter table public.event_attendance add constraint event_attendance_event_kind_check
   check (event_kind in ('practice', 'official', 'tournament'));
 
-alter table public.event_attendance add column if not exists tournament_id uuid
+alter table public.event_attendance add column tournament_id uuid
   generated always as (case when event_kind = 'tournament' then event_id end) stored
   references public.tournaments(id) on delete cascade;
 create index if not exists idx_event_attendance_tournament on public.event_attendance(tournament_id) where tournament_id is not null;
@@ -213,20 +273,9 @@ revoke all on function app_private.purge_expired_schedule_data(date, text) from 
 --   event_scope = 3(041 以降に発行): 練習・公式戦・大会。tournament_ids = 選んだ大会のID。3つの列がすべて null なら期間内のすべて
 -- トークンの検証・有効期限・無効化・緊急停止・呼び出し回数の上限(schedule_share_open)、選んだ選手1人分だけを返すこと、
 -- schedule_key の照合、保存期間の確認は 040 と同じ。共有リンクから見えるのは、そのリンクの対象期間・対象の予定だけ
-alter table public.schedule_shares add column if not exists tournament_ids uuid[]
+alter table public.schedule_shares add column tournament_ids uuid[]
   check (tournament_ids is null or cardinality(tournament_ids) between 1 and 100);
-do $$
-declare r record;
-begin
-  for r in
-    select c.conname from pg_constraint c
-     where c.conrelid = 'public.schedule_shares'::regclass and c.contype = 'c'
-       and pg_get_constraintdef(c.oid) ilike '%event_scope%'
-  loop
-    execute format('alter table public.schedule_shares drop constraint %I', r.conname);
-  end loop;
-end;
-$$;
+alter table public.schedule_shares drop constraint schedule_shares_event_scope_check;
 alter table public.schedule_shares add constraint schedule_shares_event_scope_check check (event_scope in (1, 2, 3));
 alter table public.schedule_shares alter column event_scope set default 3;
 

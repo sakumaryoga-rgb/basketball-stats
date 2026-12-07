@@ -1,5 +1,6 @@
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
+import { isPreviewReadOnly } from '@/lib/deployEnv'
 
 // プロ版の利用権限。既存の有料機能の基盤(037: 有料契約・無料開放 team_feature_grants・get_team_entitlements)の
 // 「スケジュール調整・出欠管理」(schedule)の利用権限をプロ版の権限として使う(新しい課金判定は作らない)。
@@ -20,5 +21,7 @@ export function useProPlan(teamId) {
     source: feature?.source ?? null, // 'subscription' | 'developer' | 'complimentary' | null
     feature,
     backend,
+    // Previewでの書き込み制限(SCHEDULEと同じ判定。開発・テスト専用チーム以外は、開放リクエストなどの書き込みをしない)
+    previewReadOnly: isPreviewReadOnly(backend, feature),
   }
 }

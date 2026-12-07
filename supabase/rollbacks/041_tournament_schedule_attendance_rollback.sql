@@ -1,24 +1,63 @@
--- 041_tournament_schedule_attendance.sql の切り戻し(041 の適用前の状態に戻す)
+-- 041_tournament_schedule_attendance.sql の完全な切り戻し(データの削除を伴う。041 の適用前の状態に戻す)
 --
--- 失われるデータ(実行前に件数を確認し、必要なら控える):
+-- ※ 通常の障害対応では、このSQLではなく「緊急対応(データを保持)」の手順を使う(041_042_緊急対応手順.txt)。
+--    041 を適用したまま、アプリの切り戻し・共有リンクの緊急停止で対応でき、旧バージョンのアプリもそのまま動く。
+--
+-- 失われるデータ(実行前に 041_042_rollback_counts.sql・041_rollback_share_changes.sql で件数・一覧を確認する):
 --   ・大会単位の出欠(event_attendance の event_kind = 'tournament' の行)… 削除する
 --   ・大会の開始・終了時刻(tournaments.start_time / end_time)… 列ごと削除する
 --   ・041 以降に発行した共有リンク(event_scope = 3)の大会の指定(tournament_ids)… 列ごと削除する
+-- 新しいデータの削除の防止:
+--   上のデータ、または 041 以降に発行した共有リンクが1件でもある場合は、既定では何も変更せずに中断する。
+--   削除を承認する場合だけ、下の v_approve を 'DELETE-041-DATA' に書き換えて実行する(承認なしに新しいデータを削除しない)
 -- 共有リンクの公開範囲を広げないための扱い:
---   ・大会だけを選んで発行したリンク(練習・公式戦の指定がない)は無効化する(列を消すと「期間内のすべて」の扱いになるため)
+--   ・大会だけを選んで発行したリンク(練習・公式戦の指定がない)は必ず無効化する(列を消すと「期間内のすべて」の扱いになるため)
 --   ・そのほかの 041 以降のリンクは event_scope = 2(練習・公式戦だけ)に戻す(対象は狭くなるだけで、広がらない)
--- 変わらないもの: 練習・公式戦の出欠、大会・試合・スタッツのそのほかの列
--- 関数は 040 の定義に戻す(シグネチャ・権限は同じ)。全体を1つのトランザクションで実行する
+-- 同時実行への対策:
+--   最初に 大会 → 出欠 → 共有リンク の順(適用SQLと同じ順序)で強いロックを取得し、切り戻しの間は共有リンクの発行・変更・
+--   出欠の回答・大会の変更を待たせる。無効化の対象の確認から列の削除までを同じロックの中で行うため、途中で大会だけのリンクが
+--   発行されることはない。5秒以内にロックを取れなければ中断する(何も変更されない)
+-- 変わらないもの: 練習・公式戦の出欠、大会・試合・スタッツのそのほかの列、041 より前の共有リンク
+-- 関数は 040 の定義に戻す(シグネチャ・実行権限は同じ。共有リンクの緊急停止中の状態も変わらない)。全体を1つのトランザクションで実行する
 
 begin;
 
 set local lock_timeout = '5s';
 
 do $$
-declare v_count bigint;
 begin
-  select count(*) into v_count from public.event_attendance where event_kind = 'tournament';
-  raise notice '削除する大会単位の出欠: % 件', v_count;
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'tournament_ids')
+     or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'tournament_id')
+     or not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'tournaments' and column_name = 'start_time') then
+    raise exception '041 が適用されていない(または一部だけの)状態のため中断します。適用状況の確認SQL(041_042_applied_status.sql)で状態を確かめてください';
+  end if;
+end;
+$$;
+
+lock table public.tournaments, public.event_attendance, public.schedule_shares in access exclusive mode;
+
+-- 削除・変更の対象の件数を確かめ、承認なしに新しいデータを削除しない
+do $$
+declare
+  v_approve text := 'NO';   -- ← 削除を承認する場合だけ 'DELETE-041-DATA' に書き換える
+  v_attendance bigint;
+  v_times bigint;
+  v_share_tournaments bigint;
+  v_scope3 bigint;
+  v_revoke bigint;
+begin
+  select count(*) into v_attendance from public.event_attendance where event_kind = 'tournament';
+  select count(*) into v_times from public.tournaments where start_time is not null or end_time is not null;
+  select count(*) into v_share_tournaments from public.schedule_shares where tournament_ids is not null;
+  select count(*) into v_scope3 from public.schedule_shares where event_scope = 3;
+  select count(*) into v_revoke from public.schedule_shares
+   where event_scope = 3 and tournament_ids is not null and event_ids is null and official_game_ids is null and revoked_at is null;
+  raise notice '大会単位の出欠: % 件 / 時刻のある大会: % 件 / 大会を指定した共有リンク: % 件 / 041 以降の共有リンク: % 件(うち無効化する大会だけのリンク: % 件)',
+    v_attendance, v_times, v_share_tournaments, v_scope3, v_revoke;
+  if (v_attendance + v_times + v_share_tournaments + v_scope3) > 0 and v_approve <> 'DELETE-041-DATA' then
+    raise exception '041 の新しいデータがあるため中断しました(何も変更していません)。大会単位の出欠 % 件、時刻のある大会 % 件、大会を指定した共有リンク % 件、041 以降の共有リンク % 件。削除する場合は v_approve を承認の値に書き換えてください',
+      v_attendance, v_times, v_share_tournaments, v_scope3;
+  end if;
 end;
 $$;
 

@@ -60,7 +60,11 @@ check '確認SQL: 適用前は applied_041 = false、applied_042 = false' "$($T 
 
 
 # ===== 041 =====
+INTEGRITY_BEFORE_041=$($T -f supabase/checks/041_042_integrity_snapshot.sql)
 $P -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -v NOTICE
+check '041 適用直後: 既存データの整合性確認SQL(全テーブルの件数・全列のハッシュ)が適用前と同じ' "$($T -f supabase/checks/041_042_integrity_snapshot.sql)" "$INTEGRITY_BEFORE_041"
+check '041 適用直後: 新しいデータがない(時刻のある大会・大会の出欠・041 以降の共有リンク・大会を指定した共有リンクが 0)' "$($T -f supabase/checks/041_postcheck.sql | cut -d'|' -f5,8,18,19)" '0|0|0|0'
+check '041: 二重に適用しようとすると、何も変更せずに中断する' "$($T -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -o 'すでに適用されている' | head -1)|$($T -f supabase/checks/041_042_integrity_snapshot.sql | md5)" "すでに適用されている|$(echo "$INTEGRITY_BEFORE_041" | md5)"
 check '041: 既存の出欠(練習・公式戦)は変わらない' "$(snap_att)" "$ATT0"
 check '041: 既存の大会の値は変わらない(追加した時刻は空)' "$(snap_tour)|$($T -c "select count(*) from tournaments where start_time is not null or end_time is not null")" "$TOUR0|0"
 check '041: 大会の時刻は任意(開始だけ・両方・解除して未設定)' "$($T -c "update tournaments set start_time = '10:00' where id = '$TA2'; update tournaments set end_time = '12:00' where id = '$TA2'; update tournaments set start_time = null, end_time = null where id = '$TA2'; select coalesce(start_time::text, 'null') || coalesce(end_time::text, 'null') from tournaments where id = '$TA2'")" 'nullnull'
@@ -116,7 +120,11 @@ check '共有: 関数の実行権限は 040 と同じ(anon は閲覧・保存だ
 check '041: postcheck が実行できる' "$($T -f supabase/checks/041_postcheck.sql >/dev/null 2>&1 && echo ok)" 'ok'
 
 # ===== 042 =====
+INTEGRITY_BEFORE_042=$($T -f supabase/checks/041_042_integrity_snapshot.sql)
 $P -f supabase/migrations/042_pro_unlock_requests.sql 2>&1 | grep -v NOTICE
+check '042 適用直後: 既存データの整合性確認SQLが適用前と同じ(無料開放・契約・有料機能の設定・チーム属性を含む)' "$($T -f supabase/checks/041_042_integrity_snapshot.sql)" "$INTEGRITY_BEFORE_042"
+check '042 適用直後: 開放リクエストは 0 件' "$($T -c "select count(*) from pro_unlock_requests")" '0'
+check '042: 二重に適用しようとすると中断する' "$($T -f supabase/migrations/042_pro_unlock_requests.sql 2>&1 | grep -o 'すでに適用されている' | head -1)" 'すでに適用されている'
 check '042: メンバーはリクエストできる(新規)' "$(as_user $UA "select created from request_pro_unlock('$A')")" 't'
 FIRST=$($T -c "select requested_at from pro_unlock_requests where team_id = '$A'")
 check '042: 連打しても1件のまま(2回目は新規ではなく、最初の日時を返す)' "$(as_user $UA "select created::text || '|' || (requested_at = '$FIRST'::timestamptz)::text from request_pro_unlock('$A')")|$($T -c "select count(*) from pro_unlock_requests where team_id = '$A'")" 'false|true|1'
@@ -133,29 +141,84 @@ check '042: リクエストしてもプロ版の利用権限は変わらない' 
 check '042: 管理状態の既定は requested、保存するのはチームID・日時・状態だけ' "$($T -c "select status from pro_unlock_requests where team_id = '$A'")|$($T -c "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_name = 'pro_unlock_requests'")" 'requested|team_id,requested_at,status,updated_at'
 check '042: postcheck が実行できる' "$($T -f supabase/checks/042_postcheck.sql >/dev/null 2>&1 && echo ok)" 'ok'
 
-# 適用直後(テストでの変更の前)の整合性は、別のデータベースで確かめる(下の「適用直後の整合性」)
-check '確認SQL: 権限の確認(RLS・関数の実行権限)が期待どおり' "$($T -f supabase/checks/041_042_permissions_check.sql)" 't|5|t|t|t|create_schedule_share:0100 get_shared_schedule:1100 save_shared_attendance:1100|t|t|t|request:0100 status:0100'
+# ===== 042 の実行権限(実際の ACL)=====
+fn_grantees() { $T -c "select coalesce(string_agg(case when e.grantee = 0 then 'PUBLIC' else pg_get_userbyid(e.grantee) end, ',' order by case when e.grantee = 0 then 'PUBLIC' else pg_get_userbyid(e.grantee) end), '') from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e where p.oid = '$1'::regprocedure and e.privilege_type = 'EXECUTE'"; }
+check '042 ACL: request_pro_unlock の実行権限は所有者と authenticated だけ(PUBLIC・anon・service_role なし)' "$(fn_grantees 'public.request_pro_unlock(uuid)')" 'authenticated,postgres'
+check '042 ACL: get_pro_unlock_request の実行権限は所有者と authenticated だけ' "$(fn_grantees 'public.get_pro_unlock_request(uuid)')" 'authenticated,postgres'
+check '042 ACL: service_role は関数を実行できない(実際に呼んで拒否される)' "$($T -c "set role service_role; select * from request_pro_unlock('$A')" 2>&1 | grep -o 'permission denied' | head -1)|$($T -c "set role service_role; select * from get_pro_unlock_request('$A')" 2>&1 | grep -o 'permission denied' | head -1)" 'permission denied|permission denied'
+check '042 ACL: SECURITY DEFINER・search_path 固定' "$($T -c "select bool_and(prosecdef and proconfig @> array['search_path=\"\"']) from pg_proc where oid in ('public.request_pro_unlock(uuid)'::regprocedure, 'public.get_pro_unlock_request(uuid)'::regprocedure)")" 't'
+check '確認SQL: 042_postcheck の実行権限の項目が、実際の権限どおり(PUBLIC・anon・service_role なし、authenticated あり)' "$($T -f supabase/checks/042_postcheck.sql | cut -d'|' -f4-14)" 't|t|f|f|f|t|f|f|f|t|t'
+check '確認SQL: 権限の確認(RLS・共有リンク・内部関数・開放リクエスト)が実際の権限どおり' "$($T -f supabase/checks/041_042_permissions_check.sql)" 't|5|t|t|t|create_schedule_share:0010 get_shared_schedule:0110 save_shared_attendance:0110|count_expired_schedule_data:0000 event_belongs_to_team:0000 purge_expired_schedule_data:0000 schedule_share_events:0000 tournament_key:0000|t|anon:0000 authenticated:0000|get_pro_unlock_request:0010 request_pro_unlock:0010|get_pro_unlock_request=authenticated request_pro_unlock=authenticated|t'
 check '確認SQL: 保存期間の確認(大会を含む・大会/試合/練習/スタッツは削除しない・ジョブなし)' "$($T -f supabase/checks/041_retention_check.sql | cut -d'|' -f2-4,9)" 't|t|t|'
 check '確認SQL: 適用状況(041・042 とも適用済み)' "$($T -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1-11)" 't|t|2|t|t|3|t|t|t|t|t'
 
-# ===== ロールバック =====
+# ===== 緊急対応(データを保持): 開放リクエストの受付の停止・再開 =====
+REQ_BEFORE=$($T -c "select count(*) from pro_unlock_requests")
+$P -f supabase/ops/042_disable_pro_requests.sql >/dev/null 2>&1
+check '緊急対応: 開放リクエストの受付を止めると、メンバーもリクエストできない(データは残る・状態の取得はできる)' "$(as_user $UB "select * from request_pro_unlock('$B')" | grep -o 'permission denied' | head -1)|$($T -c "select count(*) from pro_unlock_requests")|$(as_user $UA "select count(*) from get_pro_unlock_request('$A')")" "permission denied|$REQ_BEFORE|1"
+check '緊急対応: 停止中の権限の確認(request_pro_unlock:0000)' "$($T -f supabase/checks/041_042_permissions_check.sql | cut -d'|' -f10)" 'get_pro_unlock_request:0010 request_pro_unlock:0000'
+$P -f supabase/ops/042_enable_pro_requests.sql >/dev/null 2>&1
+check '緊急対応: 再開すると元の権限(authenticated だけ)に戻る' "$(fn_grantees 'public.request_pro_unlock(uuid)')|$(as_user $UB "select created from request_pro_unlock('$B')")" 'authenticated,postgres|f'
+
+# ===== 完全な切り戻し(データの削除を伴う): 承認なしでは新しいデータを削除しない =====
+TMPD=$(mktemp -d)
+python3 - "$TMPD" <<'PY'
+import sys
+d=sys.argv[1]
+r41=open('supabase/rollbacks/041_tournament_schedule_attendance_rollback.sql',encoding='utf-8').read()
+r42=open('supabase/rollbacks/042_pro_unlock_requests_rollback.sql',encoding='utf-8').read()
+a41=r41.replace("v_approve text := 'NO';","v_approve text := 'DELETE-041-DATA';",1)
+a42=r42.replace("v_approve text := 'NO';","v_approve text := 'DELETE-042-DATA';",1)
+assert a41!=r41 and a42!=r42
+open(f'{d}/041_approved.sql','w',encoding='utf-8').write(a41)
+open(f'{d}/042_approved.sql','w',encoding='utf-8').write(a42)
+i=a41.rindex('commit;')
+open(f'{d}/041_approved_slow.sql','w',encoding='utf-8').write(a41[:i]+'select pg_sleep(3);\n'+a41[i:])
+PY
+SNAP_ALL() { $T -c "select md5(string_agg(x, '|')) from (select (select count(*)::text from event_attendance) x union all select (select count(*)::text from event_attendance where event_kind = 'tournament') union all select (select md5(string_agg(to_jsonb(s)::text, ',' order by s.id)) from schedule_shares s) union all select (select count(*)::text from pro_unlock_requests)) y"; }
+check '切り戻しの事前確認: 削除・変更の件数(大会の出欠・時刻のある大会・大会を指定した共有リンク・041 以降の共有リンク・無効化するリンク・開放リクエスト)' "$($T -f supabase/checks/041_042_rollback_counts.sql)" "$($T -c "select (select count(*) from event_attendance where event_kind = 'tournament') || '|' || (select count(*) from tournaments where start_time is not null or end_time is not null) || '|' || (select count(*) from schedule_shares where tournament_ids is not null) || '|' || (select count(*) from schedule_shares where event_scope = 3) || '|' || (select count(*) from schedule_shares where event_scope = 3 and tournament_ids is not null and event_ids is null and official_game_ids is null and revoked_at is null) || '|' || (select count(*) from pro_unlock_requests)")"
+check '切り戻しの事前確認: 変更される共有リンクの一覧(大会だけのリンクは revoke、ほかは narrow)' "$($T -f supabase/checks/041_rollback_share_changes.sql | awk -F'|' '{print $4 ":" $NF}' | sort | tr '\n' ',')" '大会だけ:revoke,新リンク:narrow,'
+BEFORE_GUARD=$(SNAP_ALL)
+check '完全な切り戻し(042): 開放リクエストがあると、承認なしでは中断する(何も削除しない)' "$($T -f supabase/rollbacks/042_pro_unlock_requests_rollback.sql 2>&1 | grep -o '件あるため中断しました' | head -1)|$($T -c "select to_regclass('public.pro_unlock_requests') is not null")" '件あるため中断しました|t'
+check '完全な切り戻し(041): 新しいデータがあると、承認なしでは中断する(何も削除・変更しない)' "$($T -f supabase/rollbacks/041_tournament_schedule_attendance_rollback.sql 2>&1 | grep -o '新しいデータがあるため中断しました' | head -1)|$($T -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1)" '新しいデータがあるため中断しました|t'
+check '完全な切り戻し: 中断した場合、出欠・共有リンク・リクエストは変わらない' "$(SNAP_ALL)" "$BEFORE_GUARD"
+
+# ===== 共有リンクの発行と切り戻しの同時実行 =====
 OLDLINK=$($T -c "select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from (select id, team_id, token_hash, kinds, start_date, end_date, event_ids, official_game_ids, event_scope, title, deadline, expires_at, revoked_at from schedule_shares where title = '旧リンク') x")
 ATT1=$($T -c "select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.event_kind, x.event_id, x.player_id), '')) from (select team_id, event_kind, event_id, player_id, response, schedule_key, updated_at from event_attendance where event_kind <> 'tournament') x")
-$P -f supabase/rollbacks/042_pro_unlock_requests_rollback.sql 2>&1 | grep -v NOTICE
-check '042 ロールバック: テーブル・関数が無くなる' "$($T -c "select to_regclass('public.pro_unlock_requests') is null and to_regprocedure('public.request_pro_unlock(uuid)') is null")" 't'
-$P -f supabase/rollbacks/041_tournament_schedule_attendance_rollback.sql 2>&1 | grep -v NOTICE
-check '041 ロールバック: 大会の出欠だけを削除し、練習・公式戦の出欠は変わらない' "$(snap_att)|$($T -c "select count(*) from event_attendance where event_kind = 'tournament'" 2>&1 | grep -c ERROR)" "$ATT1|0"
-check '041 ロールバック: 大会の時刻の列・生成列・関数が無くなる' "$($T -c "select count(*) from information_schema.columns where (table_name = 'tournaments' and column_name in ('start_time', 'end_time')) or (table_name = 'event_attendance' and column_name = 'tournament_id')")|$($T -c "select to_regprocedure('app_private.tournament_key(public.tournaments)') is null")" '0|t'
+share_tx() { psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -tA -v ON_ERROR_STOP=1 -c "begin; set local role authenticated; set local request.jwt.claims = '{\"sub\":\"$UA\"}'; select token from create_schedule_share('$A', array['attendance'], current_date, current_date + 6, array['$TA']::uuid[], '$1', null); select pg_sleep($2); $3;" 2>&1; }
+# (1) 発行中のトランザクションがロックを長く持っている → 切り戻しはロックを取れず、5秒で安全に中断する(何も変更しない)
+(share_tx '長い発行' 8 rollback >/dev/null &) ; sleep 1
+OUT=$($T -f $TMPD/041_approved.sql 2>&1)
+check '同時実行(1): 共有リンクの発行中でロックを取れない場合、切り戻しは中断する(041 は適用されたまま)' "$(echo "$OUT" | grep -oE 'lock timeout|canceling statement due to lock timeout' | head -1 | sed 's/.*/lock timeout/')|$($T -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1)|$(SNAP_ALL)" "lock timeout|t|$BEFORE_GUARD"
+sleep 8
+# (2) 切り戻しの実行中に、大会だけのリンクを発行しようとする → 切り戻しが終わるまで待たされ、040 の関数では大会を選べず発行されない
+$P -f $TMPD/042_approved.sql 2>&1 | grep -v NOTICE
+($T -f $TMPD/041_approved_slow.sql > $TMPD/rb1.log 2>&1 &) ; sleep 1
+OUT2=$(share_tx '切り戻し中の発行' 0 commit)
+sleep 3
+check '同時実行(2): 切り戻しの実行中の発行は待たされ、切り戻し後は発行が失敗する(範囲が広がるリンクは作られない)' "$(echo "$OUT2" | grep -q ERROR && echo failed)|$($T -c "select count(*) from schedule_shares where title = '切り戻し中の発行'")|$(grep -c ERROR $TMPD/rb1.log)" 'failed|0|0'
+echo "    (同時実行(2)の発行側のエラー: $(echo "$OUT2" | grep ERROR | head -1 | cut -c1-120))"
+check '041 ロールバック: 大会の出欠だけを削除し、練習・公式戦の出欠は変わらない' "$(snap_att)" "$ATT1"
+check '041 ロールバック: 大会の時刻の列・生成列・共有リンクの大会の指定・関数が無くなる' "$($T -c "select count(*) from information_schema.columns where (table_name = 'tournaments' and column_name in ('start_time', 'end_time')) or (table_name = 'event_attendance' and column_name = 'tournament_id') or (table_name = 'schedule_shares' and column_name = 'tournament_ids')")|$($T -c "select to_regprocedure('app_private.tournament_key(public.tournaments)') is null")" '0|t'
 check '041 ロールバック: 大会だけを選んだリンクは無効化し、ほかの 041 以降のリンクは練習・公式戦だけの範囲(event_scope = 2)に戻す' "$($T -c "select (revoked_at is not null)::text from schedule_shares where title = '大会だけ'")|$($T -c "select string_agg(distinct event_scope::text, ',') from schedule_shares")|$(as_anon "select get_shared_schedule('$NEW_TOKEN')" | kinds_of)" 'true|2|official,practice'
-check '041 ロールバック: 041 の前のリンクは変わらない' "$($T -c "select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from (select id, team_id, token_hash, kinds, start_date, end_date, event_ids, official_game_ids, event_scope, title, deadline, expires_at, revoked_at from schedule_shares where title = '旧リンク') x")" "$(echo -n)$OLDLINK"
+check '041 ロールバック: 041 の前のリンクは変わらない' "$($T -c "select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from (select id, team_id, token_hash, kinds, start_date, end_date, event_ids, official_game_ids, event_scope, title, deadline, expires_at, revoked_at from schedule_shares where title = '旧リンク') x")" "$OLDLINK"
 check '041 ロールバック: 大会の出欠は回答できなくなる(040と同じ)' "$(psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -tA -c "insert into event_attendance(team_id, event_kind, event_id, player_id, response) values ('$A', 'tournament', '$TA', '$PA1', null)" 2>&1 | grep -oE 'event_attendance_event_kind_check|この予定には回答できません' | head -1 | sed 's/.*/rejected/')" 'rejected'
 check '041 ロールバック: 練習の出欠は従来どおり回答できる' "$(as_user $UA "update event_attendance set response = null where event_id = '$SA' returning coalesce(response, 'null')")" 'null'
-# 再適用できる
+# (3) 再適用 → 大会だけのリンクの発行が、切り戻しの開始直後(ロックの取得前)にコミットされる場合も、必ず無効化される
 $P -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -v NOTICE
 $P -f supabase/migrations/042_pro_unlock_requests.sql 2>&1 | grep -v NOTICE
-check 'ロールバック後に 041・042 を再適用できる' "$($T -c "select count(*) from information_schema.columns where table_name = 'tournaments' and column_name in ('start_time', 'end_time')")|$($T -c "select to_regclass('public.pro_unlock_requests') is not null")" '2|t'
+check 'ロールバック後に 041・042 を再適用できる' "$($T -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1-2)" 't|t'
+(share_tx '並行して発行' 3 commit >/dev/null &) ; sleep 1
+OUT3=$($T -f $TMPD/041_approved.sql 2>&1)
+check '同時実行(3): 切り戻しの直前に始まった大会だけのリンクの発行は、そのコミットを待ってから必ず無効化される' "$($T -c "select count(*) from schedule_shares where title = '並行して発行'")|$($T -c "select (revoked_at is not null)::text || event_scope from schedule_shares where title = '並行して発行'")|$(echo "$OUT3" | grep -c ERROR)" '1|true2|0'
+$P -f $TMPD/042_approved.sql 2>&1 | grep -v NOTICE
+$P -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -v NOTICE
+$P -f supabase/migrations/042_pro_unlock_requests.sql 2>&1 | grep -v NOTICE
+check '2回目の切り戻しの後も 041・042 を再適用できる' "$($T -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1-2)" 't|t'
+rm -rf $TMPD
 
-# ===== 適用直後の整合性(既存データが変わらないこと)。同じ初期データの別のデータベースで、適用前後の整合性確認SQLの結果を比べる =====
+# ===== 別のDB: 適用・切り戻しの前後の整合性、新しいデータがない場合の切り戻し、適用の前提の確認 =====
 DB2=${DB}_integrity
 bash tests/db/load_base.sh $DB2 >/dev/null 2>&1
 P2="psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB2 -q -v ON_ERROR_STOP=1"
@@ -165,14 +228,33 @@ $P2 -f tests/db/seed.sql 2>&1 | grep -v NOTICE
 $P2 <<SQL
 insert into tournaments(id, team_id, name, game_date) select gen_random_uuid(), id, '整合性確認の大会', current_date from teams;
 insert into team_feature_grants(team_id, feature_key, grant_type, reason) select id, 'schedule', 'developer', 'test' from teams on conflict do nothing;
+insert into team_attributes(team_id, is_test_team, note) select id, true, 'test' from teams limit 1;
 SQL
 BEFORE=$($T2 -f supabase/checks/041_042_integrity_snapshot.sql)
 $P2 -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -v NOTICE
 $P2 -f supabase/migrations/042_pro_unlock_requests.sql 2>&1 | grep -v NOTICE
-check '適用直後の整合性: 041・042 の適用前後で、既存データの整合性確認SQLの結果(件数・md5)がすべて同じ' "$($T2 -f supabase/checks/041_042_integrity_snapshot.sql)" "$BEFORE"
-$P2 -f supabase/rollbacks/042_pro_unlock_requests_rollback.sql 2>&1 | grep -v NOTICE
-$P2 -f supabase/rollbacks/041_tournament_schedule_attendance_rollback.sql 2>&1 | grep -v NOTICE
+check '適用直後の整合性: 041・042 の適用前後で、既存データの整合性確認SQLの結果(件数・全列のハッシュ)がすべて同じ' "$($T2 -f supabase/checks/041_042_integrity_snapshot.sql)" "$BEFORE"
+check '新しいデータがない場合は、承認なしで完全な切り戻しができる(042・041)' "$($T2 -f supabase/rollbacks/042_pro_unlock_requests_rollback.sql 2>&1 | grep -c ERROR)|$($T2 -f supabase/rollbacks/041_tournament_schedule_attendance_rollback.sql 2>&1 | grep -c ERROR)|$($T2 -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1-2)" '0|0|f|f'
 check '切り戻し直後の整合性: 切り戻し後も、既存データの整合性確認SQLの結果がすべて同じ' "$($T2 -f supabase/checks/041_042_integrity_snapshot.sql)" "$BEFORE"
+# 共有リンクの緊急停止(039 の手順)が、041 の適用・切り戻しの前後で維持され、041 の後も使えること
+$P2 -f supabase/ops/039_disable_share_links.sql >/dev/null 2>&1
+$P2 -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -v NOTICE
+check '緊急停止: 停止中に 041 を適用しても、共有リンクは停止したまま(実行権限 0000)' "$($T2 -f supabase/checks/041_042_permissions_check.sql 2>/dev/null | cut -d'|' -f6)|$($T2 -c "set role anon; select get_shared_schedule('x')" 2>&1 | grep -o 'permission denied' | head -1)" 'create_schedule_share:0000 get_shared_schedule:0000 save_shared_attendance:0000|permission denied'
+$P2 -f supabase/ops/039_enable_share_links.sql >/dev/null 2>&1
+check '緊急停止: 041 の適用後に再開すると、040 と同じ実行権限に戻る' "$($T2 -f supabase/checks/041_042_permissions_check.sql 2>/dev/null | cut -d'|' -f6)" 'create_schedule_share:0010 get_shared_schedule:0110 save_shared_attendance:0110'
+$P2 -f supabase/ops/039_disable_share_links.sql >/dev/null 2>&1
+check '緊急停止: 041 の適用後も、039 の手順で共有リンクを止められる' "$($T2 -f supabase/checks/041_042_permissions_check.sql 2>/dev/null | cut -d'|' -f6)" 'create_schedule_share:0000 get_shared_schedule:0000 save_shared_attendance:0000'
+$P2 -f supabase/rollbacks/041_tournament_schedule_attendance_rollback.sql 2>&1 | grep -v NOTICE
+check '緊急停止: 停止中に 041 を切り戻しても、停止したまま' "$($T2 -c "select has_function_privilege('anon', 'public.get_shared_schedule(text, uuid)', 'execute')::text || has_function_privilege('authenticated', 'public.create_schedule_share(uuid, text[], date, date, uuid[], text, date)', 'execute')::text")" 'falsefalse'
+$P2 -f supabase/ops/039_enable_share_links.sql >/dev/null 2>&1
+# 適用の前提: 040 の制約が想定と違う場合は、何も変更せずに中断する
+$T2 -c "alter table event_attendance drop constraint event_attendance_event_kind_check; alter table event_attendance add constraint event_attendance_event_kind_check check (event_kind in ('practice', 'official', 'other'))" >/dev/null
+check '適用の前提: event_kind の制約が 040 と違うと中断し、何も変更しない' "$($T2 -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -o '040 の定義と違うため中断' | head -1)|$($T2 -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1)" '040 の定義と違うため中断|f'
+$T2 -c "alter table event_attendance drop constraint event_attendance_event_kind_check; alter table event_attendance add constraint event_attendance_event_kind_check check (event_kind in ('practice', 'official'))" >/dev/null
+$T2 -c "alter table event_attendance add constraint extra_kind_check check (event_kind <> 'x')" >/dev/null
+check '適用の前提: event_kind を含む想定外の CHECK 制約があると中断する' "$($T2 -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -o '想定外の CHECK 制約' | head -1)|$($T2 -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1)" '想定外の CHECK 制約|f'
+$T2 -c "alter table event_attendance drop constraint extra_kind_check" >/dev/null
+check '適用の前提: 元に戻すと適用できる' "$($T2 -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -c ERROR)|$($T2 -f supabase/checks/041_042_applied_status.sql | cut -d'|' -f1)" '0|t'
 psql -h 127.0.0.1 -p $PGPORT -U postgres -q -c "drop database if exists $DB2" >/dev/null
 
 echo "TOTAL $total / FAIL $fail"

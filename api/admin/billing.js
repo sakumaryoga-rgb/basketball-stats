@@ -24,6 +24,7 @@ import {
   sb,
   sbOrThrow,
   sbCount,
+  sbRpc,
   sbSelectAll,
   sendError,
   stripe,
@@ -396,53 +397,90 @@ async function viewTeams(query) {
 }
 
 // プロ版の開放リクエスト(migration 042)。チーム単位で1件。開発・テスト専用チームと一般のチームを分けて集計する
-// (需要の把握には一般のチームの件数を使う)。日付の区切りは日本時間。個人情報は保存していないため返さない
-async function viewProRequests() {
-  let rows
-  try {
-    rows = await sbOrThrow('/rest/v1/pro_unlock_requests?select=team_id,requested_at,status&order=requested_at.desc')
-  } catch (err) {
-    if (/pro_unlock_requests|does not exist|schema cache|PGRST205|42P01/i.test(String(err?.message))) return { notMigrated042: true }
-    throw err
+// (需要の把握には一般のチームの件数を使う)。日付の区切りは日本時間。個人情報は保存していないため返さない。
+//   ・リクエストは既存のページネーション(sbSelectAll)で全件を取得する(件数の上限で集計が欠けない)
+//   ・チーム名・属性・無料開放・契約は、チームIDを100件ずつに分けて取得する(1つのURLが長くなりすぎない)
+//   ・「現在のプロ版の利用権限」は、アプリ・RLS と同じDBの判定(billing_team_feature_active = app_private.team_feature_active)を使う
+//   ・042 未適用と判断するのは、テーブルが無いエラー(PGRST205 / 42P01)のときだけ。権限・通信のエラーは失敗として返す
+const PRO_FEATURE_KEY = 'schedule'
+const ID_CHUNK = 100
+const RPC_CONCURRENCY = 8
+
+function chunks(list, size) {
+  const out = []
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size))
+  return out
+}
+
+async function selectByTeamIds(table, select, ids, extra = '') {
+  const rows = []
+  for (const part of chunks(ids, ID_CHUNK)) {
+    rows.push(...(await sbSelectAll(table, `select=${select}&${table === 'teams' ? 'id' : 'team_id'}=in.(${part.join(',')})${extra}`)))
   }
-  const ids = rows.map((r) => r.team_id)
-  const mode = await currentMode()
-  const [teams, attrs, grants, subs, features] = ids.length
-    ? await Promise.all([
-        sbSelectAll('teams', `select=id,name&id=in.(${ids.join(',')})`),
-        sbSelectAll('team_attributes', `select=team_id,is_test_team&team_id=in.(${ids.join(',')})`),
-        sbSelectAll('team_feature_grants', `select=*&team_id=in.(${ids.join(',')})`),
-        sbSelectAll('team_subscriptions', `select=*&mode=eq.${mode}&team_id=in.(${ids.join(',')})`),
-        sbOrThrow('/rest/v1/paid_features?select=key,service_enabled'),
-      ])
-    : [[], [], [], [], []]
-  const proFeature = features.find((f) => f.key === 'schedule')
-  const now = Date.now()
-  // 日本時間の今日の0時
-  const jstNow = new Date(now + JST_OFFSET_MS)
-  const todayStart = Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate()) - JST_OFFSET_MS
-  const list = rows.map((r) => {
-    const tg = grants.filter((g) => g.team_id === r.team_id && g.feature_key === 'schedule' && grantActive(g, now))
-    const ts = subs.filter((x) => x.team_id === r.team_id && x.feature_key === 'schedule' && ['active', 'cancel_scheduled', 'payment_failed'].includes(subscriptionState(x, now)))
-    return {
+  return rows
+}
+
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length)
+  let next = 0
+  async function worker() {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+  return out
+}
+
+async function viewProRequests() {
+  const probe = await sb('/rest/v1/pro_unlock_requests?select=team_id&limit=1')
+  if (!probe.ok) {
+    if (probe.status === 404 && ['PGRST205', '42P01'].includes(probe.data?.code)) return { notMigrated042: true }
+    console.error('開放リクエストの取得に失敗しました', probe.status, probe.data?.code)
+    throw new BillingError(502, '開放リクエストを取得できませんでした(権限または通信のエラー)。時間をおいて再度お試しください')
+  }
+  try {
+    const rows = await sbSelectAll('pro_unlock_requests', 'select=team_id,requested_at,status&order=requested_at.desc,team_id.asc')
+    const ids = rows.map((r) => r.team_id)
+    const mode = await currentMode()
+    const [teams, attrs, grants, subs] = await Promise.all([
+      selectByTeamIds('teams', 'id,name', ids),
+      selectByTeamIds('team_attributes', 'team_id,is_test_team', ids),
+      selectByTeamIds('team_feature_grants', '*', ids, `&feature_key=eq.${PRO_FEATURE_KEY}`),
+      selectByTeamIds('team_subscriptions', '*', ids, `&feature_key=eq.${PRO_FEATURE_KEY}&mode=eq.${mode}`),
+    ])
+    // DBの判定(有料契約・無料開放・提供停止・契約のモードを含む)。アプリの表示・RLSと同じ関数
+    const activeList = await mapLimit(ids, RPC_CONCURRENCY, (teamId) => sbRpc('billing_team_feature_active', { p_team_id: teamId, p_feature: PRO_FEATURE_KEY }))
+    const activeByTeam = new Map(ids.map((id, i) => [id, activeList[i] === true]))
+    const now = Date.now()
+    // 日本時間の今日の0時
+    const jstNow = new Date(now + JST_OFFSET_MS)
+    const todayStart = Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate()) - JST_OFFSET_MS
+    const list = rows.map((r) => ({
       team_id: r.team_id,
       team_name: teams.find((t) => t.id === r.team_id)?.name ?? '(削除済み)',
       requested_at: r.requested_at,
       status: r.status,
       is_test_team: !!attrs.find((a) => a.team_id === r.team_id)?.is_test_team,
-      pro_active: !!proFeature?.service_enabled && (tg.length > 0 || ts.length > 0),
-      complimentary: tg.length > 0,
-      subscribed: ts.length > 0,
+      pro_active: activeByTeam.get(r.team_id) ?? false,
+      // 内訳の表示用(利用権限の判定には使わない)
+      complimentary: grants.some((g) => g.team_id === r.team_id && grantActive(g, now)),
+      subscribed: subs.some((x) => x.team_id === r.team_id && ['active', 'cancel_scheduled', 'payment_failed'].includes(subscriptionState(x, now))),
+    }))
+    const summarize = (items) => {
+      const since = (ms) => items.filter((x) => new Date(x.requested_at).getTime() >= ms).length
+      return { total: items.length, today: since(todayStart), last7: since(now - 7 * 86400000), last30: since(now - 30 * 86400000) }
     }
-  })
-  const summarize = (items) => {
-    const since = (ms) => items.filter((x) => new Date(x.requested_at).getTime() >= ms).length
-    return { total: items.length, today: since(todayStart), last7: since(now - 7 * 86400000), last30: since(now - 30 * 86400000) }
-  }
-  return {
-    general: summarize(list.filter((x) => !x.is_test_team)),
-    test: summarize(list.filter((x) => x.is_test_team)),
-    requests: list,
+    return {
+      general: summarize(list.filter((x) => !x.is_test_team)),
+      test: summarize(list.filter((x) => x.is_test_team)),
+      requests: list,
+    }
+  } catch (err) {
+    if (err instanceof BillingError) throw err
+    console.error('開放リクエストの集計に失敗しました', String(err?.message ?? err).slice(0, 200))
+    throw new BillingError(502, '開放リクエストを集計できませんでした。時間をおいて再度お試しください')
   }
 }
 

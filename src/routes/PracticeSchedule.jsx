@@ -5,7 +5,7 @@ import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements, writeDemoPlan } from '@/hooks/useEntitlements'
-import { isPreviewDeployment } from '@/lib/deployEnv'
+import { isPreviewReadOnly } from '@/lib/deployEnv'
 import { PaidFeatureIntro, EntitlementNote } from '@/components/billing/PaidFeatureIntro'
 import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
@@ -90,7 +90,7 @@ export function PracticeSchedule({ teamId, teamName }) {
   const ready = entitled && (detected === 'supabase' || detected === 'demo')
   const billingResult = params.get('billing')
   // Previewは本番DBにつながっているため、開発・テスト専用チーム以外ではスケジュール・出欠・練習予定を変更しない(閲覧のみ)
-  const previewReadOnly = detected === 'supabase' && isPreviewDeployment() && !scheduleFeature?.is_test_team
+  const previewReadOnly = isPreviewReadOnly(detected, scheduleFeature)
   const [readOnlyNotice, setReadOnlyNotice] = useState('')
   function blockedInPreview() {
     if (!previewReadOnly) return false

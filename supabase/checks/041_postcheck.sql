@@ -12,6 +12,7 @@
 --   tournament_key_closed = true(一般ユーザーは実行できない)
 --   shares_by_scope = precheck と同じ(既存の共有リンクの範囲は変わらない。041 以降の発行は 3)、share_scope_default = 3、
 --   share_links_stopped = precheck と同じ、share_tournament_column = true
+--   適用直後に新しいデータがないこと: tournaments_with_time = 0、attendance_tournament = 0、shares_scope3 = 0、shares_with_tournaments = 0
 select
   (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'tournaments' and column_name in ('start_time', 'end_time')) as tournament_time_columns,
   exists (select 1 from pg_constraint where conname = 'tournaments_time_order' and conrelid = 'public.tournaments'::regclass) as time_order_constraint,
@@ -33,4 +34,6 @@ select
   (select string_agg(event_scope || ':' || c, ' ' order by event_scope) from (select event_scope, count(*) c from public.schedule_shares group by event_scope) x) as shares_by_scope,
   (select column_default from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'event_scope') as share_scope_default,
   not has_function_privilege('anon', 'public.get_shared_schedule(text, uuid)', 'execute')      as share_links_stopped,
-  exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'tournament_ids') as share_tournament_column;
+  exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'tournament_ids') as share_tournament_column,
+  (select count(*) from public.schedule_shares where event_scope = 3)                          as shares_scope3,
+  (select count(*) from public.schedule_shares where tournament_ids is not null)               as shares_with_tournaments;

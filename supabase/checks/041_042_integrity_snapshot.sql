@@ -1,31 +1,31 @@
--- 既存データの整合性確認(読み取りのみ。何も変更しない)。041・042 の適用前と適用後に同じSQLを実行し、全列が同じことを確かめる
--- (041・042 は既存の行の値を変えない。041 で追加する列(tournaments.start_time/end_time・event_attendance.tournament_id・
---  schedule_shares.tournament_ids)は比較の対象から外し、既存の列だけを比べる)
--- 適用直後に比べること(適用後にアプリで大会の時刻・出欠・共有リンク・開放リクエストが作られると、その分だけ件数が変わる)
+-- 既存データの整合性確認(読み取りのみ。何も変更しない)。041・042 の適用前と適用直後、切り戻しの前後に同じSQLを実行し、全列が同じことを確かめる
+-- ・各テーブルの「件数:全列のハッシュ値」を返す。行は全列を JSON(to_jsonb)にしてから比べる(NULL・区切り文字による誤判定がない)。
+--   行の並びは JSON の文字列順(主キーの有無によらず同じ順になる)
+-- ・041 で追加する列だけを、to_jsonb から外して比べる: tournaments.start_time / end_time、event_attendance.tournament_id、
+--   schedule_shares.tournament_ids(適用前は存在しないため、外しても結果は同じ)。そのほかの列はすべて比べる
+-- ・選手別・試合別の集計(ビュー player_game_stats・player_practice_game_stats)の結果、所属(team_members)、auth.users の件数も比べる
+-- ・アプリの通常の操作(記録・回答・共有リンクの利用)でも値は変わる。確認 → 適用 → 確認を続けて行い、差が出た場合は
+--   その間に操作がなかったかを確かめる。適用直後に新しいデータがないことは 041_postcheck.sql・042_postcheck.sql で確認する
 -- SQL Editorは最後の文の結果だけを表示するため、1つのSELECTで1行にまとめて返す
 select
-  (select count(*) from public.teams) as teams,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from (select id, name, icon_url, created_at from public.teams) x) as teams_md5,
-  (select count(*) from public.tournaments) as tournaments,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from (select id, team_id, name, created_at, game_date, location, period_system from public.tournaments) x) as tournaments_md5,
-  (select count(*) from public.games) as games,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.games x) as games_md5,
-  (select count(*) from public.practice_sessions) as practice_sessions,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.practice_sessions x) as practice_sessions_md5,
-  (select count(*) from public.players) as players,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.players x) as players_md5,
-  (select count(*) from public.stat_events) as stat_events,
-  (select md5(coalesce(string_agg(x.id::text, ',' order by x.id), '')) from public.stat_events x) as stat_events_ids_md5,
-  (select count(*) from public.event_attendance) as event_attendance,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.event_kind, x.event_id, x.player_id), ''))
-     from (select team_id, event_kind, event_id, player_id, response, schedule_key, updated_at from public.event_attendance) x) as event_attendance_md5,
-  (select count(*) from public.player_availability) as player_availability,
-  (select count(*) from public.schedule_shares) as schedule_shares,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), ''))
-     from (select id, team_id, token_hash, kinds, start_date, end_date, event_ids, official_game_ids, event_scope, title, deadline, expires_at, revoked_at from public.schedule_shares) x) as schedule_shares_md5,
-  (select count(*) from public.team_members) as team_members,
-  (select count(*) from public.team_feature_grants where revoked_at is null) as grants_active,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.team_feature_grants x) as grants_md5,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.id), '')) from public.team_subscriptions x) as subscriptions_md5,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.team_id), '')) from public.team_attributes x) as team_attributes_md5,
-  (select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.key), '')) from (select key, is_public, accepting_new, service_enabled, price_jpy from public.paid_features) x) as paid_features_md5;
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.teams x) y) as teams,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.players x) y) as players,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) - array['start_time', 'end_time']::text[] as j from public.tournaments x) y) as tournaments,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.games x) y) as games,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.practice_sessions x) y) as practice_sessions,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.stat_events x) y) as stat_events,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.shooting_entries x) y) as shooting_entries,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.game_lineups x) y) as game_lineups,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.opponent_score_events x) y) as opponent_score_events,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.player_game_stats x) y) as player_game_stats,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.player_practice_game_stats x) y) as player_practice_game_stats,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.player_availability x) y) as player_availability,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.practice_attendance x) y) as practice_attendance,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) - array['tournament_id']::text[] as j from public.event_attendance x) y) as event_attendance,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) - array['tournament_ids']::text[] as j from public.schedule_shares x) y) as schedule_shares,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.team_members x) y) as team_members,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.team_feature_grants x) y) as team_feature_grants,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.team_subscriptions x) y) as team_subscriptions,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.team_attributes x) y) as team_attributes,
+  (select count(*) || ':' || md5(coalesce(string_agg(j::text, E'\n' order by j::text), '')) from (select to_jsonb(x) as j from public.paid_features x) y) as paid_features,
+  (select count(*) from auth.users) as auth_users;
