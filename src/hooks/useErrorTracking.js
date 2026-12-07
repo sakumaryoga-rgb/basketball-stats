@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { supabase } from '@/supabaseClient'
 import { sanitizeMessage, sanitizeStack } from '@/lib/sanitizeErrorText'
 import { normalizeLogPath } from '@/lib/logPath'
+import { isPreviewDeployment } from '@/lib/deployEnv'
 
 // window.onerror/onunhandledrejectionへの直接代入は既存のハンドラを上書きしてしまうため、
 // addEventListener/removeEventListenerを使う。個人情報・秘密情報は保存しない
@@ -17,14 +18,20 @@ export function useErrorTracking(userId) {
     function report(message, stack) {
       const uid = userIdRef.current
       if (!uid) return
+      const row = {
+        user_id: uid,
+        path: normalizeLogPath(window.location.pathname),
+        message: sanitizeMessage(message),
+        stack: sanitizeStack(stack),
+      }
+      // Preview は本番DBにつながるため記録しない(確認はブラウザのコンソールで行う)
+      if (isPreviewDeployment()) {
+        console.debug('[preview] client_errors は記録しません', row.path, row.message)
+        return
+      }
       supabase
         .from('client_errors')
-        .insert({
-          user_id: uid,
-          path: normalizeLogPath(window.location.pathname),
-          message: sanitizeMessage(message),
-          stack: sanitizeStack(stack),
-        })
+        .insert(row)
         .then(({ error }) => {
           if (error) console.error('エラーの記録に失敗しました', error)
         })

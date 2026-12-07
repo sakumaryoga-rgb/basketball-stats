@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BarChart3, Check, ChevronLeft, ChevronRight, CheckCircle2, Circle, Dumbbell, Plus, Trophy, UserPlus } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
+import { isPreviewDeployment } from '@/lib/deployEnv'
 import { cn } from '@/lib/utils'
 import { TERMS_VERSION, PRIVACY_VERSION } from '@/lib/legal'
 import { saveShareUrl, getAllShareUrls } from '@/lib/shareUrlStore'
@@ -111,6 +112,11 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     setShowConsent(false)
     // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す
     // (失敗しても同意自体はローカルに記録済みなので、利用をブロックしない)
+    // Preview は本番DBにつながるため、サーバーには記録しない(端末への記録は従来どおり)
+    if (isPreviewDeployment()) {
+      console.debug('[preview] user_consents は記録しません')
+      return
+    }
     try {
       const { data: userData } = await supabase.auth.getUser()
       if (userData?.user?.id) {
