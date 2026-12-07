@@ -183,8 +183,8 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   const singleEvent = !!initial?.singleEvent
   const usesEvents = kinds.includes('attendance')
   const { events: periodEvents } = usePracticeEvents(backend, teamId, period.start, period.end)
-  // 大会自体の出欠は共有リンクの対象外(共有リンクの関数は練習・公式戦だけを扱う)
-  const events = useMemo(() => periodEvents.filter((e) => !e.demo && e.kind !== 'tournament'), [periodEvents])
+  // 練習・公式戦・大会(大会は migration 041 の適用後に予定として届く。共有リンクの関数も 041 で大会に対応)
+  const events = useMemo(() => periodEvents.filter((e) => !e.demo), [periodEvents])
   const selectedEvents = usesEvents ? (eventIds ? events.filter((e) => eventIds.includes(e.id)) : events) : []
   // 選んだ予定のうち、共有期間内のものだけを送る(期間を変えて期間外になった予定は含めない。サーバーでも確認する)
   const selectedIds = usesEvents && eventIds ? selectedEvents.map((e) => e.id).sort() : null
@@ -318,8 +318,8 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
                     <span className="min-w-0 flex-1 truncate text-sm font-bold tabular-nums">
                       {dateWithDay(e.game_date)} {formatEventTime(e)}
                     </span>
-                    <span className={cn('shrink-0 rounded px-1 text-[10px] font-bold', e.kind === 'official' ? 'bg-secondary text-secondary-foreground' : 'bg-primary/10 text-primary')}>
-                      {e.kind === 'official' ? '公式戦' : '練習'}
+                    <span className={cn('shrink-0 rounded px-1 text-[10px] font-bold', e.kind === 'official' || e.kind === 'tournament' ? 'bg-secondary text-secondary-foreground' : 'bg-primary/10 text-primary')}>
+                      {e.kind === 'tournament' ? '大会' : e.kind === 'official' ? '公式戦' : '練習'}
                     </span>
                   </button>
                 </li>

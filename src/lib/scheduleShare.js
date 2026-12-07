@@ -114,13 +114,14 @@ export function buildShareMessage({ teamName, kinds, start, end, title, events =
   const has = (k) => kinds.includes(k)
   const inputs = has('availability') || has('attendance')
   const label = title || (start === end ? dateWithDay(start) : `${shortDate(start)}〜${shortDate(end)}`)
-  const heading = singleEvent && !has('availability') ? (events[0]?.kind === 'official' ? '公式戦の出欠確認' : '練習の出欠確認') : !inputs ? `${label}の練習予定` : `${label}のスケジュール確認`
+  const singleLabel = { official: '公式戦の出欠確認', tournament: '大会の出欠確認' }[events[0]?.kind] ?? '練習の出欠確認'
+  const heading = singleEvent && !has('availability') ? singleLabel : !inputs ? `${label}の練習予定` : `${label}のスケジュール確認`
   const lines = [`【${teamName}｜${heading}】`, '']
   if (has('events') || has('attendance')) {
     if (events.length === 0) lines.push('この期間の練習予定はまだありません', '')
     for (const e of events) {
       lines.push(`${dateWithDay(e.game_date)}${e.start_time ? formatEventTime(e) : ` ${formatEventTime(e)}`}`)
-      lines.push(e.kind === 'official' ? `公式戦${e.opponent_name ? ` vs ${e.opponent_name}` : ''}` : '練習')
+      lines.push(e.kind === 'tournament' ? `大会${e.name ? ` ${e.name}` : ''}` : e.kind === 'official' ? `公式戦${e.opponent_name ? ` vs ${e.opponent_name}` : ''}` : '練習')
       if (e.location) lines.push(e.location)
       lines.push('')
     }
@@ -128,9 +129,10 @@ export function buildShareMessage({ teamName, kinds, start, end, title, events =
   if (has('availability')) lines.push(`対象期間:${shortDate(start)}〜${shortDate(end)}`)
   if (deadline && inputs) lines.push(`回答期限:${dateWithDay(deadline)}`)
   if (lines.at(-1) !== '') lines.push('')
-  if (has('availability') && has('attendance')) lines.push(events.some((e) => e.kind === 'official') ? '参加できる時間帯の入力と、出欠の回答をお願いします。' : '参加できる時間帯の入力と、練習の出欠の回答をお願いします。')
+  const notOnlyPractice = events.some((e) => e.kind === 'official' || e.kind === 'tournament')
+  if (has('availability') && has('attendance')) lines.push(notOnlyPractice ? '参加できる時間帯の入力と、出欠の回答をお願いします。' : '参加できる時間帯の入力と、練習の出欠の回答をお願いします。')
   else if (has('availability')) lines.push('参加できる時間帯の入力をお願いします。')
-  else if (has('attendance')) lines.push(events.some((e) => e.kind === 'official') ? '出欠の回答をお願いします。' : '練習の出欠の回答をお願いします。')
+  else if (has('attendance')) lines.push(notOnlyPractice ? '出欠の回答をお願いします。' : '練習の出欠の回答をお願いします。')
   else lines.push('練習予定の確認をお願いします。')
   lines.push('', url || '［共有URL］')
   return lines.join('\n')

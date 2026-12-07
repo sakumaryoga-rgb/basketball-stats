@@ -238,8 +238,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
             </Button>
           </div>
         )}
-        {/* 大会自体の出欠は共有リンクの対象外(共有リンクは練習・公式戦のみ) */}
-        {onShare && !event.demo && event.kind !== 'tournament' && (
+        {onShare && !event.demo && (
           <button
             type="button"
             onClick={() => onShare(event)}
