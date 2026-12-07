@@ -7,13 +7,15 @@
 --   ・URL のクエリ文字列(?t= の共有トークンなど)を除く
 --   ・URL のフラグメント(スケジュール共有リンク /s#トークン など)を #[redacted] に
 --   ・パスを伴わない「#」+ base64url の20文字以上を #[redacted] に
---   ・チーム招待URLの /t/ 以降(base64url。旧版の伏せ字 /t/[redacted] の後ろに残ったトークンの一部を含む)を /t/[redacted] に
+--   ・チーム招待URLの /t/ 以降(大文字・小文字を区別しない。base64url。旧版の伏せ字 /t/[redacted] の後ろに残ったトークンの一部を含む)を /t/[redacted] に。
+--     大会の画面 /games/t/… は伏せない
 --   ・Bearer トークン(大文字・小文字を区別しない)、JWT 形式、access_token・refresh_token・token・apikey・api_key・password・secret の「キー=値」「"キー":"値"」
+--     (引用符で囲まれた値は引用符の中を全部、閉じていない引用符はその行の終わりまで、引用符のない値は区切りの手前まで)
 -- 伏せる内容(path。client_errors・page_views):
---   ・「?」以降・「#」以降を除く。招待URL(/t/…)は /t/:token に
+--   ・「?」以降・「#」以降を除く。招待URL(/t/…。大文字・小文字を区別しない)は /t/:token に
 -- アプリの修正版との違い: アプリはさらにメールアドレス・電話番号・引用符の値を伏せ、一覧にない画面の ID を :param に置き換える。
 --   DB 側は明確な秘密情報だけを対象にし、通常のエラーの調査に必要な情報を減らさない(自由記述の個人情報を完全に除くものではない)。
--- 冪等: 伏せ字済みの値(/t/[redacted]、#[redacted]、Bearer [redacted]、[redacted-jwt]、キー=[redacted]、/t/:token)はもう一度処理しても変わらない。
+-- 冪等: 伏せ字済みの値(/t/[redacted]、#[redacted]、Bearer [redacted]、[redacted-jwt]、キー=[redacted]、キー="[redacted]"、キー='[redacted]'、/t/:token)はもう一度処理しても変わらない。
 -- 文字数: 伏せ字で長くなる場合があるため、最後に DB の制約(message 500・stack 2000・path 200)の文字数に切り詰める(追加の失敗を防ぐ)。
 -- 構成: 関数は既存の内部用スキーマ app_private に置き、SECURITY INVOKER(既定)・search_path を固定。実行権限は public・anon・authenticated・service_role から(043 の内部関数と同じ)
 --   取り消す(トリガーから呼ばれる関数の実行権限は、トリガーの作成時にだけ確認される)。関数は表を読み書きしない。
@@ -47,7 +49,8 @@ begin
     if p = '' and new.path <> '' then
       p := '/';
     end if;
-    if p ~ '^/t/.' then
+    -- 招待URL: アプリのルーティング(react-router)は大文字・小文字を区別しないため、/T/… も招待URLとして扱う
+    if p ~* '^/t/.' then
       p := '/t/:token';
     end if;
     new.path := pg_catalog.left(p, 200);
@@ -61,11 +64,29 @@ begin
         v[i] := pg_catalog.regexp_replace(v[i], '\?[^\s"'')]+', '', 'g');
         v[i] := pg_catalog.regexp_replace(v[i], '(/[^\s"''()#]*)#[^\s"'')]+', '\1#[redacted]', 'g');
         v[i] := pg_catalog.regexp_replace(v[i], '#[A-Za-z0-9_-]{20,}', '#[redacted]', 'g');
-        v[i] := pg_catalog.regexp_replace(v[i], '/t/[^\s/?#"'')]+', '/t/[redacted]', 'g');
+        -- 招待URL(大文字・小文字を区別しない)。大会の画面 /games/t/… は招待URLではないため伏せない
+        v[i] := pg_catalog.regexp_replace(v[i], '(?<!/[Gg][Aa][Mm][Ee][Ss])/[Tt]/[^\s/?#"'')]+', '/t/[redacted]', 'g');
         v[i] := pg_catalog.regexp_replace(v[i], 'Bearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer [redacted]', 'gi');
         v[i] := pg_catalog.regexp_replace(v[i], 'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', '[redacted-jwt]', 'g');
+        -- 認証情報のキーと値(既知のキーだけ。大文字・小文字を区別しない)。値の形で4つに分ける:
+        --   (1) 二重引用符で囲まれた値(空白・カンマ・記号・単引用符・エスケープされた \" を含む)→ キー="[redacted]"
+        --   (2) 単引用符で囲まれた値(同上。エスケープされた \')→ キー='[redacted]'
+        --   (3) 閉じていない引用符で始まる値 → その行の終わりまでを伏せる(キー="[redacted] / キー='[redacted])
+        --   (4) 引用符のない値 → 空白・& ・引用符・カンマ・) ・} の手前までを伏せる(引用符のない値は区切りが分からないため、従来どおり)
         v[i] := pg_catalog.regexp_replace(v[i],
-          '\y(access_token|refresh_token|token|apikey|api_key|password|secret)(["'']?\s*[:=]\s*["'']?)[^\s&"'',)}]+',
+          '\y(access_token|refresh_token|token|apikey|api_key|password|secret)(["'']?\s*[:=]\s*)"(?:[^"\\]|\\.)*"',
+          '\1\2"[redacted]"', 'gi');
+        v[i] := pg_catalog.regexp_replace(v[i],
+          '\y(access_token|refresh_token|token|apikey|api_key|password|secret)(["'']?\s*[:=]\s*)''(?:[^''\\]|\\.)*''',
+          '\1\2''[redacted]''', 'gi');
+        v[i] := pg_catalog.regexp_replace(v[i],
+          '\y(access_token|refresh_token|token|apikey|api_key|password|secret)(["'']?\s*[:=]\s*)"(?:[^"\\\n]|\\.)*(?=\n|$)',
+          '\1\2"[redacted]', 'gi');
+        v[i] := pg_catalog.regexp_replace(v[i],
+          '\y(access_token|refresh_token|token|apikey|api_key|password|secret)(["'']?\s*[:=]\s*)''(?:[^''\\\n]|\\.)*(?=\n|$)',
+          '\1\2''[redacted]', 'gi');
+        v[i] := pg_catalog.regexp_replace(v[i],
+          '\y(access_token|refresh_token|token|apikey|api_key|password|secret)(["'']?\s*[:=]\s*)(?!["''])[^\s&"'',)}]+',
           '\1\2[redacted]', 'gi');
       end if;
     end loop;

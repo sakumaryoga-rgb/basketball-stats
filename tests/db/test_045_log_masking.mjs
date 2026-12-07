@@ -135,6 +135,76 @@ check('page_views: 招待URL(余分なパス・クエリ・フラグメント付
 r = await pvRoundtrip('/games?t=abc#frag')
 check('page_views: 「?」以降・「#」以降を除く', r.path === '/games', r)
 
+// ===== 2b. 第2版の指摘: 引用符付きの認証情報・招待URLの大文字 =====
+{
+  // 修正前(c986f24 の 045)の問題の再現: 一時表だけを使う(記録の表には書き込まない)
+  const oldSql = execFileSync('git', ['-C', ROOT, 'show', 'c986f24:supabase/migrations/045_log_insert_masking.sql'], { encoding: 'utf8' })
+  const oldFile = path.join(mkdtempSync(path.join(tmpdir(), 'o045-')), 'old.sql')
+  writeFileSync(oldFile, oldSql)
+  const tempRun = (rows) => execFileSync(PSQL, [...pg, '-tA', '-v', 'ON_ERROR_STOP=1'], { encoding: 'utf8', input: `
+begin;
+create temp table ce (like public.client_errors including defaults) on commit drop;
+create trigger t before insert on ce for each row execute function app_private.log_mask_on_insert('errors');
+${rows.map(([pth, m]) => `insert into ce(user_id, path, message) values (gen_random_uuid(), $q$${pth}$q$, $q$${m}$q$);`).join('\n')}
+select path || ' || ' || message from ce order by ctid;
+rollback;
+` }).split('\n').filter((l) => l.includes(' || '))
+  const reproRows = [['/x', 'password="example pass phrase"'], ['/x', 'secret="part1,part2"'], ['/x', "password='it is secret'"], ['/x', 'token="a\\"b c"'], ['/x', 'password="unterminated pass phrase'], [`/T/${INVITE}`, `Failed https://e.app/T/${INVITE}`]]
+  sqlFile(oldFile)
+  const oldOut = tempRun(reproRows)
+  sqlFile(MIG)
+  const newOut = tempRun(reproRows)
+  info('修正前(c986f24)の結果', JSON.stringify(oldOut))
+  info('修正後の結果', JSON.stringify(newOut))
+  check('修正前の再現: 引用符付きの値の一部(pass phrase・part2・is secret・b c)と /T/ の招待トークンが残る',
+    oldOut[0].endsWith('password="[redacted] pass phrase"') && oldOut[1].endsWith('secret="[redacted],part2"') && oldOut[2].endsWith("password='[redacted] is secret'") && oldOut[3].endsWith('token="[redacted]"b c"') && oldOut[5].includes(INVITE), oldOut)
+  check('修正後: 同じ入力で秘密情報が残らない', newOut[0] === '/x || password="[redacted]"' && newOut[1] === '/x || secret="[redacted]"' && newOut[2] === "/x || password='[redacted]'" && newOut[3] === '/x || token="[redacted]"' && newOut[4] === '/x || password="[redacted]' && newOut[5] === '/t/:token || Failed https://e.app/t/[redacted]', newOut)
+}
+const quoted = [
+  ['password="example pass phrase"', 'password="[redacted]"', '二重引用符・空白'],
+  ['secret="part1,part2"', 'secret="[redacted]"', '二重引用符・カンマ'],
+  ["password='it is secret'", "password='[redacted]'", '単引用符・空白'],
+  ['token="a\\"b c"', 'token="[redacted]"', '二重引用符の中のエスケープされた \\"'],
+  ["password='it\\'s x, y'", "password='[redacted]'", "単引用符の中のエスケープされた \\'"],
+  [`password="it's a, b; c!@% (x) {y} & z"`, 'password="[redacted]"', '二重引用符の中の単引用符・記号'],
+  [`password='say "hi" now'`, "password='[redacted]'", '単引用符の中の二重引用符'],
+  ['{"password":"x y","token": "a,b","apikey":"k k"}', '{"password":"[redacted]","token": "[redacted]","apikey":"[redacted]"}', 'JSON の複数のキー'],
+  ['PASSWORD="A B" Api_Key: \'x y\' SECRET = "p q"', 'PASSWORD="[redacted]" Api_Key: \'[redacted]\' SECRET = "[redacted]"', '大文字・小文字、: と =、前後の空白'],
+  ['password="unterminated pass phrase', 'password="[redacted]', '閉じていない二重引用符(行の終わりまで)'],
+  ["password='unterminated pass", "password='[redacted]", '閉じていない単引用符(行の終わりまで)'],
+  ['Error password="abc def\n    at f (https://e.app/assets/index-abc.js:1:2)', 'Error password="[redacted]\n    at f (https://e.app/assets/index-abc.js:1:2)', '閉じていない引用符はその行だけ(次の行のスタックは残す)'],
+  ['password=abc123 token=xyz&x=1', 'password=[redacted] token=[redacted]&x=1', '引用符のない値(従来どおり)'],
+]
+for (const [inp, want, label] of quoted) {
+  const got = await roundtrip({ message: inp, stack: inp })
+  check(`引用符付きの認証情報: ${label}`, got.message === want && got.stack === want, { inp, want, got: got.message })
+}
+r = await roundtrip({ message: 'password: my pass phrase' })
+check('引用符のない値は区切り(空白)の手前まで(残る制約: 引用符のない空白を含む値は最初の語だけを伏せる)', r.message === 'password: [redacted] pass phrase', r)
+const keepFree = ['Failed to save "選手名" (reading "name")', 'password reset email sent', 'the token is invalid', 'secrets: 3 items', "Cannot read properties of undefined (reading 'password')", 'tokenizer="abc def"']
+let keepOk = 0
+for (const m of keepFree) { const got = await roundtrip({ message: m }); if (got.message === m) keepOk++; else info('変わった通常の記録', JSON.stringify([m, got.message])) }
+check('通常の記録: 既知のキーの値でない自由記述・引用符は変えない(一律に削除しない)', keepOk === keepFree.length)
+let qIdem = 0
+for (const [, want] of quoted) { const got = await roundtrip({ message: want }); if (got.message === want) qIdem++ }
+check('再処理: キー="[redacted]"・キー=\'[redacted]\'・閉じていない引用符の伏せ字を含め、伏せ字済みの値は変わらない', qIdem === quoted.length)
+r = await roundtrip({ message: 'm'.repeat(480) + ' password="a b c d e f g h"', stack: 's'.repeat(1980) + " secret='p q r s t u v'" })
+check('最大の文字数: 引用符付きの値を伏せたあとも 500・2000 文字以内で、秘密情報の一部が残らない', r.status === 201 && r.message.length <= 500 && r.stack.length <= 2000 && !/ b c| q r/.test(r.message + r.stack), { ml: r.message?.length, sl: r.stack?.length, tail: r.message?.slice(-30) })
+r = await roundtrip({ message: 'k'.repeat(496) + 'password="x"' })
+check('最大の文字数: 伏せ字で長くなる境界でも追加は失敗しない', r.status === 201 && r.message.length === 500, r.status)
+// 招待URLの大文字・小文字
+r = await roundtrip({ path: `/T/${INVITE}`, message: `Failed https://e.app/T/${INVITE}`, stack: `at https://E.APP/T/${INVITE}:1:2` })
+check('招待URL /T/: path は /t/:token、本文・スタックは /t/[redacted](アプリのルーティングは大文字・小文字を区別しないため)', r.path === '/t/:token' && r.message === 'Failed https://e.app/t/[redacted]' && r.stack === 'at https://E.APP/t/[redacted]' && leaks(r.message + r.stack).length === 0, r)
+r = await roundtrip({ path: `/T/${INVITE}/x?t=${INVITE}`, message: 'x /T/[redacted]-_ijKLmn34' })
+check('招待URL /T/: 余分なパス・クエリ付きの path、旧版の伏せ字の残り(/T/)も伏せる', r.path === '/t/:token' && r.message === 'x /t/[redacted]', r)
+r = await pvRoundtrip(`/T/${INVITE}`)
+check('page_views: /T/ の招待URLも /t/:token', r.path === '/t/:token', r)
+const TID = '0b6f7c2e-1111-2222-3333-444455556666'
+r = await roundtrip({ path: `/Games/T/${TID}`, message: `open https://e.app/games/t/${TID} and /GAMES/T/${TID}`, stack: `at https://e.app/games/t/${TID}` })
+check('大会の画面(/games/t/・/Games/T/・/GAMES/T/)は招待URLと誤認しない(path・本文・スタック)', r.path === `/Games/T/${TID}` && r.message === `open https://e.app/games/t/${TID} and /GAMES/T/${TID}` && r.stack === `at https://e.app/games/t/${TID}`, r)
+r = await pvRoundtrip(`/games/t/${TID}`)
+check('page_views: 大会の画面はそのまま', r.path === `/games/t/${TID}`, r)
+
 // ===== 3. 伏せ字済みの値の再処理・通常の記録 =====
 const vectors = [
   `TypeError: Failed to fetch https://example.app/t/${INVITE}?t=${INVITE}&x=1 and https://example.app/s#${SHARE} Bearer abc.def.secretvalue ${JWTV} user@example.com 090-1234-5678`,
