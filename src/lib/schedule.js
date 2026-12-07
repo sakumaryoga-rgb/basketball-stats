@@ -158,10 +158,24 @@ export function eventMinuteSpan(event) {
   return [start, Math.min(24 * 60, end)]
 }
 
-// 同じ日に時間が重なる予定を横に並べるための列の割り当て。戻り値: Map(eventId -> { lane, lanes })
+// 週間グリッドで縦列全体を覆う終日の予定: 開始・終了の両方が未設定の練習・大会。DBの時刻は null のまま(0:00・24:00 などで上書きしない)。
+// 公式戦(個別の試合。大会内の試合は時刻を持たない)は対象外で、時刻がなければ従来どおり日付の見出しの下に表示する
+export function isAllDayEvent(event) {
+  return !event.start_time && !event.end_time && event.kind !== 'official'
+}
+
+// 週間グリッドで予定を表示する範囲(0時からの分)。終日の予定(練習・大会)は表示上だけ 0:00〜24:00 の縦列全体、
+// 時刻のある予定は eventMinuteSpan と同じ。時刻のない公式戦・開始が未設定で終了だけある予定は null(従来どおり日付の見出しの下に表示する)
+export function eventDisplaySpan(event) {
+  if (isAllDayEvent(event)) return [0, 24 * 60]
+  return eventMinuteSpan(event)
+}
+
+// 同じ日に時間が重なる予定を横に並べるための列の割り当て。戻り値: Map(eventId -> { lane, lanes })。
+// 終日の予定も 0:00〜24:00 の予定として並べる(同じ日のほかの予定と横に分け合う)
 export function eventLanes(events) {
   const timed = events
-    .map((e) => ({ e, span: eventMinuteSpan(e) }))
+    .map((e) => ({ e, span: eventDisplaySpan(e) }))
     .filter((x) => x.span)
     .sort((a, b) => a.span[0] - b.span[0] || a.span[1] - b.span[1])
   const result = new Map()
@@ -187,7 +201,7 @@ export function eventLanes(events) {
   return result
 }
 
-// 開始・終了の両方が未設定の予定は「終日」(練習・大会・公式戦で共通。カレンダーでは日付の見出しの下に終日の予定として表示する)
+// 開始・終了の両方が未設定の予定は「終日」(練習・大会・公式戦で共通。週間グリッドでは 0:00〜24:00 の縦列全体に表示する)
 export function formatEventTime(event) {
   if (!event.start_time && !event.end_time) return '終日'
   if (!event.start_time) return '時間未定'
@@ -207,6 +221,22 @@ export function validateTimes(startTime, endTime) {
 // 再確認の対象にする(回答自体は消さない)。場所は前後の空白を無視して比べる
 export function scheduleKey(event) {
   return `${event.game_date}|${trimTime(event.start_time)}|${trimTime(event.end_time)}|${(event.location ?? '').trim()}`
+}
+
+// --- 出欠のメモ(migration 043 の event_attendance.note) ---
+// 練習・大会ごと、選手ごとに1件。任意入力で、空文字・空白だけは未設定(null)として扱う。上限はDBの制約と同じ
+export const NOTE_MAX = 300
+
+// 前後の空白(全角スペースを含む)を除き、空なら null。文字数の上限はDB・入力欄で確認する(ここでは切り詰めない)
+export function normalizeNote(text) {
+  if (text == null) return null
+  const trimmed = String(text).replace(/^[\s　﻿]+|[\s　﻿]+$/g, '')
+  return trimmed === '' ? null : trimmed
+}
+
+// メモを入力できる予定(練習・大会)。公式戦(個別の試合)にはメモを付けない(DBの制約と同じ)
+export function noteAllowed(event) {
+  return event?.kind === 'practice' || event?.kind === 'tournament'
 }
 
 // 大会(tournaments)が予定に入る日。大会の日程(game_date)と、その大会に属する公式戦の開催日(重複は1つ)。

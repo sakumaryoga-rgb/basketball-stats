@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchAttendance, isScheduleReady } from '@/lib/scheduleApi'
+import { attendanceNotesAvailable, fetchAttendance, isScheduleReady } from '@/lib/scheduleApi'
 
 // 出欠を保存したときに、同じ端末の他の画面(PRACTICEのカレンダー・試合の詳細など)へ取り直しを知らせるイベント
 const ATTENDANCE_SAVED = 'schedule:attendance-saved'
@@ -61,4 +61,18 @@ export function useAttendance(backend, teamId, events, roster) {
   }, [server])
 
   return { byEvent, error, refresh, loaded: server.seq > 0 }
+}
+
+// 出欠のメモ(migration 043)を使えるか。本番DB(supabase)は列があるかを確かめ、デモでは使える。それ以外(未判定・共有リンク)は false。
+// 043 の適用前のDBでは false(メモの欄を出さず、メモの列も読まない)
+export function useNotesAvailable(backend) {
+  const [state, setState] = useState({ backend: null, value: false })
+  useEffect(() => {
+    let cancelled = false
+    attendanceNotesAvailable(backend).then((value) => !cancelled && setState({ backend, value }))
+    return () => {
+      cancelled = true
+    }
+  }, [backend])
+  return state.backend === backend && state.value
 }

@@ -1,17 +1,16 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CalendarClock, ChevronDown, ChevronRight, MapPin, Pencil, Share2, UserRound, Users, Vote } from 'lucide-react'
-import { GameSetupSheet, SetupField, SetupSection } from '@/components/fun/GameSetupSheet'
+import { CalendarClock, ChevronDown, ChevronRight, MapPin, Share2, UserRound, Users, Vote } from 'lucide-react'
+import { GameSetupSheet, SetupSection } from '@/components/fun/GameSetupSheet'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
-import { Input } from '@/components/ui/input'
-import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
-import { Button } from '@/components/ui/button'
 import { positionColor } from '@/lib/positionStyle'
 import { formatDate } from '@/lib/format'
-import { attendanceSummary, availableForEvent, eventTypeLabel, formatEventTime, trimTime, validateTimes } from '@/lib/schedule'
+import { attendanceSummary, availableForEvent, eventTypeLabel, formatEventTime } from '@/lib/schedule'
 import { cn } from '@/lib/utils'
 import { RESPONSES } from '@/components/schedule/responses'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
+import { AttendanceNoteField } from '@/components/schedule/AttendanceNote'
+import { SubmitBar } from '@/components/schedule/SubmitBar'
 
 
 function MemberChips({ players, previous }) {
@@ -39,13 +38,12 @@ function MemberChips({ players, previous }) {
 // 出欠は参加可能時間帯とは別のデータで、試合の参加者・STARTING FIVE・シューティングの記録対象には影響しない
 // 出欠を入力するのは、画面で選んでいる選手(member)だけ。別の選手にするときは onSwitchMember(画面の「WHO ARE YOU?」)で切り替える。
 // 回答は画面の中だけに持ち、画面の「スケジュールを提出する」で保存する(unsubmitted: この予定に未提出の回答がある)
-export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onSwitchMember, unsubmitted, onUpdate, onShare }) {
+// note: 選んだ選手のメモの入力欄({ value, onChange })。メモを使えない予定・環境では null(入力欄を出さない)
+// answer: 練習・大会の画面からの出欠の回答({ dirtyCount, submitting, error, onSubmit })。指定すると、ATTENDANCE(回答とメモ)だけを表示し、
+//   画面の下に「出欠状況を回答する」(SubmitBar)を出す。参加状況・日時・場所は回答元の画面に表示されているため出さない
+export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onSwitchMember, unsubmitted, note, onShare, answer = null }) {
   const responderId = defaultMember?.id ?? null
   const [listOpen, setListOpen] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [form, setForm] = useState(null)
-  const [error, setError] = useState('')
-  const [saving, setSaving] = useState(false)
   if (!event) return null
 
   const member = roster.find((p) => p.id === responderId) ?? null
@@ -60,36 +58,10 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
     return def ? { mark: def.mark, label: def.label, cls: def.on } : { mark: '−', label: '未回答', cls: 'border-dashed text-muted-foreground' }
   }
 
-  function startEdit() {
-    setForm({ date: event.game_date, start: trimTime(event.start_time), end: trimTime(event.end_time), location: event.location ?? '' })
-    setError('')
-    setEditing(true)
-  }
-
-  async function saveEdit() {
-    const msg = validateTimes(form.start, form.end)
-    if (msg) {
-      setError(msg)
-      return
-    }
-    setSaving(true)
-    try {
-      await onUpdate(event, { game_date: form.date, start_time: form.start || null, end_time: form.end || null, location: form.location || null })
-      setEditing(false)
-    } catch (err) {
-      setError(err.message ?? '保存できませんでした')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   return (
     <GameSetupSheet
       open={!!event}
-      onOpenChange={(next) => {
-        if (!next) setEditing(false)
-        onOpenChange(next)
-      }}
+      onOpenChange={onOpenChange}
       eyebrow={eventTypeLabel(event)}
       title={event.kind === 'tournament' ? (event.name || '大会') : event.kind === 'official' ? (event.opponent_name ? `公式戦 vs ${event.opponent_name}` : '公式戦') : '練習'}
       description={`${formatDate(event.game_date)} ・ ${formatEventTime(event)}${event.location ? ` ・ ${event.location}` : ''}`}
@@ -159,15 +131,30 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         {member && (
           <>
             <AttendanceButtons member={member} response={mine?.response} stale={mineStale} onRespond={(response) => onRespond(event, member.id, response)} />
+            {note && <AttendanceNoteField value={note.value} onChange={note.onChange} stale={mineStale} />}
             {unsubmitted && (
               <p className="rounded-lg bg-amber-100 px-2 py-1.5 text-xs font-bold text-amber-900 dark:bg-amber-500/15 dark:text-amber-200" data-testid="event-unsubmitted">
-                未提出です。画面下の「スケジュールを提出する」で保存されます
+                未提出です。画面下の「{answer ? '出欠状況を回答する' : 'スケジュールを提出する'}」で保存されます
               </p>
             )}
           </>
         )}
       </SetupSection>
 
+      {answer && member && (
+        <SubmitBar
+          dirtyCount={answer.dirtyCount}
+          submitting={answer.submitting}
+          error={answer.error}
+          onSubmit={answer.onSubmit}
+          label="出欠状況を回答する"
+          submittingLabel="回答しています..."
+          testId="answer-submit-bar"
+        />
+      )}
+
+      {!answer && (
+      <>
       <SetupSection icon={Users} title="RESPONSES" sub={`参加可能 ${available.length}人`}>
         <div className={cn('grid gap-1.5 text-center', groups.stale.length > 0 ? 'grid-cols-5' : 'grid-cols-4')}>
           {[
@@ -201,43 +188,17 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         )}
       </SetupSection>
 
-      <SetupSection icon={CalendarClock} title="DATE & PLACE" sub="変更すると、それまでの回答は再確認待ちになります">
-        {editing ? (
-          <div className="flex flex-col gap-3">
-            <SetupField id="event-date" label="開催日">
-              <Input id="event-date" type="date" required value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="h-11 rounded-xl text-base" />
-            </SetupField>
-            <TimeRangeFields idPrefix="event" value={form} onChange={(t) => setForm({ ...form, start: t.start, end: t.end })} />
-            <SetupField id="event-location" label="場所">
-              <Input id="event-location" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="任意" className="h-11 rounded-xl text-base" />
-            </SetupField>
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={() => setEditing(false)}>
-                キャンセル
-              </Button>
-              <Button type="button" className="h-11 rounded-xl" disabled={saving} onClick={saveEdit}>
-                {saving ? '保存中...' : '保存する'}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1 text-sm">
-              <p className="font-bold tabular-nums">
-                {formatDate(event.game_date)} {formatEventTime(event)}
-              </p>
-              <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-                <MapPin className="size-3 shrink-0" />
-                {event.location || '場所未定'}
-              </p>
-            </div>
-            <Button type="button" variant="outline" size="sm" onClick={startEdit}>
-              <Pencil className="size-3.5" />
-              変更
-            </Button>
-          </div>
-        )}
+      {/* 日時・場所は表示のみ(変更は練習・大会・試合の管理画面で行う) */}
+      <SetupSection icon={CalendarClock} title="DATE & PLACE">
+        <div className="min-w-0 text-sm">
+          <p className="font-bold tabular-nums">
+            {formatDate(event.game_date)} {formatEventTime(event)}
+          </p>
+          <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+            <MapPin className="size-3 shrink-0" />
+            {event.location || '場所未定'}
+          </p>
+        </div>
         {onShare && !event.demo && (
           <button
             type="button"
@@ -251,16 +212,18 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
             <ChevronRight className="size-4 text-muted-foreground" />
           </button>
         )}
-        {!event.demo && (
+        {!event.demo && event.kind !== 'practice' && event.kind != null && (
           <Link
-            to={event.kind === 'tournament' ? `/games/t/${event.id}` : event.kind === 'official' ? `/games/${event.id}` : `/practice/sessions/${event.id}`}
+            to={event.kind === 'tournament' ? `/games/t/${event.id}` : `/games/${event.id}`}
             className="press flex items-center justify-between rounded-xl border px-3 py-2.5 text-sm font-bold hover:bg-muted"
           >
-            {event.kind === 'tournament' ? '大会の画面を開く' : event.kind === 'official' ? '試合の記録画面を開く' : 'スクリメージ・シューティングを記録'}
+            {event.kind === 'tournament' ? '大会の画面を開く' : '試合の記録画面を開く'}
             <ChevronRight className="size-4 text-muted-foreground" />
           </Link>
         )}
       </SetupSection>
+      </>
+      )}
     </GameSetupSheet>
   )
 }

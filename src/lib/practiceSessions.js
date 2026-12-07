@@ -127,6 +127,11 @@ export function sessionHeld(session, heldIds) {
   return session.games.some((g) => heldIds.has(g.id))
 }
 
+// 大会の状態: 予定か(PRACTICEのカレンダーの「予定」と同じ判定。試合がまだない、または開始前の試合がある大会)
+export function tournamentPlanned(games) {
+  return games.length === 0 || games.some((g) => g.status === 'scheduled')
+}
+
 // 公式戦を「予定」の形にする(公式戦の出欠・SCHEDULE用。練習(親)には含めない)
 export function officialAsEvent(game) {
   return {

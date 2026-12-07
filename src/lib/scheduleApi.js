@@ -12,7 +12,7 @@
 import { supabase } from '@/supabaseClient'
 import { shareClient } from '@/lib/shareClient'
 import { officialAsEvent, sessionAsEvent, tournamentAsEvent } from '@/lib/practiceSessions'
-import { FULL_MASK, addDays, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
+import { FULL_MASK, addDays, normalizeNote, noteAllowed, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
 
 const DEMO_FORCE_KEY = 'scheduleDemoForced'
 const PRODUCTION_HOSTS = ['basketball-stats-mu.vercel.app']
@@ -204,6 +204,13 @@ function demoEvents(teamId) {
   return base.map((e) => ({ ...e, team_id: teamId, demo: true, status: 'scheduled', ...(overrides[e.id] ?? {}) }))
 }
 
+// デモの予定のダミーの回答(同じ予定・選手なら毎回同じ)
+function demoSeedRow(event, playerId) {
+  if (!event.demo) return null
+  const r = hash(`${event.id}|${playerId}`)
+  return r < 0.35 ? null : { response: r < 0.7 ? 'yes' : r < 0.85 ? 'maybe' : 'no', schedule_key: scheduleKey(event) }
+}
+
 // --- 参加可能日時 ---
 
 // 戻り値: [{ player_id, date, hour_mask }]
@@ -287,18 +294,24 @@ export async function saveAvailability(backend, teamId, changes) {
 
 // migration 041(大会の開始・終了時刻・大会単位の出欠)が適用されているか。未適用のDB(本番の適用前など)では、
 // 大会の時刻の入力・大会の出欠を出さない(列のない大会に時刻を送らない・回答できない出欠を作らない)
+// 未適用と判定した結果は5分だけ使い回す(アプリを開いたままDBに 041 が適用された場合も、開き直さずに大会が表示されるように)
 let tournamentProbe = null
+let tournamentProbeAt = 0
+const PROBE_FALSE_TTL_MS = 5 * 60 * 1000
 export function tournamentScheduleAvailable() {
+  if (tournamentProbe && tournamentProbe.result === false && Date.now() - tournamentProbeAt > PROBE_FALSE_TTL_MS) tournamentProbe = null
   if (!tournamentProbe) {
-    tournamentProbe = supabase
+    tournamentProbeAt = Date.now()
+    const probe = supabase
       .from('tournaments')
       .select('start_time')
       .limit(1)
       .then(({ error }) => {
-        if (!error) return true
+        if (!error) return (probe.result = true)
         if (!isMissingRelation(error)) tournamentProbe = null // 通信エラー等は、次に呼ばれたときに確かめ直す
-        return false
+        return (probe.result = false)
       })
+    tournamentProbe = probe
   }
   return tournamentProbe
 }
@@ -362,7 +375,32 @@ export async function updatePracticeEvent(backend, teamId, event, patch) {
 
 // --- 出欠 ---
 
-// 戻り値: [{ game_id, player_id, response, schedule_key }]
+// migration 043(出欠のメモ。event_attendance.note)が適用されているか。未適用のDB(本番の適用前など)では、メモの列を読まず、
+// メモの欄も出さない(既存の出欠の取得・保存はそのまま動く)。通信エラー等で分からない場合は、次に呼ばれたときに確かめ直す
+let notesProbe = null
+let notesProbeAt = 0
+export function attendanceNotesAvailable(backend) {
+  if (backend === 'demo') return Promise.resolve(true)
+  if (backend !== 'supabase') return Promise.resolve(false)
+  if (notesProbe && notesProbe.result === false && Date.now() - notesProbeAt > PROBE_FALSE_TTL_MS) notesProbe = null
+  if (!notesProbe) {
+    notesProbeAt = Date.now()
+    const probe = supabase
+      .from('event_attendance')
+      .select('note')
+      .limit(1)
+      .then(({ error }) => {
+        if (!error) return (probe.result = true)
+        if (!isMissingRelation(error)) notesProbe = null
+        return (probe.result = false)
+      })
+    notesProbe = probe
+  }
+  return notesProbe
+}
+
+// 戻り値: [{ game_id, player_id, response, schedule_key, note }](043 の適用前・共有リンクの旧版では note なし)。
+// 回答がなくメモだけがある行も返す(response = null)
 export async function fetchAttendance(backend, teamId, events, rosterIds) {
   const ids = events.map((e) => e.id)
   if (ids.length === 0) return []
@@ -377,28 +415,27 @@ export async function fetchAttendance(backend, teamId, events, rosterIds) {
     for (const e of events) {
       for (const playerId of rosterIds) {
         const key = `${e.id}|${playerId}`
-        let row = stored[key]
-        if (!(key in stored) && e.demo) {
-          const r = hash(key)
-          row = r < 0.35 ? null : { response: r < 0.7 ? 'yes' : r < 0.85 ? 'maybe' : 'no', schedule_key: scheduleKey(e) }
-        }
-        if (row?.response) rows.push({ game_id: e.id, player_id: playerId, ...row })
+        const row = key in stored ? stored[key] : demoSeedRow(e, playerId)
+        if (row?.response || row?.note) rows.push({ game_id: e.id, player_id: playerId, ...row })
       }
     }
     return rows
   }
-  // 練習・公式戦の出欠(migration 040 の event_attendance)。予定のIDは練習(親)・公式戦のID。これまでと同じく game_id として返す
-  return fetchAllPages((rangeFrom, rangeTo) =>
-    supabase
+  // 練習・公式戦・大会の出欠(migration 040 の event_attendance)。予定のIDは練習(親)・公式戦・大会のID。これまでと同じく game_id として返す。
+  // 043 の適用後はメモも読む(メモだけの行を含む)
+  const withNotes = await attendanceNotesAvailable(backend)
+  return fetchAllPages((rangeFrom, rangeTo) => {
+    let q = supabase
       .from('event_attendance')
-      .select('game_id:event_id, kind:event_kind, player_id, response, schedule_key')
+      .select(withNotes ? 'game_id:event_id, kind:event_kind, player_id, response, schedule_key, note' : 'game_id:event_id, kind:event_kind, player_id, response, schedule_key')
       .eq('team_id', teamId)
       .in('event_id', ids)
-      .not('response', 'is', null)
+    q = withNotes ? q.or('response.not.is.null,note.not.is.null') : q.not('response', 'is', null)
+    return q
       .order('event_id')
       .order('player_id')
       .range(rangeFrom, rangeTo)
-  )
+  })
 }
 
 export async function saveAttendance(backend, teamId, event, playerId, response) {
@@ -411,15 +448,41 @@ export async function saveAttendance(backend, teamId, event, playerId, response)
   const row = { response, schedule_key: response ? scheduleKey(event) : null }
   if (backend === 'demo') {
     const data = loadDemo(teamId)
-    data.attendance[`${event.id}|${playerId}`] = row
+    const key = `${event.id}|${playerId}`
+    // 回答だけを変える(登録済みのメモは残す)
+    data.attendance[key] = { ...((key in data.attendance ? data.attendance[key] : demoSeedRow(event, playerId)) ?? {}), ...row }
     saveDemo(teamId, data)
     return
   }
+  // 回答と schedule_key だけを送る(note は送らない = 登録済みのメモは変わらない)
   const { error } = await supabase
     .from('event_attendance')
     .upsert({ team_id: teamId, event_kind: event.kind ?? 'practice', event_id: event.id, player_id: playerId, ...row }, { onConflict: 'event_kind,event_id,player_id' })
   // DBは最新の予定と schedule_key を照合し、予定が変わっていれば schedule_stale、保存期間を過ぎた予定なら schedule_expired で拒否する(共有リンクと同じ扱い)
   if (error?.message === 'schedule_stale') throw Object.assign(new Error('share_stale'), { shareStatus: 'stale' })
+  if (error?.message === 'schedule_expired') throw Object.assign(new Error('share_out_of_scope'), { shareStatus: 'out_of_scope' })
+  if (error) throw error
+}
+
+// メモだけの保存(練習・大会)。回答(response・schedule_key)は送らない = 回答は変わらない
+// (日時・場所の変更で再確認待ちになっている回答も、再確認待ちのまま)。空白だけ・空は削除(null)
+export async function saveAttendanceNote(backend, teamId, event, playerId, note) {
+  if (!noteAllowed(event)) throw new Error('この予定にはメモを登録できません')
+  const value = normalizeNote(note)
+  if (backend === 'share') {
+    await callShareSave('save_shared_attendance_note', { p_game_id: event.id, p_player_id: playerId, p_note: value })
+    return
+  }
+  if (backend === 'demo') {
+    const data = loadDemo(teamId)
+    const key = `${event.id}|${playerId}`
+    data.attendance[key] = { response: null, schedule_key: null, ...((key in data.attendance ? data.attendance[key] : demoSeedRow(event, playerId)) ?? {}), note: value }
+    saveDemo(teamId, data)
+    return
+  }
+  const { error } = await supabase
+    .from('event_attendance')
+    .upsert({ team_id: teamId, event_kind: event.kind, event_id: event.id, player_id: playerId, note: value }, { onConflict: 'event_kind,event_id,player_id' })
   if (error?.message === 'schedule_expired') throw Object.assign(new Error('share_out_of_scope'), { shareStatus: 'out_of_scope' })
   if (error) throw error
 }

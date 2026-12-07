@@ -29,10 +29,25 @@ const lanes = S.eventLanes([
   { id: 'a', start_time: '18:00', end_time: '20:00' },
   { id: 'b', start_time: '19:00', end_time: '21:00' },
   { id: 'c', start_time: '21:00', end_time: '22:00' },
-  { id: 'd', start_time: null },
+  { id: 'e', start_time: null, end_time: '20:00' },
 ])
-check('同じ日に重なる予定は横に並べ、重ならない予定は全幅、時刻未定は対象外',
-  lanes.get('a').lanes === 2 && lanes.get('b').lanes === 2 && lanes.get('a').lane !== lanes.get('b').lane && lanes.get('c').lanes === 1 && !lanes.has('d'), Object.fromEntries(lanes))
+check('同じ日に重なる予定は横に並べ、重ならない予定は全幅、開始未設定(終了だけ)の予定は対象外',
+  lanes.get('a').lanes === 2 && lanes.get('b').lanes === 2 && lanes.get('a').lane !== lanes.get('b').lane && lanes.get('c').lanes === 1 && !lanes.has('e'), Object.fromEntries(lanes))
+// 終日の予定(開始・終了とも未設定)は表示上だけ 0:00〜24:00。同じ日のほかの予定と横に分け合う(DBの時刻は null のまま)
+check('終日の予定(練習・大会)は 0:00〜24:00 の縦列全体(表示用の範囲)。開始または終了のどちらかがある予定・時刻のない公式戦は従来どおり',
+  S.isAllDayEvent({ start_time: null, end_time: null }) && JSON.stringify(S.eventDisplaySpan({ start_time: null, end_time: null })) === '[0,1440]' &&
+  JSON.stringify(S.eventDisplaySpan({ start_time: '09:00', end_time: null })) === '[540,600]' && S.eventDisplaySpan({ start_time: null, end_time: '10:00' }) === null &&
+  S.isAllDayEvent({ kind: 'tournament', start_time: null, end_time: null }) && !S.isAllDayEvent({ kind: 'official', start_time: null, end_time: null }) &&
+  S.eventDisplaySpan({ kind: 'official', start_time: null, end_time: null }) === null)
+const allDayLanes = S.eventLanes([{ id: 'd', start_time: null, end_time: null }, { id: 'x', start_time: '19:00', end_time: '21:00' }])
+const soloAllDay = S.eventLanes([{ id: 'd', start_time: null, end_time: null }])
+check('終日の予定は同じ日の時刻のある予定と横に並び、1件だけなら列の全幅',
+  allDayLanes.get('d').lanes === 2 && allDayLanes.get('x').lanes === 2 && allDayLanes.get('d').lane !== allDayLanes.get('x').lane && soloAllDay.get('d').lanes === 1)
+// --- メモ(043) ---
+check('メモ: 前後の空白(全角を含む)を除き、空・空白だけは null。途中の改行は残す',
+  S.normalizeNote('  30分遅れます　') === '30分遅れます' && S.normalizeNote('　 \n ') === null && S.normalizeNote('') === null && S.normalizeNote(null) === null && S.normalizeNote(' a\nb ') === 'a\nb')
+check('メモ: 練習・大会だけ(公式戦は対象外)。上限は300文字',
+  S.noteAllowed({ kind: 'practice' }) && S.noteAllowed({ kind: 'tournament' }) && !S.noteAllowed({ kind: 'official' }) && S.NOTE_MAX === 300)
 
 // --- 7. カレンダーの日付タップ(個人のスケジュール調整は開かない) ---
 const daySessions = [

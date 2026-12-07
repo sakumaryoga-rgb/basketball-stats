@@ -22,7 +22,8 @@ try {
   await page.getByTestId('week-grid').waitFor()
   const state = () => page.evaluate(() => window.__state)
 
-  check('1. 1日12ブロック(7日分で84個)を表示する', (await page.locator('[data-block]').count()) === 84)
+  // 12/10 は終日の予定(時刻未定の練習)があるため、その日の時間帯は予定のブロックで覆い、入力ブロックを出さない(6日分で72個)
+  check('1. 1日12ブロック(終日の予定がない6日分で72個)を表示し、終日の予定がある日には入力ブロックを出さない', (await page.locator('[data-block]').count()) === 72 && (await page.locator('[data-block^="2026-12-10|"]').count()) === 0)
   // 以前の1時間単位の入力(12/7の18時だけ)は「一部」と表示し、表示しただけでは変えない
   const legacy = page.locator('[data-block="2026-12-07|9"]')
   check('1. 以前の1時間単位の入力は「一部」と表示し、表示しただけではデータを変えない', (await legacy.getAttribute('aria-label')).includes('一部') && (await state()).masks['2026-12-07'] === bits(18))
@@ -60,7 +61,11 @@ try {
   meGeo = { e1: await geo(e1), e2: await geo(e2) }
   check('1(予定). 重なる2つの予定は、列の幅を2等分した大きさで表示する(つぶれない)', meGeo.e1.width >= meGeo.e1.col / 2 - 3 && meGeo.e2.width >= meGeo.e2.col / 2 - 3, meGeo)
   check('2. 練習予定は練習(親)単位で同じ色・「練習」と表示する(スクリメージ・シューティングの区分はない)', (await e1.evaluate((el) => getComputedStyle(el).backgroundColor)) === (await e2.evaluate((el) => getComputedStyle(el).backgroundColor)) && (await e1.textContent()).includes('練習'))
-  check('2. 時刻未定の予定も日付の下に表示する', await page.getByRole('button', { name: /終日の予定/ }).isVisible())
+  // 終日の予定(開始・終了とも未設定)は 0:00〜24:00 の縦列全体を覆う(日付の見出しには重ねて出さない)
+  const allDayEvent = page.getByRole('button', { name: /練習 終日。タップで出欠を入力/ })
+  const allDayGeo = await allDayEvent.evaluate((el) => ({ top: el.offsetTop, height: el.offsetHeight, width: el.offsetWidth, col: el.parentElement.offsetWidth, colH: el.parentElement.offsetHeight, inHeader: !!el.closest('.sticky') }))
+  check('2. 終日の予定は 0:00〜24:00 の縦列全体(高さ・横幅とも列全体)を予定のブロックで覆い、見出しには出さない',
+    (await allDayEvent.count()) === 1 && allDayGeo.top <= 2 && allDayGeo.height >= allDayGeo.colH - 4 && allDayGeo.width >= allDayGeo.col - 3 && !allDayGeo.inHeader, allDayGeo)
 
   // ===== 2+3. 予定のタップ → 既存の出欠入力画面、メンバーの切り替え =====
   const masksBeforeEventTap = JSON.stringify((await state()).masks)

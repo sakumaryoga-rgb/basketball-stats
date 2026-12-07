@@ -1,0 +1,205 @@
+#!/bin/bash
+# migration 043(出欠のメモ)の検証。ローカルのPostgreSQLで実行する(本番には接続しない)。
+#   前提: bash tests/db/cluster.sh start
+#   確認: 既存の出欠の保全、メモの登録・変更・削除、メモだけの保存、通常の画面(PostgRESTのupsertと同じSQL)・共有リンクからの保存、
+#         旧クライアントによるメモの消失の防止、未契約チーム・他チーム・共有リンクで選んでいない選手のメモの漏えい防止、
+#         日時・場所の変更時の整合性、保存期間、共有リンクの公開範囲・緊急停止、無料開放・有料機能の設定、緊急対応SQL、切り戻しと再適用
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+PGPORT=${PGPORT:-55432}
+DB=attendance_notes_test
+export PGTZ=Asia/Tokyo
+cd "$REPO"
+P="psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -v ON_ERROR_STOP=1"
+T="psql -h 127.0.0.1 -p $PGPORT -U postgres -d $DB -q -tA"
+bash tests/db/load_base.sh $DB >/dev/null 2>&1
+for f in 036_practice_schedule 037_paid_features 038_schedule_retention 039_schedule_share 040_practice_sessions; do
+  $P -f supabase/migrations/$f.sql 2>&1 | grep -v NOTICE
+done
+fail=0
+total=0
+check() { total=$((total+1)); if [ "$2" = "$3" ]; then echo "PASS | $1"; else echo "FAIL | $1 | 期待: $3 | 結果: $2"; fail=$((fail+1)); fi; }
+as_user() { $T -c "set role authenticated; set request.jwt.claims = '{\"sub\":\"$1\"}'; $2" 2>&1; }
+as_anon() { $T -c "set role anon; set request.jwt.claims = ''; $1" 2>&1; }
+
+A=aaaaaaaa-0000-0000-0000-000000000000   # プロ版(schedule)の利用権限あり
+B=bbbbbbbb-0000-0000-0000-000000000000   # 利用権限あり(別チーム)
+C=cccccccc-0000-0000-0000-000000000000   # 利用権限なし(未契約)
+UA=00000000-0000-0000-0000-0000000000a1; UB=00000000-0000-0000-0000-0000000000b1; UC=00000000-0000-0000-0000-0000000000c1
+PA1=aaaaaaaa-0000-0000-0000-0000000000a1; PA2=aaaaaaaa-0000-0000-0000-0000000000a2; PB1=bbbbbbbb-0000-0000-0000-0000000000b1; PC1=cccccccc-0000-0000-0000-0000000000c1
+GUEST=aaaaaaaa-0000-0000-0000-0000000000f1
+SA=aaaaaaaa-5555-0000-0000-000000000000; SOLD=aaaaaaaa-5555-0000-0000-0000000000ff; SB=bbbbbbbb-5555-0000-0000-000000000000; SC=cccccccc-5555-0000-0000-000000000000
+TA=aaaaaaaa-1111-0000-0000-000000000000; GAO=00000000-0000-0000-0000-00000000aa0f; GAX=00000000-0000-0000-0000-00000000aa1f
+$P <<SQL
+insert into teams(id, name) values ('$A', 'TEAM A'), ('$B', 'TEAM B'), ('$C', 'TEAM C');
+insert into auth.users(id) values ('$UA'), ('$UB'), ('$UC');
+insert into team_members(team_id, user_id) values ('$A', '$UA'), ('$B', '$UB'), ('$C', '$UC');
+insert into players(id, team_id, name, number) values ('$PA1', '$A', '佐藤', 1), ('$PA2', '$A', '田中', 2), ('$PB1', '$B', 'B1', 1), ('$PC1', '$C', 'C1', 1);
+insert into games(id, team_id, game_type, game_date, status) values ('$GAX', '$A', 'practice', current_date + 1, 'scheduled');
+update players set guest_game_id = null;
+insert into players(id, team_id, name, number, guest_game_id) values ('$GUEST', '$A', 'ゲスト', 99, '$GAX');
+insert into practice_sessions(id, team_id, session_date, location) values ('$SA', '$A', current_date + 1, '体育館'), ('$SOLD', '$A', current_date - 400, null),
+  ('$SB', '$B', current_date + 1, null), ('$SC', '$C', current_date + 1, null);
+insert into tournaments(id, team_id, name, game_date) values ('$TA', '$A', '大会A', current_date + 3);
+insert into games(id, team_id, game_type, tournament_id, game_date, status) values ('$GAO', '$A', 'official', '$TA', current_date + 3, 'scheduled');
+insert into team_feature_grants(team_id, feature_key, grant_type, reason) values ('$A', 'schedule', 'developer', 'test'), ('$B', 'schedule', 'developer', 'test');
+-- 既存の出欠(043 の後も変わらないこと)
+insert into event_attendance(team_id, event_kind, event_id, player_id, response, schedule_key)
+  select '$A', 'practice', '$SA', '$PA2', 'no', app_private.practice_session_key(s) from practice_sessions s where s.id = '$SA';
+insert into event_attendance(team_id, event_kind, event_id, player_id, response, schedule_key)
+  select '$A', 'official', '$GAO', '$PA1', 'maybe', app_private.schedule_key_of(g) from games g where g.id = '$GAO';
+insert into event_attendance(team_id, event_kind, event_id, player_id, response, schedule_key)
+  select '$B', 'practice', '$SB', '$PB1', 'yes', app_private.practice_session_key(s) from practice_sessions s where s.id = '$SB';
+SQL
+# 040 の関数で発行した共有リンク(event_scope = 2。期間内のすべて)。041・043 の後も大会を含めない(公開範囲を広げない)こと
+OLD_TOKEN=$(as_user $UA "select token from create_schedule_share('$A', array['attendance'], current_date, current_date + 6, null, '旧リンク', null)")
+$P -f supabase/migrations/041_tournament_schedule_attendance.sql 2>&1 | grep -v NOTICE
+$P -f supabase/migrations/042_pro_unlock_requests.sql 2>&1 | grep -v NOTICE
+# 041 以降の大会の出欠(既存のデータとして残ること)
+$P -c "insert into event_attendance(team_id, event_kind, event_id, player_id, response, schedule_key) select '$A', 'tournament', '$TA', '$PA1', 'yes', app_private.tournament_key(t) from tournaments t where t.id = '$TA'"
+NEW_TOKEN=$(as_user $UA "select token from create_schedule_share('$A', array['availability','attendance'], current_date, current_date + 6, null, '', null)")
+GRANTS0="$($T -c "select count(*) from team_feature_grants where revoked_at is null and feature_key = 'schedule'")|$($T -c "select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x::text), '')) from (select * from paid_features) x")"
+ATT_COLS="team_id, event_kind, event_id, player_id, response, schedule_key, updated_at"
+snap_att() { $T -c "select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x.event_kind, x.event_id, x.player_id), '')) from (select $ATT_COLS from event_attendance) x"; }
+
+check '確認SQL: 043 の precheck・適用状況・切り分けSQLが、適用前に実行できる' "$($T -f supabase/checks/043_precheck.sql >/dev/null 2>&1 && $T -f supabase/checks/043_applied_status.sql >/dev/null 2>&1 && $T -f supabase/checks/043_share_scope_diagnosis.sql >/dev/null 2>&1 && echo ok)" 'ok'
+check '確認SQL: 適用前は has_041 = true、applied_043 = false' "$($T -f supabase/checks/043_applied_status.sql | cut -d'|' -f1-2)" 't|f'
+check '切り分けSQL: 041 の前のリンク(scope 2)と 041 の後のリンク(scope 3)を区別して数える' "$($T -f supabase/checks/043_share_scope_diagnosis.sql | cut -d'|' -f1-4 | tr '\n' ' ')" '2|attendance|all-in-period|1 3|attendance,availability|all-in-period|1 '
+
+# ===== 043 =====
+PRE=$($T -f supabase/checks/043_precheck.sql | cut -d'|' -f3-9)
+INTEGRITY_BEFORE=$($T -f supabase/checks/043_integrity_snapshot.sql)
+ATT0=$(snap_att)
+$P -f supabase/migrations/043_attendance_notes.sql 2>&1 | grep -v NOTICE
+check '043 適用直後: 既存データの整合性確認SQL(21項目)が適用前と同じ' "$($T -f supabase/checks/043_integrity_snapshot.sql)" "$INTEGRITY_BEFORE"
+check '043 適用直後: 出欠の件数・全列・共有リンクの数が precheck と同じ' "$($T -f supabase/checks/043_postcheck.sql | cut -d'|' -f4-10)" "$PRE"
+check '043 適用直後: メモ 0件・不正なメモ 0件・共有リンクの関数は稼働中のまま(anon・authenticated)' "$($T -f supabase/checks/043_postcheck.sql | cut -d'|' -f1-3,10-12)" 't|0|0|f|anon=1 authenticated=1|0'
+check '043 適用状況: 列・制約・トリガー・共有リンクの関数がそろっている' "$($T -f supabase/checks/043_applied_status.sql | cut -d'|' -f2-9)" 't|t|t|t|t|t|f|f'
+check '043 権限: RLS・ポリシーは 041 と同じ、メモの列は authenticated だけ、共有リンクの関数は稼働中の権限、重複定義なし' "$($T -f supabase/checks/043_permissions_check.sql)" 't|5|t|t|select=1 insert=1 update=1|get_shared_schedule:0110 save_shared_attendance:0110 save_shared_attendance_note:0110|event_attendance_validate:0000|t|get_shared_schedule=1 save_shared_attendance=1 save_shared_attendance_note=1'
+check '043: 二重に適用しようとすると、何も変更せずに中断する' "$($T -f supabase/migrations/043_attendance_notes.sql 2>&1 | grep -o 'すでに適用されている' | head -1)|$($T -f supabase/checks/043_integrity_snapshot.sql | md5)" "すでに適用されている|$(echo "$INTEGRITY_BEFORE" | md5)"
+check '043: 既存の出欠は変わらない(全列)' "$(snap_att)" "$ATT0"
+
+KEY_SA=$($T -c "select app_private.practice_session_key(s) from practice_sessions s where id = '$SA'")
+KEY_TA=$($T -c "select app_private.tournament_key(t) from tournaments t where id = '$TA'")
+# 通常の画面の保存は PostgREST の upsert(送った列だけを ON CONFLICT DO UPDATE SET で更新する)と同じSQLで確かめる
+upsert_resp() { # $1 user $2 kind $3 event $4 player $5 response(sql) $6 key(sql)
+  as_user $1 "insert into event_attendance(team_id, event_kind, event_id, player_id, response, schedule_key) values ('$A', '$2', '$3', '$4', $5, $6)
+    on conflict (event_kind, event_id, player_id) do update set team_id = excluded.team_id, event_kind = excluded.event_kind, event_id = excluded.event_id,
+    player_id = excluded.player_id, response = excluded.response, schedule_key = excluded.schedule_key returning coalesce(response, '-')"; }
+upsert_note() { # $1 user $2 team $3 kind $4 event $5 player $6 note(sql)
+  as_user $1 "insert into event_attendance(team_id, event_kind, event_id, player_id, note) values ('$2', '$3', '$4', '$5', $6)
+    on conflict (event_kind, event_id, player_id) do update set team_id = excluded.team_id, event_kind = excluded.event_kind, event_id = excluded.event_id,
+    player_id = excluded.player_id, note = excluded.note returning coalesce(note, '(null)')"; }
+note_of() { $T -c "select coalesce(note, '(null)') || '|' || coalesce(response, '-') from event_attendance where event_id = '$1' and player_id = '$2'"; }
+
+# --- 登録・変更・削除 ---
+check 'メモ: 回答と一緒に登録できる(回答 → メモの順に保存)' "$(upsert_resp $UA practice $SA $PA1 "'yes'" "'$KEY_SA'")|$(upsert_note $UA $A practice $SA $PA1 "'30分遅れて到着します'")" 'yes|30分遅れて到着します'
+check 'メモ: 変更できる(回答は変わらない)' "$(upsert_note $UA $A practice $SA $PA1 "'仕事が終わり次第参加します'")|$(note_of $SA $PA1)" '仕事が終わり次第参加します|仕事が終わり次第参加します|yes'
+check 'メモ: 空文字で削除できる(未設定 = null)' "$(upsert_note $UA $A practice $SA $PA1 "''")|$(note_of $SA $PA1)" '(null)|(null)|yes'
+check 'メモ: 空白だけ(全角スペース・改行を含む)は未設定' "$(upsert_note $UA $A practice $SA $PA1 "E'　 \n '")" '(null)'
+check 'メモ: 前後の空白は除き、途中の改行は残す' "$(upsert_note $UA $A practice $SA $PA1 "E'  早退します\n20時頃  '" | tr '\n' '~')" '早退します~20時頃~'
+check 'メモ: 300文字まで登録できる' "$(upsert_note $UA $A practice $SA $PA1 "repeat('あ', 300)" >/dev/null; $T -c "select char_length(note) from event_attendance where event_id = '$SA' and player_id = '$PA1'")" '300'
+check 'メモ: 301文字は保存できない(DBの制約)' "$(upsert_note $UA $A practice $SA $PA1 "repeat('あ', 301)" | grep -o 'event_attendance_note_length' | head -1)" 'event_attendance_note_length'
+check 'メモ: HTMLは文字のまま保存する(変換しない)' "$(upsert_note $UA $A practice $SA $PA1 "'<b>遅刻</b><script>x</script>'")" '<b>遅刻</b><script>x</script>'
+check 'メモ: 回答のない選手もメモだけ登録できる(メモだけの保存)' "$(upsert_note $UA $A practice $SA $PA2 "'当日まで分かりません'")|$(upsert_note $UA $A tournament $TA $PA2 "'途中で早退します'")|$(note_of $TA $PA2)" '当日まで分かりません|途中で早退します|途中で早退します|-'
+check 'メモ: 同じ選手でも予定ごとに別のメモ' "$(note_of $SA $PA2)/$(note_of $TA $PA2)" '当日まで分かりません|no/途中で早退します|-'
+check 'メモ: 公式戦(個別の試合)には付けられない' "$(upsert_note $UA $A official $GAO $PA1 "'x'" | grep -o 'event_attendance_note_kind' | head -1)" 'event_attendance_note_kind'
+check 'メモ: ゲスト選手は登録できない' "$(upsert_note $UA $A practice $SA $GUEST "'x'" | grep -o 'この選手は回答できません' | head -1)" 'この選手は回答できません'
+check 'メモ: 保存期間を過ぎた予定には新しく付けられない' "$(upsert_note $UA $A practice $SOLD $PA1 "'x'" | grep -o 'schedule_expired' | head -1)" 'schedule_expired'
+
+# --- 旧クライアント ---
+upsert_note $UA $A practice $SA $PA1 "'30分遅れて到着します'" >/dev/null
+check '旧クライアント: 出欠だけの保存(note を送らない)ではメモが消えない' "$(upsert_resp $UA practice $SA $PA1 "'maybe'" "'$KEY_SA'")|$(note_of $SA $PA1)" 'maybe|30分遅れて到着します|maybe'
+check '旧クライアント: 回答の解除(response = null)でもメモは残る' "$(upsert_resp $UA practice $SA $PA1 "null" "null")|$(note_of $SA $PA1)" '-|30分遅れて到着します|-'
+upsert_resp $UA practice $SA $PA1 "'yes'" "'$KEY_SA'" >/dev/null
+check '旧クライアント: 共有リンクの出欠の保存(save_shared_attendance)でもメモは消えない' "$(as_anon "select get_shared_schedule('$NEW_TOKEN', null)->>'status'; select save_shared_attendance('$NEW_TOKEN', '$SA', '$PA1', 'no', '$KEY_SA')->>'status'" | tr '\n' ' ')|$(note_of $SA $PA1)" 'ok ok |30分遅れて到着します|no'
+
+# --- 日時・場所の変更 ---
+$P -c "update practice_sessions set location = '別の体育館' where id = '$SA'"
+NEWKEY_SA=$($T -c "select app_private.practice_session_key(s) from practice_sessions s where id = '$SA'")
+check '日時・場所の変更: メモだけの変更は保存でき、回答は再確認待ち(古い schedule_key)のまま' "$(upsert_note $UA $A practice $SA $PA1 "'変更後もこの時間に参加します'")|$($T -c "select response || '|' || (schedule_key = '$KEY_SA') from event_attendance where event_id = '$SA' and player_id = '$PA1'")" '変更後もこの時間に参加します|no|true'
+check '日時・場所の変更: 古い予定への回答は保存しない(schedule_stale。これまでどおり)' "$(upsert_resp $UA practice $SA $PA1 "'yes'" "'$KEY_SA'" | grep -o schedule_stale | head -1)" 'schedule_stale'
+check '日時・場所の変更: 同じ回答・古い schedule_key の送り直しも schedule_stale(041 と同じ)' "$(upsert_resp $UA practice $SA $PA1 "'no'" "'$KEY_SA'" | grep -o schedule_stale | head -1)" 'schedule_stale'
+check '日時・場所の変更: 最新の予定で回答し直すと確定し、メモは残る' "$(upsert_resp $UA practice $SA $PA1 "'yes'" "'$NEWKEY_SA'")|$(note_of $SA $PA1)" 'yes|変更後もこの時間に参加します|yes'
+check '日時・場所の変更: 共有リンクからのメモだけの保存も、再確認待ちの回答を確定しない' "$($P -c "update practice_sessions set location = '体育館' where id = '$SA'"; as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA1', '共有リンクから変更')->>'status'")|$($T -c "select response || '|' || (schedule_key = '$NEWKEY_SA') || '|' || note from event_attendance where event_id = '$SA' and player_id = '$PA1'")" 'ok|yes|true|共有リンクから変更'
+KEY_SA=$($T -c "select app_private.practice_session_key(s) from practice_sessions s where id = '$SA'")
+
+# --- 権限・漏えい ---
+check '権限: 同じチームのメンバーはメモを読める' "$(as_user $UA "select count(*) from event_attendance where note is not null")" '3'
+check '権限: 他チームのメンバーはメモを読めない' "$(as_user $UB "select count(*) from event_attendance where team_id = '$A'")" '0'
+check '権限: 他チームの予定・選手にはメモを付けられない(自分のチームIDを付けても)' "$(upsert_note $UB $B practice $SA $PB1 "'x'" | grep -oE 'row-level security|この予定には回答できません' | head -1 | sed 's/.*/rejected/')|$(upsert_note $UB $A practice $SA $PA1 "'x'" | grep -oE 'row-level security|violates' | head -1 | sed 's/.*/rejected/')" 'rejected|rejected'
+check '権限: 未契約チームのメンバーは、自分のチームのメモも登録・取得できない(プロ版の利用権限)' "$(upsert_note $UC $C practice $SC $PC1 "'x'" | grep -o 'row-level security' | head -1)|$(as_user $UC "select count(*) from event_attendance")" 'row-level security|0'
+check '権限: anon は出欠・メモを直接読めない' "$(as_anon "select count(*) from event_attendance" | grep -o 'permission denied' | head -1)" 'permission denied'
+
+# --- 共有リンク ---
+check '共有リンク: 選んだ選手のメモだけを返す(ほかの選手のメモは含めない)' "$(as_anon "select jsonb_path_query_array(get_shared_schedule('$NEW_TOKEN', '$PA2')->'member'->'attendance', '\$[*].note') ")" '["当日まで分かりません", "途中で早退します"]'
+check '共有リンク: 選手を選ばない場合は、メモ・回答を返さない' "$(as_anon "select (get_shared_schedule('$NEW_TOKEN', null) ? 'member')::text || '|' || (get_shared_schedule('$NEW_TOKEN', null)::text like '%当日まで%')::text")" 'false|false'
+check '共有リンク: share に event_scope と notes を返す' "$(as_anon "select (get_shared_schedule('$NEW_TOKEN', null)->'share'->>'event_scope') || '|' || (get_shared_schedule('$NEW_TOKEN', null)->'share'->>'notes')")" '3|true'
+check '共有リンク: メモの登録・変更・削除(選んだ選手1人分)' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$TA', '$PA1', '仕事が終わり次第')->>'status'")|$(note_of $TA $PA1)|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$TA', '$PA1', '  ')->>'status'")|$(note_of $TA $PA1)" 'ok|仕事が終わり次第|yes|ok|(null)|yes'
+check '共有リンク: 他チームの選手・ゲスト選手のメモは保存しない' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PB1', 'x')->>'status'")|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$GUEST', 'x')->>'status'")" 'forbidden|forbidden'
+check '共有リンク: 公式戦・リンクの対象外の予定・他チームの予定には保存しない' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$GAO', '$PA1', 'x')->>'status'")|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SB', '$PA1', 'x')->>'status'")" 'out_of_scope|out_of_scope'
+check '共有リンク: 301文字は保存しない' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA1', repeat('あ', 301))->>'status'")" 'invalid_request'
+check '共有リンク: 不正なトークン・無効化したリンクでは保存しない' "$(as_anon "select save_shared_attendance_note('xxx', '$SA', '$PA1', 'x')->>'status'")|$(as_anon "select save_shared_attendance_note('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', '$SA', '$PA1', 'x')->>'status'")" 'invalid|invalid'
+AV_TOKEN=$(as_user $UA "select token from create_schedule_share('$A', array['availability'], current_date, current_date + 6, null, '', null)")
+check '共有リンク: 出欠回答を含まないリンク(参加可能時間だけ)ではメモを保存しない' "$(as_anon "select save_shared_attendance_note('$AV_TOKEN', '$SA', '$PA1', 'x')->>'status'")" 'forbidden'
+check '公開範囲: 041 の前のリンク(scope 2)は大会を表示しない・大会のメモを保存しない・メモは練習の分だけ' "$(as_anon "select jsonb_path_query_array(get_shared_schedule('$OLD_TOKEN', '$PA2')->'events', '\$[*].kind')")|$(as_anon "select save_shared_attendance_note('$OLD_TOKEN', '$TA', '$PA2', 'x')->>'status'")|$(as_anon "select jsonb_path_query_array(get_shared_schedule('$OLD_TOKEN', '$PA2')->'member'->'attendance', '\$[*].note')")|$(as_anon "select get_shared_schedule('$OLD_TOKEN', null)->'share'->>'event_scope'")" '["practice", "practice", "official"]|out_of_scope|["当日まで分かりません"]|2'
+check '公開範囲: 041 の後のリンク(scope 3)は大会を表示する' "$(as_anon "select jsonb_path_query_array(get_shared_schedule('$NEW_TOKEN', null)->'events', '\$[*].kind')")" '["practice", "practice", "official", "tournament"]'
+check '公開範囲: 共有リンクの設定(範囲・対象)は 043 で変わらない' "$($T -c "select string_agg(event_scope::text, ',' order by created_at) from schedule_shares")" '2,3,3'
+$P -c "update schedule_shares set revoked_at = now() where token_hash = encode(extensions.digest('$AV_TOKEN', 'sha256'), 'hex')"
+check '共有リンク: 無効化したリンクでは保存しない' "$(as_anon "select save_shared_attendance_note('$AV_TOKEN', '$SA', '$PA1', 'x')->>'status'")" 'revoked'
+$P -c "delete from team_feature_grants where team_id = '$A'"
+check '共有リンク: プロ版の利用権限がなくなったチームのリンクでは、閲覧・メモの保存をしない' "$(as_anon "select get_shared_schedule('$NEW_TOKEN', '$PA1')->>'status'")|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA1', 'x')->>'status'")" 'unavailable|unavailable'
+check '権限: プロ版の利用権限がなくなると、メンバーもメモを読めない' "$(as_user $UA "select count(*) from event_attendance where note is not null")" '0'
+$P -c "insert into team_feature_grants(team_id, feature_key, grant_type, reason) values ('$A', 'schedule', 'developer', 'test')"
+
+# --- 共有リンクの緊急停止 ---
+$P -f supabase/ops/039_disable_share_links.sql >/dev/null 2>&1
+check '緊急停止(039 の手順): メモの保存の関数も保存しない(関数の中で確認)' "$($T -c "select public.save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA1', 'x')->>'status'")|$(note_of $SA $PA1)" 'unavailable|共有リンクから変更|yes'
+$P -f supabase/ops/039_enable_share_links.sql >/dev/null 2>&1
+$P -f supabase/ops/043_disable_share_links.sql >/dev/null 2>&1
+check '緊急停止(043 の手順): 7つの関数すべての実行権限を外す' "$($T -f supabase/checks/043_permissions_check.sql | cut -d'|' -f6)" 'get_shared_schedule:0000 save_shared_attendance:0000 save_shared_attendance_note:0000'
+$P -f supabase/ops/043_enable_share_links.sql >/dev/null 2>&1
+check '緊急停止(043 の手順): 再開で元の権限に戻る' "$($T -f supabase/checks/043_permissions_check.sql | cut -d'|' -f6)" 'get_shared_schedule:0110 save_shared_attendance:0110 save_shared_attendance_note:0110'
+
+# --- メモの保存の停止(データを保持) ---
+$P -f supabase/ops/043_disable_notes.sql >/dev/null 2>&1
+check 'メモの保存の停止: メモの保存は権限のエラー、出欠の回答は保存できる、登録済みのメモは残る' "$(upsert_note $UA $A practice $SA $PA2 "'x'" | grep -o 'permission denied' | head -1)|$(upsert_resp $UA practice $SA $PA2 "'yes'" "'$KEY_SA'")|$(note_of $SA $PA2)|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA2', 'x')" | grep -o 'permission denied' | head -1)" 'permission denied|yes|当日まで分かりません|yes|permission denied'
+check 'メモの保存の停止: 適用状況SQLで notes_stopped = true' "$($T -f supabase/checks/043_applied_status.sql | cut -d'|' -f9)" 't'
+$P -f supabase/ops/043_enable_notes.sql >/dev/null 2>&1
+check 'メモの保存の再開: メモを保存できる・権限が 043 の適用時と同じ' "$(upsert_note $UA $A practice $SA $PA2 "'再開後のメモ'")|$($T -f supabase/checks/043_permissions_check.sql | cut -d'|' -f5,6)" '再開後のメモ|select=1 insert=1 update=1|get_shared_schedule:0110 save_shared_attendance:0110 save_shared_attendance_note:0110'
+
+# --- 予定の削除・保存期間 ---
+$P -c "insert into practice_sessions(id, team_id, session_date) values ('aaaaaaaa-5555-0000-0000-0000000000d1', '$A', current_date + 2)"
+upsert_note $UA $A practice aaaaaaaa-5555-0000-0000-0000000000d1 $PA1 "'削除される予定'" >/dev/null
+check '予定の削除: 出欠の行と一緒にメモも削除される' "$($P -c "delete from practice_sessions where id = 'aaaaaaaa-5555-0000-0000-0000000000d1'"; $T -c "select count(*) from event_attendance where event_id = 'aaaaaaaa-5555-0000-0000-0000000000d1'")" '0'
+check '保存期間: 確認SQLの期待値(行ごと削除・削除処理は 043 で変えない・自動削除なし)' "$($T -f supabase/checks/043_retention_check.sql | cut -d'|' -f2,3,6)" 't|t|'
+# 1年前の練習に、保存期間内だった時点のメモ(トリガーを通さずに入れる)を置き、削除処理(ローカルのみ)で消えることを確かめる
+$P -c "alter table event_attendance disable trigger trg_event_attendance_validate; insert into event_attendance(team_id, event_kind, event_id, player_id, note) values ('$A', 'practice', '$SOLD', '$PA2', '昔のメモ'); alter table event_attendance enable trigger trg_event_attendance_validate"
+check '保存期間: 開催日から1年を過ぎたメモは削除処理の対象(件数)' "$($T -f supabase/checks/043_retention_check.sql | cut -d'|' -f4)" '1'
+check '保存期間: 削除処理(ローカルで実行)で期限切れのメモだけが削除され、ほかのメモは残る' "$($T -c "select app_private.purge_expired_schedule_data()->>'status'")|$($T -c "select count(*) from event_attendance where event_id = '$SOLD'")|$($T -c "select count(*) from event_attendance where note is not null")" 'ok|0|3'
+
+check '無料開放・有料機能の設定は 043 で変わらない(テスト中の付け外しを戻した後)' "$($T -c "select count(*) from team_feature_grants where revoked_at is null and feature_key = 'schedule'")|$($T -c "select md5(coalesce(string_agg(to_jsonb(x)::text, E'\n' order by x::text), '')) from (select * from paid_features) x")" "2|$(echo "$GRANTS0" | cut -d'|' -f2)"
+
+# --- 切り戻しと再適用 ---
+INTEGRITY_BEFORE_RB=$($T -f supabase/checks/043_integrity_snapshot.sql)
+NOTE_ONLY=$($T -f supabase/checks/043_rollback_counts.sql | cut -d'|' -f2)
+check '切り戻し: メモがあると、承認なしでは何も変更せずに中断する' "$($T -f supabase/rollbacks/043_attendance_notes_rollback.sql 2>&1 | grep -o 'メモがあるため中断しました' | head -1)|$($T -f supabase/checks/043_integrity_snapshot.sql | md5)|$($T -c "select count(*) from event_attendance where note is not null")" "メモがあるため中断しました|$(echo "$INTEGRITY_BEFORE_RB" | md5)|3"
+$P -f supabase/ops/043_disable_notes.sql >/dev/null 2>&1   # 停止中に切り戻しても、テーブルの権限が 041 の状態に戻ること
+sed "s/v_approve text := 'NO'/v_approve text := 'DELETE-043-NOTES'/" supabase/rollbacks/043_attendance_notes_rollback.sql | $P 2>&1 | grep -v NOTICE
+AFTER_RB=$($T -f supabase/checks/043_integrity_snapshot.sql)
+check '切り戻し: event_attendance 以外の20項目は変わらない' "$(echo "$AFTER_RB" | cut -d'|' -f1-13,15-21)" "$(echo "$INTEGRITY_BEFORE_RB" | cut -d'|' -f1-13,15-21)"
+check '切り戻し: event_attendance はメモだけの行の件数だけ減る' "$(( $(echo "$INTEGRITY_BEFORE_RB" | cut -d'|' -f14 | cut -d: -f1) - $(echo "$AFTER_RB" | cut -d'|' -f14 | cut -d: -f1) ))" "$NOTE_ONLY"
+check '切り戻し: 適用状況は未適用・共有リンクは稼働中のまま' "$($T -f supabase/checks/043_applied_status.sql | cut -d'|' -f2,7,8)" 'f|f|f'
+check '切り戻し: 出欠の回答は残る(練習・公式戦・大会)' "$($T -c "select string_agg(event_kind || ':' || response, ',' order by event_kind, player_id) from event_attendance where team_id = '$A' and response is not null")" 'official:maybe,practice:yes,practice:yes,tournament:yes'
+check '切り戻し: テーブルの権限は 041 と同じ(テーブル単位の挿入・更新)・関数は 041 の定義・権限' "$($T -c "select has_table_privilege('authenticated', 'public.event_attendance', 'insert') and has_table_privilege('authenticated', 'public.event_attendance', 'update')")|$($T -f supabase/checks/041_042_permissions_check.sql | cut -d'|' -f6)" 't|create_schedule_share:0010 get_shared_schedule:0110 save_shared_attendance:0110'
+check '切り戻し: 旧クライアント(041)の出欠の保存・共有リンクは動く' "$(upsert_resp $UA practice $SA $PA2 "'maybe'" "'$KEY_SA'")|$(as_anon "select save_shared_attendance('$NEW_TOKEN', '$SA', '$PA1', 'no', '$KEY_SA')->>'status'")|$(as_anon "select jsonb_array_length(get_shared_schedule('$NEW_TOKEN', null)->'events')")" 'maybe|ok|4'
+
+# 緊急停止中に再適用すると、新しい関数にも実行権限を付けない(停止の状態を変えない)
+$P -f supabase/ops/039_disable_share_links.sql >/dev/null 2>&1
+$P -f supabase/migrations/043_attendance_notes.sql 2>&1 | grep -v NOTICE
+check '再適用(緊急停止中): 適用でき、メモの保存の関数にも実行権限を付けない' "$($T -f supabase/checks/043_applied_status.sql | cut -d'|' -f2,8)|$($T -f supabase/checks/043_postcheck.sql | cut -d'|' -f11-12)" 't|t|anon=0 authenticated=0|0'
+$P -f supabase/ops/043_enable_share_links.sql >/dev/null 2>&1
+check '再適用: 共有リンクの再開後は、メモを登録・取得できる' "$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA1', '再適用後')->>'status'")|$(as_anon "select get_shared_schedule('$NEW_TOKEN', '$PA1')->'member'->'attendance'->0->>'note'")" 'ok|再適用後'
+
+echo "----"
+echo "合計 $total 件 / 失敗 $fail 件"
+[ $fail -eq 0 ]

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
-import { BLOCKS, BLOCK_HOURS, HOURS, blockState, dayStatus, DAY_STATUS, eventLanes, eventMinuteSpan, formatBlock, formatEventTime } from '@/lib/schedule'
+import { BLOCKS, BLOCK_HOURS, HOURS, blockState, dayStatus, DAY_STATUS, eventDisplaySpan, eventLanes, formatBlock, formatEventTime, isAllDayEvent } from '@/lib/schedule'
 import { useGridInput } from '@/components/schedule/useGridInput'
 import { parseLocalDate } from '@/lib/dates'
 import { cn } from '@/lib/utils'
@@ -18,9 +18,10 @@ const EVENT_STYLE = {
 const eventStyle = (e) => EVENT_STYLE[e.kind === 'official' || e.kind === 'tournament' ? e.kind : 'practice']
 
 // 練習予定ブロックの位置と大きさ(自分の予定・チーム全体で共通)。縦は開始〜終了の時刻、横は列の全幅を
-// 重なる予定の数で等分する。時刻未定の予定はnull(日付の下に表示する)
+// 重なる予定の数で等分する。終日の予定(開始・終了とも未設定)は 0:00〜24:00 の縦列全体(表示上だけ。DBの時刻は null のまま)。
+// 開始が未設定で終了だけある予定はnull(従来どおり日付の下に表示する)
 function eventBox(event, lanes) {
-  const span = eventMinuteSpan(event)
+  const span = eventDisplaySpan(event)
   if (!span) return null
   const { lane, lanes: n } = lanes.get(event.id) ?? { lane: 0, lanes: 1 }
   const width = 100 / n
@@ -52,7 +53,9 @@ function heatClass(count, total) {
 //   選んだ日(selectedDate)は、見出しと時間帯の列全体を薄い赤(focusDate と同じ bg-primary/10)で示す。ヒートマップの色はそのまま。
 // 練習予定は開始〜終了の時間帯を塗りつぶしたブロックで重ね(自分の予定・チーム全体で同じ表示)、タップすると出欠を入力する画面を開く。
 // 予定と重なる時間帯の参加可能時間は、日付をタップして開く1日分の入力画面で入力する。
-// 時刻が未設定(開始・終了とも空)の予定は終日の予定として、日付の見出しの下に表示する
+// 時刻が未設定(開始・終了とも空)の練習・大会は終日の予定として、0:00〜24:00 の縦列全体を予定のブロックで覆う(日付の見出しには重ねて出さない。時刻のない公式戦は従来どおり見出しの下)。
+// 終日の予定がある日は、その日の時間帯のセル(参加可能時間の入力・ヒートマップ)を表示せず、なぞる操作・タップの入力の対象からも外す
+// (登録済みの参加可能時間は変更しない。日付の見出し・終日ボタン・1日分の入力画面はそのまま使える)
 export function WeekGrid({
   dates,
   mode,
@@ -74,10 +77,13 @@ export function WeekGrid({
 }) {
   const isMe = mode === 'me'
   const canEdit = (date) => !editableDates || editableDates.has(date)
+  // 終日の予定がある日(時間帯のセルを予定のブロックで覆う日)
+  const coveredDates = useMemo(() => new Set(events.filter(isAllDayEvent).map((e) => e.game_date)), [events])
   const { rootRef, isKeyboardClick } = useGridInput({
     enabled: isMe,
     rowHeight: ROW_H,
-    canEdit,
+    // 覆われた日の時間帯は、タップ・なぞる操作で入力しない(ほかの日からなぞってきた場合も塗らない)
+    canEdit: (date) => canEdit(date) && !coveredDates.has(date),
     isFull: (date, block) => blockState(memberMasks.get(date), block) === 'full',
     onToggleBlock,
     onPaintBlock,
@@ -123,7 +129,7 @@ export function WeekGrid({
           const counts = countsByDate.get(date)
           const max = counts ? Math.max(...counts) : 0
           const dayEvents = eventsByDate.get(date) ?? []
-          const untimed = dayEvents.filter((e) => !eventMinuteSpan(e))
+          const untimed = dayEvents.filter((e) => !eventDisplaySpan(e))
           const allDayCount = allDayCountByDate?.get(date) ?? 0
           return (
             <div
@@ -187,7 +193,7 @@ export function WeekGrid({
                   type="button"
                   data-event-block
                   onClick={() => onEventClick(e.id)}
-                  aria-label={`${eventStyle(e).label} 終日の予定。タップで出欠を入力`}
+                  aria-label={`${eventStyle(e).label} ${formatEventTime(e)}の予定。タップで出欠を入力`}
                   className={cn('press w-full truncate rounded px-0.5 text-[9px] font-bold leading-4', eventStyle(e).pill)}
                 >
                   {eventStyle(e).label}
@@ -216,6 +222,7 @@ export function WeekGrid({
           const counts = countsByDate.get(date) ?? []
           const dayEvents = eventsByDate.get(date) ?? []
           const lanes = eventLanes(dayEvents)
+          const covered = coveredDates.has(date)
           return (
             <div
               key={date}
@@ -224,11 +231,14 @@ export function WeekGrid({
                 'relative min-w-0 flex-1 border-r last:border-r-0',
                 date === focusDate && 'bg-primary/5',
                 !isMe && date === selectedDate && 'bg-primary/10',
-                isMe && status === DAY_STATUS.unavailable && 'bg-destructive/10',
+                isMe && !covered && status === DAY_STATUS.unavailable && 'bg-destructive/10',
                 isMe && !canEdit(date) && 'bg-muted/60'
               )}
             >
-              {isMe
+              {covered ? (
+                // 終日の予定で覆う日: 時間帯のセルは出さない(高さだけ確保する)。チーム全体では、空いている所をタップしてもその日を選ぶ
+                <div aria-hidden style={{ height: ROW_H * 24 }} onClick={isMe ? undefined : () => onSelectCell(date)} data-covered={date} />
+              ) : isMe
                 ? BLOCKS.map((b) => {
                     const state = blockState(mask, b)
                     return (
@@ -279,6 +289,7 @@ export function WeekGrid({
               {dayEvents.map((e) => {
                 const box = eventBox(e, lanes)
                 if (!box) return null
+                const allDay = isAllDayEvent(e)
                 return (
                   <button
                     key={e.id}
@@ -294,6 +305,10 @@ export function WeekGrid({
                   >
                     <span className="max-w-full truncate font-heading text-[8px] leading-tight tracking-wider">{eventStyle(e).label}</span>
                     <span className="max-w-full truncate text-[8px] font-bold leading-tight tabular-nums">{formatEventTime(e).replace('〜', '-')}</span>
+                    {/* 終日の予定は縦に長いため、予定の名前(大会名・対戦相手)も表示する */}
+                    {allDay && (e.name || e.opponent_name) && (
+                      <span className="mt-1 max-w-full text-[8px] font-bold leading-tight [overflow-wrap:anywhere] opacity-90">{e.name || e.opponent_name}</span>
+                    )}
                   </button>
                 )
               })}

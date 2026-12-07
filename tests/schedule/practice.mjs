@@ -186,26 +186,25 @@ try {
   await page.goto(`http://localhost:5315/games/${GA.id}`)
   await page.getByText('紅白戦A').first().waitFor({ timeout: 10000 })
   check('既存のスクリメージの記録画面を、これまでと同じURLで開ける', true)
-  // ===== 公式戦: 作成時に開始・終了の時刻(任意)を入れられ、SCHEDULEに自動で反映、回答があれば試合詳細に回答者を表示 =====
+  // ===== 公式戦(大会内の試合): 試合ごとの開始・終了の時刻は入力しない(時刻は大会全体で設定する)。SCHEDULEに自動で反映、回答があれば試合詳細に回答者を表示 =====
   const DO = addDays(D, 2)
   const tour = (await rest('/tournaments', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, name: '公式戦テスト大会', game_date: DO, location: '市民体育館' }]) })).data[0]
   await page.goto(`http://localhost:5315/games/t/${tour.id}`)
   await page.getByRole('button', { name: '試合を追加' }).tap()
   await page.locator('#opponent-name').fill('相手チームA')
-  await page.getByLabel('開始時刻(任意)').fill('10:00')
-  await page.getByLabel('終了時刻(任意)').fill('12:00')
+  check('大会内の試合の追加: 開始・終了の時刻の入力欄を出さない', (await page.getByLabel('開始時刻(任意)').count()) === 0 && (await page.getByLabel('終了時刻(任意)').count()) === 0)
   if (process.env.PRACTICE_SHOTS) await page.screenshot({ path: path.join(process.env.PRACTICE_SHOTS, 'official-create.png') })
   await page.getByRole('button', { name: '試合を作成' }).tap()
   for (let i = 0; i < 50 && sql(`select count(*) from games where tournament_id = '${tour.id}'`) === '0'; i++) await sleep(100)
   const og = sql(`select id || '|' || game_date || '|' || coalesce(start_time::text, '') || '|' || coalesce(end_time::text, '') || '|' || coalesce(practice_session_id::text, 'null') from games where tournament_id = '${tour.id}'`).split('|')
-  check('公式戦の作成: 開始・終了の時刻(任意)を保存し、日付・場所は大会のものを使う。練習には含めない', og[1] === DO && og[2] === '10:00:00' && og[3] === '12:00:00' && og[4] === 'null', og)
-  // 時刻なしでも作成できる(2試合目、同じ日)
+  check('公式戦の作成: 時刻は送らず(未設定)、日付・場所は大会のものを使う。練習には含めない', og[1] === DO && og[2] === '' && og[3] === '' && og[4] === 'null', og)
+  // 2試合目(同じ日)
   await page.getByRole('button', { name: '試合を追加' }).tap()
   await page.locator('#opponent-name').fill('相手チームB')
   await page.getByRole('button', { name: '試合を作成' }).tap()
   for (let i = 0; i < 50 && sql(`select count(*) from games where tournament_id = '${tour.id}'`) === '1'; i++) await sleep(100)
   const og2 = sql(`select id from games where tournament_id = '${tour.id}' and opponent_name = '相手チームB'`)
-  check('公式戦の作成: 時刻は入れなくても作成できる', !!og2 && sql(`select start_time is null from games where id = '${og2}'`) === 't')
+  check('公式戦の作成: 2試合目も時刻なしで作成できる', !!og2 && sql(`select start_time is null from games where id = '${og2}'`) === 't')
   // 回答がない公式戦の詳細には出欠の欄を出さない(記録は出欠と関係なくできる)
   await page.goto(`http://localhost:5315/games/${og[0]}`)
   await page.getByText('vs 相手チームA').first().waitFor({ timeout: 10000 })
@@ -213,8 +212,8 @@ try {
   check('公式戦の詳細: 回答がないときは出欠の欄を出さない', (await page.getByTestId('official-attendance').count()) === 0)
   const lineupBefore = sql(`select count(*) from game_lineups where game_id = '${og[0]}'`)
   await rest('/event_attendance', { method: 'POST', body: JSON.stringify([
-    { team_id: TEAM, event_kind: 'official', event_id: og[0], player_id: P1, response: 'yes', schedule_key: `${DO}|10:00|12:00|市民体育館` },
-    { team_id: TEAM, event_kind: 'official', event_id: og[0], player_id: P2, response: 'maybe', schedule_key: `${DO}|10:00|12:00|市民体育館` },
+    { team_id: TEAM, event_kind: 'official', event_id: og[0], player_id: P1, response: 'yes', schedule_key: `${DO}|||市民体育館` },
+    { team_id: TEAM, event_kind: 'official', event_id: og[0], player_id: P2, response: 'maybe', schedule_key: `${DO}|||市民体育館` },
   ]) })
   await page.reload()
   await page.getByTestId('official-attendance').waitFor({ timeout: 10000 }).catch(() => {})

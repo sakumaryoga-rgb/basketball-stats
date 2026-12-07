@@ -7,7 +7,7 @@ import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useProPlan } from '@/hooks/useProPlan'
-import { useAttendance } from '@/hooks/useAttendance'
+import { useAttendance, useNotesAvailable } from '@/hooks/useAttendance'
 import { teamRoster } from '@/lib/roster'
 import { formatEventTime } from '@/lib/schedule'
 import { deletePracticeSession, sessionAsEvent, sessionHeld, sessionPlace, updatePracticeSession } from '@/lib/practiceSessions'
@@ -15,6 +15,7 @@ import { ScrimmageRow, ShootingRow } from '@/components/practice/PracticeSession
 import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
 import { AttendanceOverview } from '@/components/schedule/AttendanceOverview'
+import { EventAttendanceAnswer } from '@/components/schedule/EventAttendanceAnswer'
 import { ProLockedPreview } from '@/components/pro/ProLockedPreview'
 import { DateTile } from '@/components/fun/DateTile'
 import { LoadingState } from '@/components/fun/LoadingState'
@@ -25,7 +26,8 @@ import { cn } from '@/lib/utils'
 
 // 練習の画面: 開催日・場所・時刻と、その練習のスクリメージ・シューティング。ここから直接作成・閲覧でき、練習の編集・削除もできる。
 // スクリメージ・シューティングの作成では、開催日・場所を入力しない(練習のものを使う)。
-// この練習(親)の出欠の参加状況を表示する(プロ版の機能。確認専用。出欠の入力・スケジュール調整はここではしない。記録には使わない)
+// この練習(親)の出欠の参加状況とメモを表示する(プロ版の機能。記録には使わない)。予定の練習では、画面下の「出欠状況を回答する」から
+// この練習の出欠だけを回答できる(EventAttendanceAnswer。参加可能時間の入力・スケジュール調整はPRACTICEのSCHEDULEと共有リンクだけ)
 export function PracticeSessionDetail({ teamId }) {
   const { id: rawId } = useParams()
   const id = decodeURIComponent(rawId)
@@ -47,6 +49,14 @@ export function PracticeSessionDetail({ teamId }) {
   // (useAttendance は予定の日時・場所の値で取り直しを判定するため、毎回の配列の作り直しでは取得し直さない)
   const attendanceEvents = session && !session.virtual && attendanceBackend ? [sessionAsEvent(session)] : []
   const attendance = useAttendance(attendanceBackend, teamId, attendanceEvents, players)
+  const notesEnabled = useNotesAvailable(attendanceBackend)
+  const [readOnlyNotice, setReadOnlyNotice] = useState('')
+  // Previewは本番DBにつながっているため、開発・テスト専用チーム以外では出欠を変更しない(SCHEDULEと同じ)
+  function blockedInPreview() {
+    if (!pro.previewReadOnly) return false
+    setReadOnlyNotice('Preview版では、開発・テスト専用チーム以外の出欠は変更できません(閲覧のみ)')
+    return true
+  }
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -175,7 +185,21 @@ export function PracticeSessionDetail({ teamId }) {
           ) : (
             <AttendanceOverview event={attendanceEvents[0]} roster={players} responses={attendance.byEvent.get(session.id)} />
           )}
+          {readOnlyNotice && <p className="rounded-xl border border-dashed border-orange-400 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-300">{readOnlyNotice}</p>}
         </section>
+      )}
+
+      {/* 予定の練習だけ(実施済みの練習には出さない)。プロ版を利用できるチームで、出欠を読み込めた後 */}
+      {hasAttendance && !held && pro.active && attendanceBackend && attendance.loaded && attendanceEvents[0] && (
+        <EventAttendanceAnswer
+          teamId={teamId}
+          event={attendanceEvents[0]}
+          roster={players}
+          backend={attendanceBackend}
+          attendance={attendance}
+          notesEnabled={notesEnabled}
+          blocked={blockedInPreview}
+        />
       )}
 
       <PracticeSessionSheet

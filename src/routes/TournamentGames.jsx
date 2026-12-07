@@ -3,9 +3,10 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { ChevronLeft, Clock, CloudOff, MapPin, Pencil, Plus, Shirt, Swords, Trash2, Vote } from 'lucide-react'
 import { useTournamentScheduleAvailable, useTournaments } from '@/hooks/useTournaments'
 import { useProPlan } from '@/hooks/useProPlan'
-import { useAttendance } from '@/hooks/useAttendance'
-import { tournamentAsEvent } from '@/lib/practiceSessions'
+import { useAttendance, useNotesAvailable } from '@/hooks/useAttendance'
+import { tournamentAsEvent, tournamentPlanned } from '@/lib/practiceSessions'
 import { AttendanceOverview } from '@/components/schedule/AttendanceOverview'
+import { EventAttendanceAnswer } from '@/components/schedule/EventAttendanceAnswer'
 import { ProLockedPreview } from '@/components/pro/ProLockedPreview'
 import { useGames } from '@/hooks/useGames'
 import { usePlayers } from '@/hooks/usePlayers'
@@ -59,9 +60,7 @@ export function TournamentGames({ teamId }) {
 
   const [open, setOpen] = useState(false)
   const [opponentName, setOpponentName] = useState('')
-  // 試合開始・終了の時刻(任意)。入れるとSCHEDULEの週間表示・出欠の予定に時刻が表示される
-  const [startTime, setStartTime] = useState('')
-  const [endTime, setEndTime] = useState('')
+  // 大会内の試合には開始・終了時刻を入力しない(時刻は大会全体で設定する。既存の試合に登録済みの時刻は消さない)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -84,6 +83,14 @@ export function TournamentGames({ teamId }) {
   const pro = useProPlan(teamId)
   const tournamentEvent = tournament && tournamentScheduleReady ? tournamentAsEvent(tournament) : null
   const attendance = useAttendance(pro.attendanceBackend, teamId, tournamentEvent ? [tournamentEvent] : [], roster)
+  const notesEnabled = useNotesAvailable(pro.attendanceBackend)
+  const [readOnlyNotice, setReadOnlyNotice] = useState('')
+  // Previewは本番DBにつながっているため、開発・テスト専用チーム以外では出欠を変更しない(SCHEDULEと同じ)
+  function blockedInPreview() {
+    if (!pro.previewReadOnly) return false
+    setReadOnlyNotice('Preview版では、開発・テスト専用チーム以外の出欠は変更できません(閲覧のみ)')
+    return true
+  }
   const [editSaving, setEditSaving] = useState(false)
   const [editError, setEditError] = useState('')
 
@@ -91,11 +98,6 @@ export function TournamentGames({ teamId }) {
     e.preventDefault()
     if (draft.startersError) {
       setError(draft.startersError)
-      return
-    }
-    const timeError = validateTimes(startTime, endTime)
-    if (timeError) {
-      setError(timeError)
       return
     }
     setSaving(true)
@@ -106,8 +108,6 @@ export function TournamentGames({ teamId }) {
         gameDate: tournament.game_date,
         location: tournament.location,
         periodSystem: tournament.period_system,
-        startTime,
-        endTime,
       })
       // 作成画面で追加したゲストの登録と、変更したSTARTING FIVEの反映
       const warning = await finishGameSetup({
@@ -130,8 +130,6 @@ export function TournamentGames({ teamId }) {
   function handleOpenChange(next) {
     if (next) {
       setOpponentName('')
-      setStartTime('')
-      setEndTime('')
       draft.reset()
       setError('')
       setLineupWarning('')
@@ -280,14 +278,6 @@ export function TournamentGames({ teamId }) {
               {tournament.period_system === '2q' ? '2Q制' : '4Q制'}
             </span>
           </div>
-          <TimeRangeFields
-            idPrefix="game-time"
-            value={{ start: startTime, end: endTime }}
-            onChange={(t) => {
-              setStartTime(t.start)
-              setEndTime(t.end)
-            }}
-          />
         </SetupSection>
         <SetupSection icon={Shirt} title="LINEUP" sub="この試合のSTARTING FIVE(PLAYERSタブの設定が初期値)とゲスト">
           <LineupEditor players={draft.editorPlayers} value={draft.lineup} onChange={draft.setLineupDraft} scrollRef={sheetBodyRef} />
@@ -357,7 +347,21 @@ export function TournamentGames({ teamId }) {
         ) : (
           <AttendanceOverview event={tournamentEvent} roster={roster} responses={attendance.byEvent.get(tournament.id)} />
         )}
+        {readOnlyNotice && <p className="rounded-xl border border-dashed border-orange-400 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-300">{readOnlyNotice}</p>}
       </section>
+
+      {/* 予定の大会だけ(試合がまだない、または開始前の試合がある大会。開催済みの大会には出さない)。プロ版を利用できるチームで、出欠を読み込めた後 */}
+      {tournamentEvent && !gamesLoading && tournamentPlanned(games) && pro.active && pro.attendanceBackend && attendance.loaded && (
+        <EventAttendanceAnswer
+          teamId={teamId}
+          event={tournamentEvent}
+          roster={roster}
+          backend={pro.attendanceBackend}
+          attendance={attendance}
+          notesEnabled={notesEnabled}
+          blocked={blockedInPreview}
+        />
+      )}
 
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent>

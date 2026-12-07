@@ -66,6 +66,9 @@ const SID = game.practice_session_id
 await rest(`/practice_sessions?id=eq.${SID}`, { method: 'PATCH', body: JSON.stringify({ start_time: '06:00', end_time: '07:00', location: '区民体育館' }) })
 await rest('/event_attendance', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, event_kind: 'practice', event_id: SID, player_id: P2, response: 'yes', schedule_key: sql(`select app_private.practice_session_key(s) from practice_sessions s where id = '${SID}'`) }]) })
 await rest('/player_availability', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, player_id: P2, date: D1, hour_mask: bits(18, 19) }]) })
+// 初期データの今日の練習・大会(時刻未定)は終日の予定として今日の列全体を覆うため(入力できない)、このテストで使わない時間帯(22:00〜23:00)の練習にする
+sql(`update practice_sessions set start_time = '22:00', end_time = '23:00' where team_id = '${TEAM}' and session_date = '${D}' and start_time is null and end_time is null`)
+sql(`do $$ begin if exists (select 1 from information_schema.columns where table_name = 'tournaments' and column_name = 'start_time') then update tournaments set start_time = '22:00', end_time = '23:00' where team_id = '${TEAM}' and game_date = '${D}' and start_time is null and end_time is null; end if; end $$`)
 const create = async (body) => (await rest('/rpc/create_schedule_share', { method: 'POST', body: JSON.stringify({ p_team_id: TEAM, p_title: '', p_event_ids: null, p_deadline: null, ...body }) }, USER)).data[0]
 const share = await create({ p_kinds: ['availability', 'attendance'], p_start: D, p_end: D2, p_title: 'テスト', p_deadline: D1 })
 const roShare = await create({ p_kinds: ['events'], p_start: D, p_end: D2 })

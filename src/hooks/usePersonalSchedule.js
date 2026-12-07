@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useScheduleMember } from '@/hooks/useScheduleMember'
 import { useScheduleDraft } from '@/hooks/useScheduleDraft'
 import { useLeaveGuard } from '@/hooks/useLeaveGuard'
-import { scheduleKey } from '@/lib/schedule'
+import { noteAllowed, scheduleKey } from '@/lib/schedule'
 
 // 個人のスケジュール調整(選んだ1人の参加可能時間・出欠の入力と提出)。通常のSCHEDULE(PRACTICE → SCHEDULE)と
 // スケジュール共有リンク(/s)の画面で共通に使う。通常のSCHEDULEの画面をマスターとし、見た目・操作・入力中の状態・提出の処理をここにまとめる。
@@ -12,12 +12,13 @@ import { scheduleKey } from '@/lib/schedule'
 //   ・blocked(): 変更を止める場合に true(Previewでのテストチーム以外の閲覧のみ等)
 //   ・isEditableDate(date): 入力できる日(共有リンクの期間)
 //   ・autoAsk: 選手が未選択のとき、最初に「WHO ARE YOU?」を開く
+//   ・notesEnabled: 出欠のメモ(練習・大会)を入力できるか(migration 043 の適用後・共有リンクが対応しているときだけ true)
 // 入力中はこの画面の中の状態だけを更新し(セルを押すたびに通信しない)、「スケジュールを提出する」で保存する
 
 const always = () => true
 const never = () => false
 
-export function usePersonalSchedule({ backend, teamId, roster, initialMemberId = null, availability, attendance, blocked = never, isEditableDate = always, autoAsk = false }) {
+export function usePersonalSchedule({ backend, teamId, roster, initialMemberId = null, availability, attendance, blocked = never, isEditableDate = always, autoAsk = false, notesEnabled = false }) {
   const { member, select } = useScheduleMember(teamId, roster, initialMemberId)
   const draft = useScheduleDraft({ backend, teamId })
   const leave = useLeaveGuard(draft.dirty)
@@ -68,12 +69,14 @@ export function usePersonalSchedule({ backend, teamId, roster, initialMemberId =
     if (draft.hasResponseDraft(event.id, member.id)) return { response: draft.responseOf(event.id, member.id, null), stale: false, unsubmitted: true }
     return { response: row?.response ?? null, stale: !!row?.response && row.schedule_key !== scheduleKey(event), unsubmitted: false }
   }
-  // 予定ごとの回答(保存済み + 選んだ選手の入力中の回答)
+  // 予定ごとの回答(保存済み + 選んだ選手の入力中の回答・メモ)
   function responsesFor(event) {
     const map = new Map(attendance.byEvent.get(event.id) ?? new Map())
     if (member && draft.hasResponseDraft(event.id, member.id)) {
       const value = draft.responseOf(event.id, member.id, null)
-      if (value) map.set(member.id, { game_id: event.id, player_id: member.id, response: value, schedule_key: scheduleKey(event) })
+      const prev = map.get(member.id)
+      if (value) map.set(member.id, { game_id: event.id, player_id: member.id, response: value, schedule_key: scheduleKey(event), note: prev?.note ?? null })
+      else if (prev?.note) map.set(member.id, { ...prev, response: null, schedule_key: null })
       else map.delete(member.id)
     }
     return map
@@ -81,6 +84,23 @@ export function usePersonalSchedule({ backend, teamId, roster, initialMemberId =
   function respond(event, playerId, response) {
     if (blocked()) return
     draft.setResponse(event, playerId, savedResponse(event, playerId), response)
+  }
+
+  // メモ(練習・大会。選んだ選手の分だけ)。入力中は画面の中だけに持ち、提出で保存する
+  const canNote = (event) => notesEnabled && !!member && noteAllowed(event)
+  function myNote(event) {
+    if (!canNote(event)) return null
+    const saved = attendance.byEvent.get(event.id)?.get(member.id)?.note ?? null
+    return { value: draft.noteOf(event.id, member.id, saved), unsubmitted: draft.hasNoteDraft(event.id, member.id) }
+  }
+  function editNote(event, text) {
+    if (!canNote(event) || blocked()) return
+    draft.setNote(event, member.id, attendance.byEvent.get(event.id)?.get(member.id)?.note ?? null, text)
+  }
+  // EventSheet・カードに渡すメモの入力欄({ value, onChange })。メモを使えない予定・環境では null
+  function noteField(event) {
+    const n = event ? myNote(event) : null
+    return n ? { value: n.value, unsubmitted: n.unsubmitted, onChange: (text) => editNote(event, text) } : null
   }
 
   // 入力する選手の切り替え: 未提出の変更があれば確認する
@@ -135,6 +155,9 @@ export function usePersonalSchedule({ backend, teamId, roster, initialMemberId =
     myResponse,
     responsesFor,
     respond,
+    myNote,
+    editNote,
+    noteField,
     requestMember,
     submit,
   }

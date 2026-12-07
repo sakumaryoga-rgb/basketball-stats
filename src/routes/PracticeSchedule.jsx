@@ -9,7 +9,7 @@ import { isPreviewReadOnly } from '@/lib/deployEnv'
 import { PaidFeatureIntro, EntitlementNote } from '@/components/billing/PaidFeatureIntro'
 import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
-import { useAttendance } from '@/hooks/useAttendance'
+import { useAttendance, useNotesAvailable } from '@/hooks/useAttendance'
 import { scheduleBackendReason, subscribeSchedule } from '@/lib/scheduleApi'
 import {
   FULL_MASK,
@@ -103,8 +103,9 @@ export function PracticeSchedule({ teamId, teamName }) {
   const location = useLocation()
   const navigate = useNavigate()
   const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
-  const { events, error: eventsError, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
+  const { events, error: eventsError, refresh: refreshEvents } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
   const attendance = useAttendance(backend, teamId, events, roster)
+  const notesEnabled = useNotesAvailable(backend)
   // 個人の予定の入力(選手の選択・入力中の変更・提出)。PRACTICEの「SCHEDULE」から来たときは、直前の「WHO ARE YOU?」で選んだ選手。
   // 選手が未選択のまま「自分の予定」を表示したときは、最初に「WHO ARE YOU?」を開く(個人の予定の入力・提出は選手を選んでから)
   const ctl = usePersonalSchedule({
@@ -116,6 +117,7 @@ export function PracticeSchedule({ teamId, teamName }) {
     attendance,
     blocked: blockedInPreview,
     autoAsk: ready && mode === 'me',
+    notesEnabled,
   })
   const { member } = ctl
   const [submitted, setSubmitted] = useState(false)
@@ -501,9 +503,9 @@ export function PracticeSchedule({ teamId, teamName }) {
         responses={openEvent ? ctl.responsesFor(openEvent) : new Map()}
         member={member}
         onSwitchMember={(id) => ctl.requestMember(id)}
-        unsubmitted={!!(openEvent && ctl.myResponse(openEvent).unsubmitted)}
+        unsubmitted={!!(openEvent && (ctl.myResponse(openEvent).unsubmitted || ctl.myNote(openEvent)?.unsubmitted))}
         onRespond={ctl.respond}
-        onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event, patch))}
+        note={ctl.noteField(openEvent)}
         onShare={
           shareAvailable
             ? (event) => {

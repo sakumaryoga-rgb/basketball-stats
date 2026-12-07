@@ -298,9 +298,14 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
             </Chip>
           ))}
         </div>
+        {!usesEvents && (
+          <p className="text-xs text-muted-foreground" data-testid="share-no-events-hint">
+            参加可能時間だけのリンクには、練習・公式戦・大会の予定は表示されません。予定も表示するには「出欠回答」も選んでください。
+          </p>
+        )}
         {usesEvents && (
           <ul className="flex flex-col gap-1 rounded-2xl border p-1" aria-label="共有する予定">
-            {events.length === 0 && <li className="p-2 text-xs text-muted-foreground">この期間の練習・公式戦はありません</li>}
+            {events.length === 0 && <li className="p-2 text-xs text-muted-foreground">この期間の練習・公式戦・大会はありません</li>}
             {events.map((e) => {
               const checked = !eventIds || eventIds.includes(e.id)
               return (

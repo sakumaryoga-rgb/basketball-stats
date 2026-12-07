@@ -1,0 +1,300 @@
+-- 043: 出欠の回答に付けるメモ(練習・大会ごと、選手ごと)
+--
+-- 前提: 041 を適用済みであること。036〜042 は変更しない(041 の関数は同じシグネチャのまま置き換える)。
+--
+-- 1. メモの保存方式(新しいテーブルは作らない)
+--   既存の event_attendance に note(text、null = 未設定)を追加する。1行 = 1つの予定 × 1人の選手 のため、
+--   メモも練習・大会ごと、選手ごとに1件になる(同じ選手でも予定ごとに別のメモ)。
+--   ・上限 300文字(CHECK 制約 event_attendance_note_length)。前後の空白(全角・Unicodeの空白を含む)はトリガーで除き、
+--     空文字・空白だけは null(未設定)にする
+--   ・メモを付けられるのは練習・大会だけ(CHECK 制約 event_attendance_note_kind。公式戦の個別の試合には付けない)
+--   ・出欠の回答がなくても(未回答・回答の解除後も)メモだけを残せる
+--   ・HTMLとしては扱わない(アプリはテキストとして表示する)
+--
+-- 2. 出欠とメモの整合性(トリガー app_private.event_attendance_validate を置き換える)
+--   ・回答・schedule_key が変わる保存は、これまでどおり予定の最新の日時・場所と照合する(schedule_stale)・保存期間を確認する
+--   ・メモだけを変える保存(回答・schedule_key が変わらない)は照合しない。日時・場所の変更で「再確認待ち」になっている回答は、
+--     メモを変えても再確認待ちのまま(回答の schedule_key を書き換えないため、確定済みにはならない)
+--   ・保存期間(開催日から1年)を過ぎた予定には、新しいメモを付けられない(削除はできる)
+--   ・チーム・選手(ゲストは不可)・予定の確認は 041 と同じ
+--   ・メモを入力しない既存のアプリ(note を送らない)からの出欠の保存では、note は変わらない
+--     (PostgREST の upsert は送った列だけを更新する。共有リンクの save_shared_attendance も note を更新しない)
+--
+-- 3. 権限
+--   ・event_attendance の RLS・テーブルの権限は変更しない。メモも出欠と同じく
+--     「メンバー + 通常選手 + そのチームの予定 + スケジュール調整(プロ版)の利用権限」でだけ読み書きできる。
+--     利用権限のないチームでは、メモも読めない・書けない(RESTRICTIVE ポリシー schedule feature required)
+--   ・スケジュール共有リンク:
+--     - get_shared_schedule(同じシグネチャで置き換え): 選んだ選手1人分の出欠に、その選手のメモだけを加える
+--       (ほかの選手のメモ・チーム全体のメモは返さない)。share に event_scope と notes = true を加える(旧リンクの案内用)
+--     - save_shared_attendance_note(新規): 選んだ選手1人分のメモの保存。トークンの検証・有効期限・無効化・呼び出し回数の上限・
+--       プロ版の利用権限(schedule_share_open)、出欠回答を含むリンクであること、リンクの対象の予定(公開範囲。event_scope 1・2 の
+--       リンクは大会を含まない)であること、保存期間を、出欠の保存と同じく確認する
+--     - 共有リンクの緊急停止: 新しい関数は、出欠の保存(save_shared_attendance)を anon が実行できないとき(039 の緊急停止中)は
+--       何も保存しない。適用時に共有リンクが緊急停止中なら、新しい関数にも実行権限を付けない(停止の状態を変えない)
+--   ・保存期間: メモは出欠の行と一緒に、開催日から1年で削除の対象になる(既存の削除処理のまま。自動削除は開始しない)
+--   ・予定の削除: 出欠の行と一緒にメモも削除される(既存の外部キーの ON DELETE CASCADE)
+--
+-- 後方互換性
+--   ・追加の列は null 可・既定値なし。既存の行・主キー・列は変わらない
+--   ・既存の関数のシグネチャは変えない(重複定義を作らない)。PostgREST の関数の解決・実行権限はそのまま
+--
+-- 安全のための確認(どれかが想定と違えば、何も変更せずに中断する)
+--   ・041 が適用済みで、043 がまだ適用されていない(note 列・新しい関数がない)
+--   ・置き換える関数が 041 の定義で存在し、出欠の RLS が 040/041 のまま
+-- ロック: 出欠のテーブル(event_attendance)だけを最初に取得する。5秒以内に取れなければ中断する(何も変更されない)
+-- 全体を1つのトランザクションで実行する。途中で失敗した場合は何も変更されない。
+
+begin;
+
+set local lock_timeout = '5s';
+
+do $$
+begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'tournament_id')
+     or to_regprocedure('app_private.tournament_key(public.tournaments)') is null then
+    raise exception '先に 041_tournament_schedule_attendance.sql を適用してください';
+  end if;
+end;
+$$;
+
+lock table public.event_attendance in access exclusive mode;
+
+do $$
+declare
+  v_missing text;
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'note')
+     or to_regprocedure('public.save_shared_attendance_note(text, uuid, uuid, text)') is not null
+     or exists (select 1 from pg_constraint where conname in ('event_attendance_note_length', 'event_attendance_note_kind')) then
+    raise exception '043 はすでに適用されているか、043 の一部が残っています。適用状況の確認SQL(043_applied_status.sql)で状態を確かめてください';
+  end if;
+  select string_agg(f, ', ') into v_missing
+    from unnest(array[
+      'app_private.event_attendance_validate()',
+      'app_private.schedule_share_open(text)',
+      'app_private.schedule_share_events(public.schedule_shares)',
+      'app_private.schedule_retention_cutoff(date)',
+      'public.get_shared_schedule(text, uuid)',
+      'public.save_shared_attendance(text, uuid, uuid, text, text)'
+    ]) f
+   where to_regprocedure(f) is null;
+  if v_missing is not null then
+    raise exception '041 の関数が見つかりません(%)。041 の適用状況を確かめてください', v_missing;
+  end if;
+  if pg_get_functiondef('app_private.event_attendance_validate()'::regprocedure) not like '%tournament_key%' then
+    raise exception 'event_attendance_validate が 041 の定義ではないため中断します';
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'event_attendance'
+                  and policyname = 'schedule feature required' and permissive = 'RESTRICTIVE') then
+    raise exception '出欠の RLS(schedule feature required)が 041 のままではないため中断します';
+  end if;
+  if not exists (select 1 from pg_trigger where tgrelid = 'public.event_attendance'::regclass and tgname = 'trg_event_attendance_validate' and not tgisinternal) then
+    raise exception '出欠のトリガー(trg_event_attendance_validate)が見つからないため中断します';
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 1. メモの列
+-- ---------------------------------------------------------------------------
+alter table public.event_attendance add column note text;
+alter table public.event_attendance add constraint event_attendance_note_length
+  check (note is null or char_length(note) between 1 and 300);
+alter table public.event_attendance add constraint event_attendance_note_kind
+  check (note is null or event_kind in ('practice', 'tournament'));
+
+-- ---------------------------------------------------------------------------
+-- 2. 出欠の行の整合性(041 の関数にメモの扱いを加える。トリガー・シグネチャ・権限は同じ)
+-- ---------------------------------------------------------------------------
+create or replace function app_private.event_attendance_validate() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_key text;
+  v_date date;
+  v_note_only boolean;
+begin
+  -- メモ: 前後の空白(Unicodeの空白を含む)を除き、空なら未設定(null)
+  if new.note is not null then
+    new.note := regexp_replace(new.note, '^[[:space:]   -     　﻿]+|[[:space:]   -     　﻿]+$', '', 'g');
+    if new.note = '' then
+      new.note := null;
+    end if;
+  end if;
+
+  if new.event_kind = 'practice' then
+    select app_private.practice_session_key(ps), ps.session_date into v_key, v_date
+      from public.practice_sessions ps where ps.id = new.event_id and ps.team_id = new.team_id for share;
+  elsif new.event_kind = 'official' then
+    select app_private.schedule_key_of(g), g.game_date into v_key, v_date
+      from public.games g where g.id = new.event_id and g.team_id = new.team_id and g.game_type = 'official' for share;
+  elsif new.event_kind = 'tournament' then
+    select app_private.tournament_key(t), t.game_date into v_key, v_date
+      from public.tournaments t where t.id = new.event_id and t.team_id = new.team_id for share;
+  end if;
+  if v_date is null then
+    raise exception 'この予定には回答できません' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.players p where p.id = new.player_id and p.team_id = new.team_id and p.guest_game_id is null) then
+    raise exception 'この選手は回答できません' using errcode = '42501';
+  end if;
+
+  -- メモだけの変更(回答・schedule_key は変えない)。回答の照合をしない(再確認待ちの回答は再確認待ちのまま残る)
+  v_note_only := tg_op = 'UPDATE'
+    and new.response is not distinct from old.response
+    and new.schedule_key is not distinct from old.schedule_key
+    and new.note is distinct from old.note;
+
+  if new.response is null then
+    new.schedule_key := null;
+  elsif not v_note_only then
+    if v_date < app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date) then
+      raise exception 'schedule_expired' using errcode = '22023', hint = '保存期間を過ぎた予定には回答できません';
+    end if;
+    if new.schedule_key is distinct from v_key then
+      raise exception 'schedule_stale' using errcode = '40001', hint = '予定の日時・場所が変更されています';
+    end if;
+  end if;
+
+  -- 保存期間を過ぎた予定には、新しいメモを付けない(メモの削除 = null はできる)
+  if new.note is not null and (tg_op = 'INSERT' or new.note is distinct from old.note)
+     and v_date < app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date) then
+    raise exception 'schedule_expired' using errcode = '22023', hint = '保存期間を過ぎた予定にはメモを登録できません';
+  end if;
+
+  new.updated_at := now();
+  return new;
+end;
+$$;
+revoke all on function app_private.event_attendance_validate() from public, anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 3. スケジュール共有リンク
+-- ---------------------------------------------------------------------------
+-- 共有の内容(041 の関数を同じシグネチャ・実行権限のまま置き換える)。
+-- 041 からの変更: share に event_scope・notes を加える / 選んだ選手の出欠に note を加え、メモだけの行(回答なし)も返す。
+-- メモを返すのは選んだ選手1人分だけ(p_player_id)。ほかの選手の回答・メモは返さない
+create or replace function public.get_shared_schedule(p_token text, p_player_id uuid default null)
+returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  r record;
+  s public.schedule_shares;
+  v_writable boolean;
+  v_result jsonb;
+  v_player boolean := false;
+begin
+  select * into r from app_private.schedule_share_open(p_token);
+  if r.status <> 'ok' then
+    return jsonb_build_object('status', r.status);
+  end if;
+  s := r.share;
+  v_writable := s.kinds && array['availability', 'attendance']::text[];
+
+  v_result := jsonb_build_object(
+    'status', 'ok',
+    'share', jsonb_build_object(
+      'id', s.id, 'team_id', s.team_id,
+      'team_name', (select t.name from public.teams t where t.id = s.team_id),
+      'kinds', to_jsonb(s.kinds), 'start_date', s.start_date, 'end_date', s.end_date,
+      'title', s.title, 'deadline', s.deadline,
+      'event_scope', s.event_scope,
+      'notes', true
+    ),
+    'events', case when s.kinds && array['events', 'attendance']::text[] then coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', x.id, 'kind', x.kind, 'game_type', x.kind,
+               'opponent_name', case when x.kind = 'tournament' then null else x.opponent_name end,
+               'name', case when x.kind = 'tournament' then x.opponent_name end,
+               'game_date', x.event_date,
+               'start_time', x.start_time, 'end_time', x.end_time, 'location', x.location
+             ) order by x.event_date, x.start_time nulls last, x.kind, x.id)
+        from app_private.schedule_share_events(s) x
+    ), '[]'::jsonb) else '[]'::jsonb end,
+    'roster', case when v_writable then coalesce((
+      select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'number', p.number, 'position', p.position)
+                       order by p.sort_order, p.number nulls last, p.name)
+        from public.players p
+       where p.team_id = s.team_id and p.guest_game_id is null
+    ), '[]'::jsonb) else '[]'::jsonb end
+  );
+
+  if v_writable and p_player_id is not null then
+    select exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null)
+      into v_player;
+  end if;
+  if v_player then
+    v_result := v_result || jsonb_build_object('member', jsonb_build_object(
+      'player_id', p_player_id,
+      'availability', case when 'availability' = any(s.kinds) then coalesce((
+        select jsonb_agg(jsonb_build_object('date', a.date, 'hour_mask', a.hour_mask) order by a.date)
+          from public.player_availability a
+         where a.player_id = p_player_id and a.team_id = s.team_id
+           and a.date between s.start_date and s.end_date and a.hour_mask is not null
+      ), '[]'::jsonb) else '[]'::jsonb end,
+      'attendance', case when 'attendance' = any(s.kinds) then coalesce((
+        select jsonb_agg(jsonb_build_object('game_id', ea.event_id, 'kind', ea.event_kind, 'response', ea.response,
+                                            'schedule_key', ea.schedule_key, 'note', ea.note))
+          from public.event_attendance ea
+          join app_private.schedule_share_events(s) x on x.kind = ea.event_kind and x.id = ea.event_id
+         where ea.player_id = p_player_id and ea.team_id = s.team_id
+           and (ea.response is not null or ea.note is not null)
+      ), '[]'::jsonb) else '[]'::jsonb end
+    ));
+  end if;
+  return v_result;
+end;
+$$;
+
+-- メモの保存(共有リンク。選んだ選手1人分)。p_note が null・空白だけならメモを消す。回答(response・schedule_key)は変えない
+create or replace function public.save_shared_attendance_note(p_token text, p_game_id uuid, p_player_id uuid, p_note text)
+returns jsonb
+language plpgsql volatile security definer set search_path = '' as $$
+declare
+  r record;
+  s public.schedule_shares;
+  x record;
+  v_cutoff date := app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date);
+begin
+  -- 共有リンクの緊急停止(039_disable_share_links.sql)中は保存しない(出欠の保存の実行権限で判定する)
+  if not has_function_privilege('anon', 'public.save_shared_attendance(text, uuid, uuid, text, text)', 'execute') then
+    return jsonb_build_object('status', 'unavailable');
+  end if;
+  select * into r from app_private.schedule_share_open(p_token);
+  if r.status <> 'ok' then
+    return jsonb_build_object('status', r.status);
+  end if;
+  s := r.share;
+  if not ('attendance' = any(s.kinds))
+     or not exists (select 1 from public.players p where p.id = p_player_id and p.team_id = s.team_id and p.guest_game_id is null) then
+    return jsonb_build_object('status', 'forbidden');
+  end if;
+  if p_note is not null and char_length(p_note) > 300 then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+  select * into x from app_private.schedule_share_events(s) e where e.id = p_game_id;
+  if x.id is null or x.event_date < v_cutoff or x.kind not in ('practice', 'tournament') then
+    return jsonb_build_object('status', 'out_of_scope');
+  end if;
+
+  insert into public.event_attendance (team_id, event_kind, event_id, player_id, note)
+  values (s.team_id, x.kind, x.id, p_player_id, p_note)
+  on conflict (event_kind, event_id, player_id) do update set note = excluded.note
+   where public.event_attendance.team_id = excluded.team_id;
+  return jsonb_build_object('status', 'ok');
+end;
+$$;
+revoke all on function public.save_shared_attendance_note(text, uuid, uuid, text) from public, anon, authenticated, service_role;
+-- 共有リンクが稼働中(緊急停止中でない)ときだけ、出欠の保存と同じく anon・authenticated に実行権限を付ける
+do $$
+begin
+  if has_function_privilege('anon', 'public.save_shared_attendance(text, uuid, uuid, text, text)', 'execute') then
+    grant execute on function public.save_shared_attendance_note(text, uuid, uuid, text) to anon, authenticated;
+  end if;
+end;
+$$;
+
+-- PostgREST のスキーマキャッシュを更新する(追加した列・関数をすぐに使えるようにする)
+notify pgrst, 'reload schema';
+
+commit;

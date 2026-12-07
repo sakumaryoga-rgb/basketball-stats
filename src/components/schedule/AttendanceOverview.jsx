@@ -1,5 +1,6 @@
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { RESPONSES } from '@/components/schedule/responses'
+import { AttendanceNoteList } from '@/components/schedule/AttendanceNote'
 import { attendanceSummary } from '@/lib/schedule'
 import { positionColor } from '@/lib/positionStyle'
 import { cn } from '@/lib/utils'
@@ -41,6 +42,7 @@ export function AttendanceOverview({ event, roster, responses }) {
           </div>
         ) : null
       )}
+      <AttendanceNoteList event={event} roster={roster} responses={responses} />
     </div>
   )
 }

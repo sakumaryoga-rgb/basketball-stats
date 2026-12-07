@@ -13,7 +13,7 @@ export function notifyAvailabilitySaved(teamId) {
 export function useAvailability(backend, teamId, from, to, roster) {
   const rosterKey = roster.map((p) => p.id).join(',')
   const queryKey = `${teamId}|${from}|${to}|${rosterKey}`
-  const [server, setServer] = useState({ key: null, map: new Map(), seq: 0 })
+  const [server, setServer] = useState({ key: null, teamId: null, map: new Map(), seq: 0 })
   const fetchSeq = useRef(0)
   const [loadError, setLoadError] = useState(null)
   const ready = isScheduleReady(backend)
@@ -25,8 +25,10 @@ export function useAvailability(backend, teamId, from, to, roster) {
       const rows = await fetchAvailability(backend, teamId, from, to, rosterKey ? rosterKey.split(',') : [])
       const map = new Map()
       for (const r of rows) map.set(`${r.player_id}|${r.date}`, r.hour_mask)
-      // 後から始めた取得の結果を、先に始めた取得の結果で上書きしない
-      setServer((prev) => (prev.key === queryKey && prev.seq > seq ? prev : { key: queryKey, map, seq }))
+      // 後から始めた取得の結果を、先に始めた取得の結果で上書きしない。条件(選手一覧・月など)が違う取得どうしでも比べる
+      // (以前は同じ条件のときだけ比べていたため、選手一覧の読み込み前に始めた古い取得が後から届くと、最新の結果を上書きし、
+      //  条件が一致しない = 未取得の扱いになって、PRACTICEのカレンダーの人数バッジ・緑の塗りつぶしが消えることがあった)
+      setServer((prev) => (prev.seq > seq ? prev : { key: queryKey, teamId, map, seq }))
       setLoadError(null)
     } catch (err) {
       console.error('参加可能日時の取得に失敗しました', err)
@@ -53,9 +55,12 @@ export function useAvailability(backend, teamId, from, to, roster) {
 
   // 別のチーム・期間の取得結果は使わない(チーム切り替え直後に前のチームの人数が残らないように)
   const loaded = server.key === queryKey
+  // 同じチームの取り直し中(選手一覧の更新など)は、直前の保存済みの値を表示したままにする(表示が一瞬消えないように)。
+  // 期間外の日付は下で除くため、月を切り替えた直後に前の月の値は出ない
+  const usable = loaded || (server.teamId === teamId && server.key != null)
   const byDate = useMemo(() => {
     const map = new Map()
-    if (!loaded) return map
+    if (!usable) return map
     for (const [key, mask] of server.map) {
       const [playerId, date] = key.split('|')
       if (date < from || date > to) continue
@@ -63,7 +68,7 @@ export function useAvailability(backend, teamId, from, to, roster) {
       map.get(date).set(playerId, mask)
     }
     return map
-  }, [server, loaded, from, to])
+  }, [server, usable, from, to])
 
   return { byDate, loaded, loadError, refresh }
 }

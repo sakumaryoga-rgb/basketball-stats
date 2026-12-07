@@ -1,0 +1,47 @@
+Migration 043(出欠のメモ)緊急対応手順(データを保持する)
+==========================================================
+
+前提
+・043 の適用後に、メモの機能が原因の不具合が起きた場合の手順。登録済みのメモ・出欠の回答は削除しない。
+・作業はすべて Supabase の SQL Editor で、運営者が実行する。各SQLの末尾の確認の結果(期待値)を必ず見る。
+・完全な切り戻し(043_attendance_notes_rollback.sql)はメモを削除するため、最後の手段とする(手順 4)。
+
+0. 状況の確認(読み取りのみ)
+   supabase/checks/043_applied_status.sql
+     applied_043 = true / share_links_stopped(共有リンクの緊急停止中か)/ notes_stopped(メモの保存の停止中か)
+   supabase/checks/043_permissions_check.sql
+     note_column_acl・share_acl で、メモ・共有リンクの関数の権限を確かめる
+
+1. メモの保存だけを止める(出欠の回答・表示はそのまま)
+   supabase/ops/043_disable_notes.sql
+     ・アプリからのメモの登録・変更・削除を止める(event_attendance の挿入・更新の権限を note 以外の列に絞る)
+     ・共有リンクからのメモの保存を止める(save_shared_attendance_note の実行権限を外す)
+     ・出欠の回答の保存、登録済みのメモの表示、共有リンクの閲覧・回答・参加可能時間の入力は続けて使える
+     ・アプリでメモだけを変えて提出すると「保存できませんでした」と表示され、入力内容は画面に残る(回答の保存は成功する)
+   再開: supabase/ops/043_enable_notes.sql
+
+2. 共有リンク全体を止める(閲覧・回答・メモの保存・リンクの発行をすべて止める)
+   supabase/ops/043_disable_share_links.sql(043 の適用後はこちらを使う。7つの関数の実行権限を外す)
+     ・039_disable_share_links.sql を実行した場合も、メモの保存(save_shared_attendance_note)は関数の中で
+       出欠の保存の実行権限を確かめるため、保存されない(status = unavailable)
+   再開: supabase/ops/043_enable_share_links.sql
+     ※ 手順 1 でメモの保存を止めている場合、共有リンクの再開でメモの保存(共有リンク分)の実行権限も戻る。
+       メモを止めたままにするときは、再開の後に 043_disable_notes.sql をもう一度実行する
+
+3. アプリの切り戻し(DBはそのまま)
+   ・Vercel で 1つ前のデプロイに戻す。043 の前のアプリは note を送らない・読まないため、そのまま動く
+     (出欠の保存で note は変わらない。登録済みのメモは残る)
+   ・043 の後のアプリを 043 の前のDBにつないだ場合も、メモの欄を出さずに動く(列の有無を確かめてから使う)
+
+4. 完全な切り戻し(メモを削除する。運営者の承認が必要)
+   (1) supabase/checks/043_rollback_counts.sql で、削除されるメモの件数を確認する
+   (2) supabase/checks/043_integrity_snapshot.sql を実行して結果を控える
+   (3) supabase/rollbacks/043_attendance_notes_rollback.sql を実行する
+       メモが1件でもあると、既定では何も変更せずに中断する。削除を承認する場合だけ v_approve を 'DELETE-043-NOTES' に書き換える
+   (4) 043_integrity_snapshot.sql をもう一度実行し、event_attendance 以外の20項目が (2) と同じこと、
+       event_attendance の件数の差が (1) の note_only_rows と同じことを確かめる
+   (5) 043_applied_status.sql で applied_043 = false、share_links_stopped が (0) と同じことを確かめる
+   再適用: supabase/migrations/043_attendance_notes.sql をそのまま実行する(043_precheck.sql → 適用 → 043_postcheck.sql)
+
+触らないもの
+・自動削除ジョブ(038)は開始しない。決済の設定は変えない。040〜042 の SQL は書き換えない。

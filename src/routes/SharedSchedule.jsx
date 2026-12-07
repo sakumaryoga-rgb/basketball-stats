@@ -11,6 +11,7 @@ import { dateWithDay } from '@/lib/scheduleShare'
 import { Basketball } from '@/components/fun/Basketball'
 import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
+import { AttendanceNoteField } from '@/components/schedule/AttendanceNote'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
 import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
 import { MemberSelectCard, PersonalScheduleDialogs, PersonalScheduleGrid, ScheduleEventCard, WeekNav } from '@/components/schedule/PersonalSchedule'
@@ -198,6 +199,8 @@ function SharedContent({ meta, today, onReload }) {
     attendance,
     isEditableDate: (date) => date >= share.start_date && date <= share.end_date,
     autoAsk: writable,
+    // 出欠のメモ: 共有リンクの関数が対応している(migration 043 の適用後。share.notes)、出欠回答を含むリンクだけ
+    notesEnabled: !!share.notes && has('attendance'),
   })
   const { member } = ctl
   if (memberForFetch !== member) setMemberForFetch(member)
@@ -218,6 +221,8 @@ function SharedContent({ meta, today, onReload }) {
   const pastDeadline = share.deadline && today > share.deadline
   const heading = share.title ? `${share.title}の${writable ? 'スケジュール確認' : '練習予定'}` : writable ? 'スケジュール確認' : '練習予定'
   const weekEvents = events.filter((e) => e.game_date >= dates[0] && e.game_date <= dates[6])
+  // 041 の適用前に発行したリンク(event_scope 1・2)は、公開範囲を広げないため大会を含まない(043 の適用後に event_scope が届く)
+  const legacyScope = share.event_scope != null && share.event_scope < 3 && (has('events') || has('attendance'))
 
   return (
     <Shell>
@@ -268,6 +273,11 @@ function SharedContent({ meta, today, onReload }) {
       {(has('events') || has('attendance')) && (
         <section className="flex flex-col gap-2">
           <h2 className="font-heading text-lg tracking-wide">{has('attendance') ? '出欠' : '予定'}</h2>
+          {legacyScope && (
+            <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="shared-legacy-scope">
+              このリンクは大会の予定に対応する前に発行されたため、大会は表示されません。大会の出欠は、新しく発行されたリンクから回答してください。
+            </p>
+          )}
           {events.length === 0 ? (
             <p className="rounded-xl bg-muted px-3 py-4 text-center text-xs text-muted-foreground">この期間の予定はありません</p>
           ) : (
@@ -278,6 +288,9 @@ function SharedContent({ meta, today, onReload }) {
                   <ScheduleEventCard key={e.id} event={e} id={`shared-event-${e.id}`} testId="shared-event" dateInTime>
                     {has('attendance') && member && (
                       <AttendanceButtons member={member} response={mine.response} stale={mine.stale} size="sm" onRespond={(response) => ctl.respond(e, member.id, response)} />
+                    )}
+                    {has('attendance') && member && ctl.noteField(e) && (
+                      <AttendanceNoteField value={ctl.noteField(e).value} onChange={ctl.noteField(e).onChange} stale={mine.stale} />
                     )}
                   </ScheduleEventCard>
                 )

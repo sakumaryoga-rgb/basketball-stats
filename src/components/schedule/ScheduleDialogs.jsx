@@ -7,8 +7,9 @@ const COMPLETE_SECONDS = 3
 
 // スケジュールの提出完了(画面中央のポップアップ)。通常のSCHEDULEと共有リンクの画面で共通に使う。
 // すべて保存できたときだけ表示する(一部でも保存できなかった場合は表示しない)。3秒のカウントダウンの後、
-// または「こちら」をタップしたときに onLeave を1回だけ呼ぶ(移動先は呼び出し側: 通常の画面 = PRACTICE、共有リンク = 所属を確かめてアプリ・オンボーディング)
-export function SubmitCompletePopup({ onLeave }) {
+// または「こちら」をタップしたときに onLeave を1回だけ呼ぶ(移動先は呼び出し側: 通常の画面 = PRACTICE、共有リンク = 所属を確かめてアプリ・オンボーディング、
+// 練習・大会の画面からの出欠の回答 = その画面に戻る)。title: 1行目の文言(出欠の回答では「出欠状況を回答しました。」)
+export function SubmitCompletePopup({ onLeave, title = 'スケジュールを提出しました。' }) {
   const [left, setLeft] = useState(COMPLETE_SECONDS)
   const leaving = useRef(false)
   const latest = useRef(onLeave)
@@ -35,7 +36,7 @@ export function SubmitCompletePopup({ onLeave }) {
           <Check className="size-8" strokeWidth={3} />
         </span>
         <p id="schedule-complete-title" className="mt-1 text-base font-bold leading-snug">
-          スケジュールを提出しました。
+          {title}
           <br />
           ご協力ありがとうございます。
         </p>

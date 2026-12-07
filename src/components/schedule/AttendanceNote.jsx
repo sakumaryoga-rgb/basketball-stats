@@ -1,0 +1,60 @@
+import { NotebookPen } from 'lucide-react'
+import { NOTE_MAX, scheduleKey } from '@/lib/schedule'
+import { cn } from '@/lib/utils'
+
+// 出欠の回答に付けるメモ(任意。練習・大会ごと、選手ごと)。通常のSCHEDULE(EventSheet)・共有リンク・練習/大会の画面からの回答で共通に使う。
+// 入力中は画面の中だけに持ち(useScheduleDraft)、「スケジュールを提出する」(「出欠状況を回答する」)で保存する。
+// 文字はテキストとして表示する(HTMLとして解釈しない)
+export function AttendanceNoteField({ value, onChange, stale = false, disabled = false }) {
+  const text = value ?? ''
+  return (
+    <label className="flex flex-col gap-1" data-testid="attendance-note">
+      <span className="flex items-center justify-between text-[11px] font-bold text-muted-foreground">
+        <span className="flex items-center gap-1">
+          <NotebookPen className="size-3.5" />
+          メモ(任意)
+        </span>
+        <span className={cn('tabular-nums font-normal', text.length > NOTE_MAX && 'text-destructive')}>
+          {text.length}/{NOTE_MAX}
+        </span>
+      </span>
+      <textarea
+        value={text}
+        maxLength={NOTE_MAX}
+        rows={2}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="例: 30分遅れて到着します"
+        className="min-h-14 w-full resize-y rounded-xl border bg-background px-3 py-2 text-base leading-snug placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60"
+      />
+      {stale && text.trim() && <span className="text-[10px] text-amber-700 dark:text-amber-400">このメモは日時・場所の変更前の回答に付いています</span>}
+    </label>
+  )
+}
+
+// 予定のメモの一覧(練習・大会の画面の参加状況の下)。メモがある選手だけを並べ、メモが1件もなければ何も表示しない。
+// 末尾に選手の登録名を括弧付きで付ける。日時・場所の変更前の回答に付いたメモは「再確認待ち」と分かるようにする
+export function AttendanceNoteList({ event, roster, responses }) {
+  const key = scheduleKey(event)
+  const items = roster
+    .map((p) => ({ player: p, row: responses?.get(p.id) }))
+    .filter(({ row }) => row?.note && row.note.trim())
+  if (items.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1.5 border-t pt-3" data-testid="attendance-notes">
+      <p className="font-heading text-xs tracking-[0.2em] text-muted-foreground">MEMO</p>
+      <ul className="flex flex-col gap-1.5">
+        {items.map(({ player, row }) => {
+          const stale = !!row.response && row.schedule_key !== key
+          return (
+            <li key={player.id} className="rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs leading-relaxed" data-testid="attendance-note-item">
+              {stale && <span className="mr-1 rounded bg-amber-100 px-1 text-[10px] font-bold text-amber-900">再確認待ちの回答</span>}
+              <span className="whitespace-pre-wrap break-words">{row.note}</span>
+              <span className="text-muted-foreground">（{player.name}）</span>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}

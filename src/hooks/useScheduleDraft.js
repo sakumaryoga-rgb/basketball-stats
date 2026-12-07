@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react'
-import { saveAttendance, saveAvailability } from '@/lib/scheduleApi'
+import { saveAttendance, saveAttendanceNote, saveAvailability } from '@/lib/scheduleApi'
+import { normalizeNote } from '@/lib/schedule'
 import { notifyAvailabilitySaved } from '@/hooks/useAvailability'
 import { notifyAttendanceSaved, SCHEDULE_EVENTS_STALE } from '@/hooks/useAttendance'
 
@@ -11,10 +12,14 @@ const AVAILABILITY_CHUNK = 62 // 1回の保存で送る日数(共有リンクの
 //   ・更新はすべて関数形式で行い、続けて押しても直前の操作の結果から計算する(古い値での上書きをしない)
 //   ・submit で、変更した日・予定だけを保存する(未回答への変更も含む)。日数が多い場合は複数回に分け、成功した分・失敗した分を区別する。
 //     すべて成功したときだけ ok。失敗した分は入力のまま残し、もう一度提出できる。予定が変わっていた出欠(stale)は破棄して知らせる
-// 保存済みの値は呼び出し側から渡す(saved)。キー: 参加可能時間 `${playerId}|${date}`、出欠 `${eventId}|${playerId}`
+//   ・出欠のメモ(練習・大会)も同じく画面の中だけに持ち、提出で保存する(メモだけの変更も提出の対象。回答とは別に保存し、回答は変えない)
+// 保存済みの値は呼び出し側から渡す(saved)。キー: 参加可能時間 `${playerId}|${date}`、出欠・メモ `${eventId}|${playerId}`
 export function useScheduleDraft({ backend, teamId }) {
   const [avail, setAvail] = useState(() => new Map()) // key -> { base, value }
   const [att, setAtt] = useState(() => new Map()) // key -> { event, playerId, base, value }
+  // メモ: key -> { event, playerId, base, value }。value は入力欄の文字そのまま(前後の空白を含む)。
+  // 保存済みのメモと(前後の空白を除いて)同じなら未変更として数えない
+  const [notes, setNotes] = useState(() => new Map())
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
 
@@ -27,6 +32,16 @@ export function useScheduleDraft({ backend, teamId }) {
     return e ? e.value : saved
   }
   const hasResponseDraft = (eventId, playerId) => att.has(`${eventId}|${playerId}`)
+  const noteOf = (eventId, playerId, saved) => {
+    const e = notes.get(`${eventId}|${playerId}`)
+    return e ? e.value : (saved ?? '')
+  }
+  const noteChanged = (e) => normalizeNote(e.value) !== normalizeNote(e.base)
+  const hasNoteDraft = (eventId, playerId) => {
+    const e = notes.get(`${eventId}|${playerId}`)
+    return !!e && noteChanged(e)
+  }
+  const noteDirtyCount = [...notes.values()].filter(noteChanged).length
 
   // fn(現在の表示の値) → 新しい値。提出中は変更を受け付けない
   const editMask = useCallback((playerId, date, saved, fn) => {
@@ -58,9 +73,21 @@ export function useScheduleDraft({ backend, teamId }) {
     })
   }, [])
 
+  const setNote = useCallback((event, playerId, saved, text) => {
+    if (submittingRef.current) return
+    const key = `${event.id}|${playerId}`
+    setNotes((prev) => {
+      const cur = prev.get(key)
+      const map = new Map(prev)
+      map.set(key, { event, playerId, base: cur ? cur.base : (saved ?? null), value: text })
+      return map
+    })
+  }, [])
+
   const discard = useCallback(() => {
     setAvail(new Map())
     setAtt(new Map())
+    setNotes(new Map())
   }, [])
 
   // refreshAll: 保存後に保存済みの値を取り直す関数(Promise)。取り直しが終わってから入力中の値を消し、表示が一瞬古い値に戻らないようにする
@@ -71,11 +98,13 @@ export function useScheduleDraft({ backend, teamId }) {
       return { key, player_id, date, hour_mask: e.value }
     })
     const attItems = [...att].map(([key, e]) => ({ key, ...e }))
+    const noteItems = [...notes].filter(([, e]) => noteChanged(e)).map(([key, e]) => ({ key, ...e }))
     submittingRef.current = true
     setSubmitting(true)
     const savedAvail = new Set()
     const savedAtt = new Set()
     const staleAtt = new Set()
+    const savedNotes = new Set()
     let failed = 0
     let lastError = null
     try {
@@ -101,23 +130,36 @@ export function useScheduleDraft({ backend, teamId }) {
           lastError = err
         }
       }
+      // メモ(回答の保存の後。回答とは別に保存し、回答・schedule_key は変えない)
+      for (const item of noteItems) {
+        try {
+          await saveAttendanceNote(backend, teamId, item.event, item.playerId, item.value)
+          savedNotes.add(item.key)
+        } catch (err) {
+          console.error('メモの保存に失敗しました', err)
+          failed += 1
+          lastError = err
+        }
+      }
       if (savedAvail.size) notifyAvailabilitySaved(teamId)
-      if (savedAtt.size) notifyAttendanceSaved(teamId)
+      if (savedAtt.size || savedNotes.size) notifyAttendanceSaved(teamId)
       if (staleAtt.size) window.dispatchEvent(new CustomEvent(SCHEDULE_EVENTS_STALE, { detail: { teamId } }))
       // 保存できた分は、取り直した保存済みの値で表示する(取り直しに失敗しても、保存済みとして入力中の値は消す)
-      if (savedAvail.size || savedAtt.size) await Promise.resolve(refreshAll?.()).catch(() => {})
+      if (savedAvail.size || savedAtt.size || savedNotes.size) await Promise.resolve(refreshAll?.()).catch(() => {})
       setAvail((prev) => new Map([...prev].filter(([key]) => !savedAvail.has(key))))
       setAtt((prev) => new Map([...prev].filter(([key]) => !savedAtt.has(key) && !staleAtt.has(key))))
+      // 保存したメモと、保存済みと同じ内容に戻したメモの入力は消す(失敗したメモは入力のまま残す)
+      setNotes((prev) => new Map([...prev].filter(([key, e]) => !savedNotes.has(key) && noteChanged(e))))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
     return {
       ok: failed === 0 && staleAtt.size === 0,
-      saved: savedAvail.size + savedAtt.size,
+      saved: savedAvail.size + savedAtt.size + savedNotes.size,
       failed,
       stale: staleAtt.size,
-      total: availItems.length + attItems.length,
+      total: availItems.length + attItems.length + noteItems.length,
       error: lastError,
     }
   }
@@ -126,12 +168,15 @@ export function useScheduleDraft({ backend, teamId }) {
     maskOf,
     responseOf,
     hasResponseDraft,
+    noteOf,
+    hasNoteDraft,
     editMask,
     setResponse,
+    setNote,
     discard,
     submit,
     submitting,
-    dirtyCount: avail.size + att.size,
-    dirty: avail.size + att.size > 0,
+    dirtyCount: avail.size + att.size + noteDirtyCount,
+    dirty: avail.size + att.size + noteDirtyCount > 0,
   }
 }

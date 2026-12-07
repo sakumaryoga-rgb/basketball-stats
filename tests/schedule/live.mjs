@@ -92,6 +92,9 @@ const dbMask = async () => (await rest(`/player_availability?select=hour_mask&pl
 // スクリメージは同じ日の練習(親)にまとまる(DBのトリガー)。出欠・予定は練習単位なので、練習の時刻を設定する
 const sessionId = game.practice_session_id
 await rest(`/practice_sessions?id=eq.${sessionId}`, { method: 'PATCH', body: JSON.stringify({ start_time: '06:00', end_time: '07:00', location: null }) })
+// 初期データの今日の大会(時刻未定。041 の適用後)は終日の予定として今日の列全体を覆うため(入力できない)、このテストで使わない時間帯の大会にする
+// (041 の適用前のDBでは列がないため 400 になる。その場合は何もしない)
+await rest(`/tournaments?team_id=eq.${TEAM}&game_date=eq.${D}&start_time=is.null&end_time=is.null`, { method: 'PATCH', body: JSON.stringify({ start_time: '22:00', end_time: '23:00' }) }).catch(() => {})
 const dbResponse = async () => (await rest(`/event_attendance?select=response&event_kind=eq.practice&event_id=eq.${sessionId}&player_id=eq.${P1}`)).data[0]?.response ?? null
 
 const envDir = mkdtempSync(path.join(tmpdir(), 'live-env-'))
