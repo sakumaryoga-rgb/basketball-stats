@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, ChevronLeft, Share2, ChevronRight, CloudOff, Loader2, MapPin, Plus, Users, UserRound } from 'lucide-react'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { AlertTriangle, ChevronLeft, CloudOff, Loader2, Plus, Share2, Users, UserRound } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
@@ -10,23 +10,15 @@ import { PaidFeatureIntro, EntitlementNote } from '@/components/billing/PaidFeat
 import { useAvailability } from '@/hooks/useAvailability'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { useAttendance } from '@/hooks/useAttendance'
-import { useScheduleMember } from '@/hooks/useScheduleMember'
-import { useScheduleDraft } from '@/hooks/useScheduleDraft'
-import { useLeaveGuard } from '@/hooks/useLeaveGuard'
 import { scheduleBackendReason, subscribeSchedule } from '@/lib/scheduleApi'
 import {
   FULL_MASK,
   addDays,
   attendanceSummary,
   availableForEvent,
-  cycleAllDay,
-  formatEventTime,
-  scheduleKey,
-  setBlock,
   hourCounts,
   maxConcurrent,
   playersAtHour,
-  toggleBlock,
   todayStr,
   weekDates,
   weekStartOf,
@@ -36,13 +28,13 @@ import { PageHeader } from '@/components/fun/PageHeader'
 import { LoadingState } from '@/components/fun/LoadingState'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { WeekGrid } from '@/components/schedule/WeekGrid'
-import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
-import { DayAvailabilitySheet } from '@/components/schedule/DayAvailabilitySheet'
 import { EventSheet } from '@/components/schedule/EventSheet'
 import { RESPONSES } from '@/components/schedule/responses'
 import { ScheduleDataNotice } from '@/components/schedule/ScheduleDataNotice'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
-import { DiscardDialog, SubmittedDialog } from '@/components/schedule/ScheduleDialogs'
+import { SubmittedDialog } from '@/components/schedule/ScheduleDialogs'
+import { MemberSelectCard, PersonalScheduleDialogs, PersonalScheduleGrid, ScheduleEventCard, WeekNav } from '@/components/schedule/PersonalSchedule'
+import { usePersonalSchedule } from '@/hooks/usePersonalSchedule'
 import { ScheduleShareSheet } from '@/components/schedule/ScheduleShareSheet'
 import { useShareAvailable } from '@/hooks/useShareAvailable'
 import { savedLinks } from '@/lib/scheduleShare'
@@ -53,6 +45,7 @@ import { positionColor } from '@/lib/positionStyle'
 import { cn } from '@/lib/utils'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
+const NO_MASKS = new Map()
 
 function dayLabel(date) {
   const d = parseLocalDate(date)
@@ -74,19 +67,18 @@ function PlayerChips({ players, empty = 'なし' }) {
 }
 
 // 練習のスケジュール調整(PRACTICE → SCHEDULE)。
-// 自分の予定: 選んだメンバーとして参加できる時間帯を週間グリッドに入力する(2時間ごとのブロックをタップで選択・解除)。
-// チーム全体: 時間帯ごとの参加可能人数のヒートマップと、選んだ枠の参加可能/参加不可/未入力の内訳。
-// どちらのモードでも、その週の練習予定(スクリメージ・シューティング)を重ねて表示し、予定ごとに出欠を回答できる
+// 自分の予定: 「WHO ARE YOU?」で選んだ選手の参加可能時間・出欠を入力し、「スケジュールを提出する」で保存する
+//   (個人のスケジュール調整の画面。共有リンクの画面と共通の部品(components/schedule/PersonalSchedule)を使う)。
+// チーム全体(?mode=team): 時間帯ごとの参加可能人数のヒートマップと、選んだ枠の参加可能/参加不可/未入力の内訳。選手の選択は不要。
+//   PRACTICEのカレンダーで予定のない日をタップしたときは、その日(?date=)を選んだ状態で開く。
+// どちらのモードでも、その週の練習予定を重ねて表示する
 export function PracticeSchedule({ teamId, teamName }) {
   const [params, setParams] = useSearchParams()
   const today = todayStr()
   const focusDate = params.get('date') || today
   const weekStart = params.get('week') || weekStartOf(focusDate)
-  // input=day: PRACTICEカレンダーで練習予定のない日をタップしたとき。メンバーを選んでから、その日の参加可能時間を入力する
-  const dayInputRequested = params.get('input') === 'day'
-  const mode = params.get('mode') === 'team' && !dayInputRequested ? 'team' : 'me'
-  // event: PRACTICEカレンダーで練習予定のある日をタップしたとき。その予定の出欠入力画面を開く
-  const requestedEventId = params.get('event')
+  // チーム全体の閲覧は、個人の選手選択(member)とは独立している(選手が未選択でも切り替えられる)
+  const mode = params.get('mode') === 'team' ? 'team' : 'me'
   const dates = useMemo(() => weekDates(weekStart), [weekStart])
   const weekEnd = dates[6]
 
@@ -109,18 +101,23 @@ export function PracticeSchedule({ teamId, teamName }) {
   const { players } = usePlayers(teamId)
   const roster = useMemo(() => teamRoster(players), [players])
   const rosterIds = useMemo(() => roster.map((p) => p.id), [roster])
-  // PRACTICEの「SCHEDULE」から来たときは、直前の「WHO ARE YOU?」で選んだ選手。それ以外(カレンダーの日付・直接開いた)は未選択から選ぶ
   const location = useLocation()
-  const { member, select: selectMember } = useScheduleMember(teamId, roster, location.state?.scheduleMemberId ?? null)
-  const navigate = useNavigate()
   const availability = useAvailability(backend, teamId, weekStart, weekEnd, roster)
   const { events, error: eventsError, refresh: refreshEvents, updateEvent } = usePracticeEvents(backend, teamId, weekStart, weekEnd)
   const attendance = useAttendance(backend, teamId, events, roster)
-  // 入力中の変更(提出するまで画面の中だけに持つ。セルを押すたびには保存しない)
-  const draft = useScheduleDraft({ backend, teamId })
-  const leave = useLeaveGuard(draft.dirty)
-  const [pendingMemberId, setPendingMemberId] = useState(null) // 未提出の変更があるときに切り替えようとした選手
-  const [submitError, setSubmitError] = useState('')
+  // 個人の予定の入力(選手の選択・入力中の変更・提出)。PRACTICEの「SCHEDULE」から来たときは、直前の「WHO ARE YOU?」で選んだ選手。
+  // 選手が未選択のまま「自分の予定」を表示したときは、最初に「WHO ARE YOU?」を開く(個人の予定の入力・提出は選手を選んでから)
+  const ctl = usePersonalSchedule({
+    backend,
+    teamId,
+    roster,
+    initialMemberId: location.state?.scheduleMemberId ?? null,
+    availability,
+    attendance,
+    blocked: blockedInPreview,
+    autoAsk: ready && mode === 'me',
+  })
+  const { member } = ctl
   const [submitted, setSubmitted] = useState(false)
   const loadFailed = !!(availability.loadError || eventsError || attendance.error)
   // 最初の取得が終わるまでは、空のグリッドではなくローディングを表示する(週の切り替えなどの後の取得では表示しない)
@@ -132,10 +129,7 @@ export function PracticeSchedule({ teamId, teamName }) {
     attendance.refresh()
   }
 
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [openEventId, setOpenEventId] = useState(null)
-  const [dayMenu, setDayMenu] = useState(null) // 1日分の入力画面を開いている日付
-  const [pendingDayInput, setPendingDayInput] = useState(null) // メンバーを選んだ後に入力画面を開く日付
   const [selectedCell, setSelectedCell] = useState(null)
   const [create, setCreate] = useState(null) // 練習の作成({ defaults: 日付・時刻 })
   const [shareInitial, setShareInitial] = useState(null) // 共有シートの初期値(開いている間だけ)
@@ -188,22 +182,6 @@ export function PracticeSchedule({ teamId, teamName }) {
     [backend, teamId, refreshAttendance, refreshEvents]
   )
 
-  // 初回: メンバー未選択なら選択シートを開く。カレンダーの日付から来た(input=day)ときは、
-  // 選択済みでも必ず最初に入力するメンバーを確かめてから、その日の入力画面を開く
-  const [askedMember, setAskedMember] = useState(false)
-  if (!askedMember && ready && mode === 'me' && roster.length > 0 && (!member || dayInputRequested)) {
-    setAskedMember(true)
-    setPickerOpen(true)
-    if (dayInputRequested) setPendingDayInput(focusDate)
-  }
-
-  // カレンダーの日付から来たとき: 指定の練習予定の出欠入力画面を、予定を読み込んだら一度だけ開く
-  const [openedRequestedEvent, setOpenedRequestedEvent] = useState(false)
-  if (!openedRequestedEvent && ready && requestedEventId && events.some((e) => e.id === requestedEventId)) {
-    setOpenedRequestedEvent(true)
-    setOpenEventId(requestedEventId)
-  }
-
   function updateParams(patch) {
     const next = new URLSearchParams(params)
     for (const [k, v] of Object.entries(patch)) {
@@ -212,18 +190,6 @@ export function PracticeSchedule({ teamId, teamName }) {
     }
     setParams(next, { replace: true })
   }
-
-  const memberMasks = useMemo(() => {
-    const map = new Map()
-    if (!member) return map
-    for (const date of dates) {
-      const mask = draft.maskOf(member.id, date, availability.byDate.get(date)?.get(member.id) ?? null)
-      if (mask != null) map.set(date, mask)
-    }
-    return map
-    // draft.maskOf は入力中の変更(draft)の中身で変わる
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [availability.byDate, member, dates, draft.maskOf])
 
   // 終日参加可能の人数(チーム全体)。各時間帯の人数にも含まれる
   const allDayCountByDate = useMemo(() => {
@@ -249,62 +215,9 @@ export function PracticeSchedule({ teamId, teamName }) {
     return { date, hour: hour ?? 18 }
   }, [selectedCell, dates, focusDate, today, countsByDate])
 
-  // 1日分の参加可能時間を変更する(画面の中だけ。提出で保存する)。fn(今の表示の値) → 新しい値
-  function editDay(date, fn) {
-    if (blockedInPreview()) return
-    if (!member) {
-      setPickerOpen(true)
-      return
-    }
-    draft.editMask(member.id, date, availability.byDate.get(date)?.get(member.id) ?? null, fn)
-  }
-
-  // 未回答 → 終日OK → 終日NG → 未回答(一部だけ入力済みの日は終日OKから)
-  const toggleAllDay = (date) => editDay(date, cycleAllDay)
-
-  // 出欠: 保存済みの回答(日時・場所の変更前の回答は未回答として扱う)と、入力中の回答を重ねた表示
-  function savedResponse(event, playerId) {
-    const row = attendance.byEvent.get(event.id)?.get(playerId)
-    return row && row.schedule_key === scheduleKey(event) ? row.response : null
-  }
-  function responsesFor(event) {
-    const map = new Map(attendance.byEvent.get(event.id) ?? new Map())
-    if (member && draft.hasResponseDraft(event.id, member.id)) {
-      const value = draft.responseOf(event.id, member.id, null)
-      if (value) map.set(member.id, { game_id: event.id, player_id: member.id, response: value, schedule_key: scheduleKey(event) })
-      else map.delete(member.id)
-    }
-    return map
-  }
-  function respond(event, playerId, response) {
-    if (blockedInPreview()) return
-    draft.setResponse(event, playerId, savedResponse(event, playerId), response)
-  }
-
-  // 入力する選手の切り替え: 未提出の変更があれば確認する
-  function requestMember(id) {
-    if (draft.dirty && id !== member?.id) {
-      setPendingMemberId(id)
-      return false
-    }
-    selectMember(id)
-    return true
-  }
-
   async function handleSubmit() {
-    if (blockedInPreview()) return
-    setSubmitError('')
-    const result = await draft.submit(() => Promise.all([availability.refresh(), attendance.refresh()]))
-    if (!result) return
-    if (result.ok) {
-      setSubmitted(true)
-      return
-    }
-    const parts = []
-    if (result.saved > 0) parts.push(`${result.total}件中${result.saved}件は保存しました`)
-    if (result.stale > 0) parts.push(`${result.stale}件の予定は日時・場所が変更されていたため保存していません(最新の予定で回答し直してください)`)
-    if (result.failed > 0) parts.push(`${result.failed}件は保存できませんでした。入力内容は残っています。通信状況を確認して、もう一度「スケジュールを提出する」を押してください`)
-    setSubmitError(parts.join('。'))
+    const result = await ctl.submit(() => Promise.all([availability.refresh(), attendance.refresh()]))
+    if (result?.ok) setSubmitted(true)
   }
 
   const openEvent = events.find((e) => e.id === openEventId) ?? null
@@ -449,62 +362,38 @@ export function PracticeSchedule({ teamId, teamName }) {
         ))}
       </div>
 
-      {mode === 'me' && (
-        <div className="flex items-center gap-2 rounded-2xl border bg-card px-3 py-2 shadow-xs">
-          <button type="button" onClick={() => setPickerOpen(true)} className="press flex min-w-0 flex-1 items-center gap-3 text-left">
-            {member ? (
-              <PlayerIcon player={member} color={positionColor(member.position)} className="size-9" />
-            ) : (
-              <span className="flex size-9 items-center justify-center rounded-full bg-muted">
-                <UserRound className="size-4 text-muted-foreground" />
-              </span>
-            )}
-            <span className="min-w-0 flex-1">
-              <span className="block text-[10px] font-bold text-muted-foreground">
-                入力するメンバー <span className="text-primary">変更</span>
-              </span>
-              <span className="block truncate font-bold">
-                {member ? `${member.number != null ? `#${member.number} ` : ''}${member.name}` : 'タップして選択'}
-              </span>
-            </span>
-          </button>
-        </div>
-      )}
+      {mode === 'me' && <MemberSelectCard member={member} onPick={() => ctl.setPickerOpen(true)} />}
 
-      <div className="flex items-center gap-1">
-        <Button variant="outline" size="icon-sm" aria-label="前の週" onClick={() => updateParams({ week: addDays(weekStart, -7), date: null })}>
-          <ChevronLeft className="size-4" />
-        </Button>
-        <p className="min-w-0 flex-1 truncate text-center text-sm font-bold tabular-nums">{weekLabel}</p>
-        <Button variant="outline" size="icon-sm" aria-label="次の週" onClick={() => updateParams({ week: addDays(weekStart, 7), date: null })}>
-          <ChevronRight className="size-4" />
-        </Button>
-        <Button variant="ghost" size="sm" disabled={isThisWeek} onClick={() => updateParams({ week: null, date: null })} className="px-2 text-xs">
-          今週
-        </Button>
-      </div>
-
-      <WeekGrid
-        dates={dates}
-        mode={mode}
-        today={today}
-        focusDate={params.get('date')}
-        memberMasks={memberMasks}
-        countsByDate={countsByDate}
-        allDayCountByDate={allDayCountByDate}
-        rosterSize={roster.length}
-        events={events}
-        selected={activeCell}
-        onToggleBlock={(date, block) => editDay(date, (cur) => toggleBlock(cur, block))}
-        onPaintBlock={(date, block, on) => editDay(date, (cur) => setBlock(cur, block, on))}
-        onSelectCell={(date, hour) => setSelectedCell({ date, hour })}
-        onDayAllDay={toggleAllDay}
-        onEventClick={(id) => setOpenEventId(id)}
-        onDayHeader={(date) => {
-          if (mode === 'me') setDayMenu(date)
-          else setSelectedCell({ date, hour: maxConcurrent(countsByDate.get(date)).hour ?? 18 })
-        }}
+      <WeekNav
+        label={weekLabel}
+        onPrev={() => updateParams({ week: addDays(weekStart, -7), date: null })}
+        onNext={() => updateParams({ week: addDays(weekStart, 7), date: null })}
+        onToday={() => updateParams({ week: null, date: null })}
+        todayDisabled={isThisWeek}
       />
+
+      {mode === 'me' ? (
+        <PersonalScheduleGrid ctl={ctl} dates={dates} today={today} focusDate={params.get('date')} events={events} onEventClick={(id) => setOpenEventId(id)} />
+      ) : (
+        <WeekGrid
+          dates={dates}
+          mode="team"
+          today={today}
+          focusDate={params.get('date')}
+          memberMasks={NO_MASKS}
+          countsByDate={countsByDate}
+          allDayCountByDate={allDayCountByDate}
+          rosterSize={roster.length}
+          events={events}
+          selected={activeCell}
+          onToggleBlock={() => {}}
+          onPaintBlock={() => {}}
+          onSelectCell={(date, hour) => setSelectedCell({ date, hour })}
+          onDayAllDay={() => {}}
+          onEventClick={(id) => setOpenEventId(id)}
+          onDayHeader={(date) => setSelectedCell({ date, hour: maxConcurrent(countsByDate.get(date)).hour ?? 18 })}
+        />
+      )}
 
       {mode === 'team' && (
         <section className="flex flex-col gap-3 rounded-2xl border bg-card p-3 shadow-xs">
@@ -565,48 +454,28 @@ export function PracticeSchedule({ teamId, teamName }) {
         ) : (
           <ul className="flex flex-col gap-2">
             {events.map((e) => {
-              const responses = responsesFor(e)
-              const { groups } = attendanceSummary(roster, responses, e)
+              const { groups } = attendanceSummary(roster, ctl.responsesFor(e), e)
               const available = availableForEvent(roster, availability.byDate.get(e.game_date) ?? new Map(), e)
-              const mineRow = member ? responses.get(member.id) : null
               // 日時・場所が変わる前の回答は「?」(未回答)として表示する
-              const mine = mineRow && groups.stale.every((p) => p.id !== member.id) ? mineRow.response : null
-              const mineDef = RESPONSES.find((r) => r.key === mine)
+              const mine = ctl.myResponse(e)
+              const mineDef = mine.stale ? null : RESPONSES.find((r) => r.key === mine.response)
               return (
-                <li key={e.id}>
-                  <button
-                    type="button"
-                    onClick={() => setOpenEventId(e.id)}
-                    className="press flex w-full items-center gap-3 rounded-2xl border bg-card p-3 text-left shadow-xs hover:shadow-md"
-                  >
-                    <span
-                      className={cn(
-                        'flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5 text-white',
-                        e.kind === 'official' ? 'bg-secondary' : 'bg-primary'
-                      )}
-                    >
-                      <span className="text-[10px] font-bold leading-none">{DAY_LABELS[parseLocalDate(e.game_date).getDay()]}</span>
-                      <span className="font-heading text-lg leading-none tabular-nums">{parseLocalDate(e.game_date).getDate()}</span>
+                <ScheduleEventCard
+                  key={e.id}
+                  event={e}
+                  onClick={() => setOpenEventId(e.id)}
+                  meta={
+                    <span className="mt-1 flex flex-wrap gap-x-2 text-[11px] font-bold tabular-nums">
+                      <span className="text-emerald-700 dark:text-emerald-400">○{groups.yes.length}</span>
+                      <span className="text-amber-700 dark:text-amber-400">△{groups.maybe.length}</span>
+                      <span className="text-destructive">×{groups.no.length}</span>
+                      <span className="text-muted-foreground">未{groups.none.length}</span>
+                      {groups.stale.length > 0 && <span className="text-amber-700 dark:text-amber-400">再確認{groups.stale.length}</span>}
+                      <span className="text-muted-foreground">・参加可能 {available.length}人</span>
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
-                        {e.kind === 'official' ? `GAME${e.opponent_name ? ` ・ vs ${e.opponent_name}` : ''}` : 'PRACTICE'}
-                      </span>
-                      <span className="block truncate font-bold tabular-nums">{formatEventTime(e)}</span>
-                      <span className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-                        <MapPin className="size-3 shrink-0" />
-                        {e.location || '場所未定'}
-                      </span>
-                      <span className="mt-1 flex flex-wrap gap-x-2 text-[11px] font-bold tabular-nums">
-                        <span className="text-emerald-700 dark:text-emerald-400">○{groups.yes.length}</span>
-                        <span className="text-amber-700 dark:text-amber-400">△{groups.maybe.length}</span>
-                        <span className="text-destructive">×{groups.no.length}</span>
-                        <span className="text-muted-foreground">未{groups.none.length}</span>
-                        {groups.stale.length > 0 && <span className="text-amber-700 dark:text-amber-400">再確認{groups.stale.length}</span>}
-                        <span className="text-muted-foreground">・参加可能 {available.length}人</span>
-                      </span>
-                    </span>
-                    {member && (
+                  }
+                  trailing={
+                    member && (
                       <span
                         className={cn(
                           'flex size-11 shrink-0 flex-col items-center justify-center rounded-full border-2 text-lg font-bold leading-none',
@@ -616,9 +485,9 @@ export function PracticeSchedule({ teamId, teamName }) {
                       >
                         {mineDef ? mineDef.mark : '?'}
                       </span>
-                    )}
-                  </button>
-                </li>
+                    )
+                  }
+                />
               )
             })}
           </ul>
@@ -626,70 +495,25 @@ export function PracticeSchedule({ teamId, teamName }) {
       </section>
 
       {mode === 'me' && member && (
-        <SubmitBar dirtyCount={draft.dirtyCount} submitting={draft.submitting} error={submitError} onSubmit={handleSubmit} />
+        <SubmitBar dirtyCount={ctl.draft.dirtyCount} submitting={ctl.draft.submitting} error={ctl.submitError} onSubmit={handleSubmit} />
       )}
       </>
       )}
 
       <SubmittedDialog open={submitted} onOpenChange={setSubmitted} />
-      <DiscardDialog
-        open={!!pendingMemberId}
-        what="別の選手に切り替える"
-        confirmLabel="破棄して切り替える"
-        onCancel={() => setPendingMemberId(null)}
-        onDiscard={() => {
-          draft.discard()
-          selectMember(pendingMemberId)
-          setPendingMemberId(null)
-          setSubmitError('')
-        }}
-      />
-      <DiscardDialog
-        open={!!leave.pendingHref}
-        what="このページを離れる"
-        confirmLabel="破棄して移動する"
-        onCancel={leave.clear}
-        onDiscard={() => {
-          const href = leave.pendingHref
-          draft.discard()
-          leave.clear()
-          // 変更を破棄してから移動する(確認の対象から外れた後に移動する)
-          setTimeout(() => navigate(href), 0)
-        }}
-      />
-
-      <MemberPickerSheet
-        open={pickerOpen}
-        onOpenChange={(next) => {
-          setPickerOpen(next)
-          if (!next) setPendingDayInput(null)
-        }}
-        roster={roster}
-        selectedId={member?.id}
-        onSelect={(id) => {
-          if (!requestMember(id)) return
-          if (pendingDayInput) {
-            setDayMenu(pendingDayInput)
-            setPendingDayInput(null)
-          }
-        }}
-      />
+      <PersonalScheduleDialogs ctl={ctl} />
 
       <EventSheet
         key={openEventId ?? 'none'}
         event={openEvent}
-        onOpenChange={(next) => {
-          if (next) return
-          setOpenEventId(null)
-          if (requestedEventId) updateParams({ event: null })
-        }}
+        onOpenChange={(next) => !next && setOpenEventId(null)}
         roster={roster}
         masksByPlayer={availability.byDate.get(openEvent?.game_date) ?? new Map()}
-        responses={openEvent ? responsesFor(openEvent) : new Map()}
+        responses={openEvent ? ctl.responsesFor(openEvent) : new Map()}
         member={member}
-        onSwitchMember={(id) => requestMember(id)}
-        unsubmitted={!!(openEvent && member && draft.hasResponseDraft(openEvent.id, member.id))}
-        onRespond={respond}
+        onSwitchMember={(id) => ctl.requestMember(id)}
+        unsubmitted={!!(openEvent && ctl.myResponse(openEvent).unsubmitted)}
+        onRespond={ctl.respond}
         onUpdate={(event, patch) => (blockedInPreview() ? Promise.reject(new Error('Preview版では変更できません')) : updateEvent(event, patch))}
         onShare={
           shareAvailable
@@ -712,23 +536,6 @@ export function PracticeSchedule({ teamId, teamName }) {
           readOnly={previewReadOnly}
         />
       )}
-
-      <DayAvailabilitySheet
-        date={dayMenu}
-        member={member}
-        mask={dayMenu && member ? draft.maskOf(member.id, dayMenu, availability.byDate.get(dayMenu)?.get(member.id) ?? null) : null}
-        onOpenChange={(next) => {
-          if (next) return
-          setDayMenu(null)
-          if (dayInputRequested) updateParams({ input: null })
-        }}
-        onChange={(mask) => editDay(dayMenu, () => mask)}
-        onPickMember={() => {
-          setPendingDayInput(dayMenu)
-          setDayMenu(null)
-          setPickerOpen(true)
-        }}
-      />
 
       {create && (
         <PracticeSessionSheet

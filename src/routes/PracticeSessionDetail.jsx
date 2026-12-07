@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ChevronLeft, Clock, MapPin, Pencil, Plus, Trash2, Vote } from 'lucide-react'
+import { ChevronLeft, Clock, CloudOff, MapPin, Pencil, Plus, Trash2, Vote } from 'lucide-react'
 import { usePracticeSessions } from '@/hooks/usePracticeSessions'
 import { usePlayers } from '@/hooks/usePlayers'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
@@ -8,12 +8,14 @@ import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
+import { useAttendance } from '@/hooks/useAttendance'
 import { teamRoster } from '@/lib/roster'
 import { formatEventTime } from '@/lib/schedule'
-import { deletePracticeSession, sessionHeld, sessionPlace, updatePracticeSession } from '@/lib/practiceSessions'
+import { deletePracticeSession, sessionAsEvent, sessionHeld, sessionPlace, updatePracticeSession } from '@/lib/practiceSessions'
 import { ScrimmageRow, ShootingRow } from '@/components/practice/PracticeSessionCard'
 import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
+import { AttendanceOverview } from '@/components/schedule/AttendanceOverview'
 import { DateTile } from '@/components/fun/DateTile'
 import { LoadingState } from '@/components/fun/LoadingState'
 import { Button } from '@/components/ui/button'
@@ -22,7 +24,8 @@ import { formatDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 // 練習の画面: 開催日・場所・時刻と、その練習のスクリメージ・シューティング。ここから直接作成・閲覧でき、練習の編集・削除もできる。
-// スクリメージ・シューティングの作成では、開催日・場所を入力しない(練習のものを使う)。出欠は回答がある場合だけ表示し、記録には使わない
+// スクリメージ・シューティングの作成では、開催日・場所を入力しない(練習のものを使う)。
+// スケジュール機能を使えるチームでは、この練習(親)の出欠の参加状況を表示する(確認専用。出欠の入力・スケジュール調整はここではしない。記録には使わない)
 export function PracticeSessionDetail({ teamId }) {
   const { id: rawId } = useParams()
   const id = decodeURIComponent(rawId)
@@ -40,6 +43,10 @@ export function PracticeSessionDetail({ teamId }) {
   const { backend: scheduleBackend } = useScheduleBackend()
   const { feature } = useEntitlements(teamId, scheduleBackend)
   const attendanceBackend = feature('schedule')?.active ? scheduleBackend : null
+  // この練習(親)単位の出欠(event_attendance)。仮の練習(040の適用前)には出欠がない
+  // (useAttendance は予定の日時・場所の値で取り直しを判定するため、毎回の配列の作り直しでは取得し直さない)
+  const attendanceEvents = session && !session.virtual && attendanceBackend ? [sessionAsEvent(session)] : []
+  const attendance = useAttendance(attendanceBackend, teamId, attendanceEvents, players)
   const [editing, setEditing] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -148,14 +155,22 @@ export function PracticeSessionDetail({ teamId }) {
       </section>
 
       {hasAttendance && (
-        <section className="flex flex-col gap-2">
-          <Link
-            to={`/practice/schedule?date=${session.session_date}&event=${session.id}`}
-            className="press flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-bold hover:bg-muted"
-          >
+        <section className="flex flex-col gap-2 rounded-2xl border bg-card p-3 shadow-xs" data-testid="session-attendance">
+          <p className="flex items-center gap-1.5 font-heading text-sm tracking-wide">
             <Vote className="size-4" />
-            出欠を入力する
-          </Link>
+            参加状況
+            <span className="font-sans text-[10px] font-normal tracking-normal text-muted-foreground">(出欠の回答)</span>
+          </p>
+          {attendance.error && !attendance.loaded ? (
+            <p className="flex items-center gap-1.5 text-xs font-bold text-destructive">
+              <CloudOff className="size-4 shrink-0" />
+              出欠を読み込めませんでした
+            </p>
+          ) : !attendance.loaded ? (
+            <LoadingState />
+          ) : (
+            <AttendanceOverview event={attendanceEvents[0]} roster={players} responses={attendance.byEvent.get(session.id)} />
+          )}
         </section>
       )}
 

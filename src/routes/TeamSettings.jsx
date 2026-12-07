@@ -233,7 +233,8 @@ function PaidFeaturesSection({ teamId }) {
           <p className="truncate text-sm font-bold">{f.name}</p>
           <p className="text-xs text-muted-foreground">{status}・月額{f.price_jpy}円(税込)</p>
         </div>
-        <Link to="/practice/schedule" className="shrink-0 text-xs font-bold text-primary">
+        {/* 利用中はチーム全体の予定を開く(個人の予定の入力は、PRACTICEのSCHEDULEボタン・共有リンクから) */}
+        <Link to={f.active ? '/practice/schedule?mode=team' : '/practice/schedule'} className="shrink-0 text-xs font-bold text-primary">
           {f.active ? '開く' : '詳しく'}
         </Link>
       </div>

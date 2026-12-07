@@ -22,7 +22,6 @@ WITH_039=1 bash tests/db/test_retention.sh     # 039で置き換えた削除処�
 bash tests/db/test_retention.sh                # migration 038(参加できる日時・出欠の保存期間1年): 境界・うるう年・冪等性・権限・対象外データ
 node tests/schedule/unit.mjs                   # スケジュール調整の計算(2時間ブロックと既存データの互換・予定の配置・日付タップの行き先・人数の上限なし)
 node tests/schedule/ui.mjs                     # スケジュール画面の部品をiPhone相当の画面・タッチ操作で確認(ブロック入力・予定ブロック・出欠のメンバー切り替え・スクロール)
-bash tests/billing/setup_stack.sh && node tests/schedule/sync.mjs   # SCHEDULEの出欠がPRACTICEのカレンダーの参加人数に反映されるか(ローカルのDB・2端末・再読み込み)
 bash tests/billing/setup_stack.sh && node tests/schedule/practice.mjs  # PRACTICE: 日付・場所だけで練習を作成、練習の画面からスクリメージ・シューティングを作成(日付の再入力なし)、結果の表示、出欠は回答があるときだけ、編集・削除、カレンダーの凡例、公式戦(作成時の時刻・試合詳細の出欠・SCHEDULE・削除)、040の適用前の表示
 bash tests/billing/setup_stack.sh && node tests/schedule/share.mjs  # 共有リンクの画面(ログイン情報なし・LINEのUser-Agent)と共有の設定: 表示範囲・保存・SCHEDULEとの同期・連続操作・無効化・期限切れ・匿名ユーザーが増えないこと・トークンが通信のURLや端末に残らないこと
 bash tests/billing/setup_stack.sh && node tests/schedule/live.mjs   # 実際のSCHEDULE画面: 即時反映・座標でのタップ判定(境界付近・高速連続・スクロール)・終日ボタンの3段階・入力中は保存しない・提出(二重送信なし・低速通信・失敗と再提出・取り直しとの競合)・出欠の提出と予定変更時の扱い

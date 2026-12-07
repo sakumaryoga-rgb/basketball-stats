@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
 import { BLOCKS, BLOCK_HOURS, HOURS, blockState, dayStatus, DAY_STATUS, eventLanes, eventMinuteSpan, formatBlock, formatEventTime } from '@/lib/schedule'
 import { useGridInput } from '@/components/schedule/useGridInput'
@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 const ROW_H = 24 // 1時間の高さ(px)。入力ブロック(2時間)はこの2倍
+// グリッドの最小の幅(px)。時刻の列(32px) + 7日 × 40px(「終日OK」が読める幅)。これより狭い画面では、グリッドの中だけを横にスクロールする
+const MIN_GRID_WIDTH = 312
 // 予定の見た目(練習(親)と公式戦)
 const EVENT_STYLE = {
   practice: { block: 'bg-primary text-primary-foreground', pill: 'bg-primary text-primary-foreground', label: '練習' },
@@ -39,7 +41,9 @@ function heatClass(count, total) {
   return 'bg-emerald-300/50 text-emerald-950'
 }
 
-// 週間スケジュールのグリッド(横=7日、縦=0〜24時)。ページ全体と一緒に縦スクロールする(グリッドだけの内部スクロールは持たない)。
+// 週間スケジュールのグリッド(横=7日、縦=0〜24時)。ページ全体と一緒に縦スクロールする(グリッドだけの縦スクロールは持たない)。
+// 横方向は画面の幅に合わせる。画面がグリッドの最小の幅より狭いときだけ、グリッドの枠の中を横にスクロールする
+// (ページ全体は横にスクロールしない。横にスクロールできる間は、日付の見出しはページの縦スクロールに追従しない)。
 // mode='me': 選択中のメンバーの参加可能時間帯を、2時間ごとのブロックをタップ・なぞって選択・解除する。
 //   入力の判定は useGridInput(指の座標から押したブロックを計算し、ブラウザの click の補正・二重発火を使わない)。
 //   終日ボタンは 未回答 → 終日OK → 終日NG → 未回答 の順に切り替える。
@@ -87,8 +91,26 @@ export function WeekGrid({
     return map
   }, [events])
 
+  // 枠の幅がグリッドの最小の幅より狭いか(狭いときだけ横スクロールの領域にする。通常の幅では日付の見出しをページの縦スクロールに追従させるため)
+  const frameRef = useRef(null)
+  const [narrow, setNarrow] = useState(false)
+  useEffect(() => {
+    const frame = frameRef.current
+    if (!frame || typeof ResizeObserver === 'undefined') return
+    const update = () => setNarrow(frame.clientWidth < MIN_GRID_WIDTH)
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(frame)
+    return () => observer.disconnect()
+  }, [])
+
   return (
-    <div ref={rootRef} data-no-pull-refresh className="relative touch-manipulation overflow-clip rounded-2xl border bg-card select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]" data-testid="week-grid">
+    <div
+      ref={frameRef}
+      className={cn('w-full min-w-0 rounded-2xl border bg-card', narrow ? 'overflow-x-auto overscroll-x-contain' : 'overflow-clip')}
+      data-testid="week-grid-frame"
+    >
+    <div ref={rootRef} data-no-pull-refresh className="relative touch-manipulation select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]" style={{ minWidth: MIN_GRID_WIDTH }} data-testid="week-grid">
       {/* 日付の見出し(ページを縦スクロールしても上に固定) */}
       <div className="sticky top-0 z-30 flex border-b bg-card/95 backdrop-blur">
         <div className="w-8 shrink-0" />
@@ -274,6 +296,7 @@ export function WeekGrid({
           )
         })}
       </div>
+    </div>
     </div>
   )
 }

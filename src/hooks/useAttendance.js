@@ -11,7 +11,7 @@ export const SCHEDULE_EVENTS_STALE = 'schedule:events-stale'
 
 // 予定(練習・公式戦)ごとの保存済みの出欠(読み取りのみ)。SCHEDULE・共有リンク・PRACTICEのカレンダー・試合の詳細で共通に使う。
 // 入力中の回答は useScheduleDraft が画面内に持ち、「スケジュールを提出する」で初めて保存する。
-// 戻り値の byEvent: Map(eventId -> Map(playerId -> { response, schedule_key }))。refresh は取り直しが終わるまで待てる
+// 戻り値の byEvent: Map(eventId -> Map(playerId -> { response, schedule_key }))。loaded: 最初の取得が終わったか。refresh は取り直しが終わるまで待てる
 export function useAttendance(backend, teamId, events, roster) {
   const [server, setServer] = useState({ rows: [], seq: 0 })
   const [error, setError] = useState(null)
@@ -60,5 +60,5 @@ export function useAttendance(backend, teamId, events, roster) {
     return map
   }, [server])
 
-  return { byEvent, error, refresh }
+  return { byEvent, error, refresh, loaded: server.seq > 0 }
 }

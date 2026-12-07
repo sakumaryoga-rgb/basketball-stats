@@ -5,12 +5,13 @@ import { cn } from '@/lib/utils'
 // 「スケジュールを提出する」ボタン(画面の下に固定)。通常のSCHEDULEと共有リンクの画面で共通に使う。
 // 入力内容は提出するまで保存されないため、未提出の変更があることを件数で示す。提出中は二重送信できず、ボタンにだけ読み込み中を表示する。
 // safeArea: 画面の一番下に置く場合(共有リンク)にiPhoneのホームバーの分の余白を取る(通常の画面は下のタブがその分を取る)
+// 幅はページの本文と同じ(左右に負の余白ではみ出させない)。はみ出すと、スクロールする領域の幅を超えて画面全体が横にスクロールする
 export function SubmitBar({ dirtyCount, submitting, error, onSubmit, safeArea = false }) {
   const dirty = dirtyCount > 0
   return (
     <div
       className={cn(
-        'sticky bottom-0 z-20 -mx-4 mt-1 flex flex-col gap-1.5 border-t bg-background/95 px-4 pt-2 backdrop-blur',
+        'sticky bottom-0 z-20 mt-1 flex w-full min-w-0 flex-col gap-1.5 border-t bg-background/95 pt-2 backdrop-blur',
         safeArea ? 'pb-[calc(0.75rem+env(safe-area-inset-bottom))]' : 'pb-2'
       )}
       data-testid="submit-bar"

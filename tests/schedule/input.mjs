@@ -87,7 +87,8 @@ const SHOTS = process.argv[2]
 const block = (page, date, b) => page.locator(`[data-block="${date}|${b}"]`)
 const isOn = async (page, date, b) => (await block(page, date, b).getAttribute('aria-pressed')) === 'true'
 const touch = async (page, steps) => { const c = await page.context().newCDPSession(page); for (const s of steps) { if (s.wait) { await sleep(s.wait); continue } await c.send('Input.dispatchTouchEvent', { type: s.type, touchPoints: s.type === 'touchEnd' ? [] : [{ x: s.x, y: s.y }] }) } await c.detach() }
-const center = async (page, date, b) => { await block(page, date, b).scrollIntoViewIfNeeded(); const r = await block(page, date, b).boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, h: r.height, w: r.width } }
+// ブロックを画面の中央に移してから位置を測る(画面の上端に止まると、上に固定した日付の見出しの下に隠れるため)
+const center = async (page, date, b) => { await block(page, date, b).evaluate((el) => el.scrollIntoView({ block: 'center' })); await sleep(50); const r = await block(page, date, b).boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, h: r.height, w: r.width } }
 try {
   const ctx1 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: LINE_UA })
   const a = await ctx1.newPage()

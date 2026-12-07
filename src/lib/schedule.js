@@ -207,15 +207,38 @@ export function scheduleKey(event) {
   return `${event.game_date}|${trimTime(event.start_time)}|${trimTime(event.end_time)}|${(event.location ?? '').trim()}`
 }
 
-// PRACTICEカレンダーの日付をタップしたときの行き先(スケジュール調整を使えるチーム)。
-//   練習予定が1件 → その予定の出欠入力 / 複数 → どの予定かを選ぶ / なし → メンバーを選んでからその日の参加可能時間の入力
-export function practiceDayAction(date, practiceGames) {
-  const events = practiceGames
-    .filter((g) => g.game_date === date && (g.kind === 'official' || g.game_type === 'practice' || g.game_type === 'shooting'))
-    .sort((a, b) => (a.start_time ?? '99').localeCompare(b.start_time ?? '99'))
-  if (events.length === 0) return { type: 'input', url: `/practice/schedule?date=${date}&input=day` }
-  if (events.length === 1) return { type: 'event', url: `/practice/schedule?date=${date}&event=${events[0].id}` }
-  return { type: 'choose', events }
+// PRACTICEのカレンダーで日付をタップしたときの行き先(個人のスケジュール調整は開かない)。
+//   予定がある日: その予定の既存の画面(練習 = 練習(親)の画面、大会 = 大会の画面、大会に属さない公式戦 = 試合の画面)。
+//     同じ練習(親)のスクリメージ・シューティングは1つの練習、同じ大会の公式戦は1つの大会として扱う。複数あるときは選ぶ(開始時刻順)
+//   予定がない日: チーム全体の予定(その日を選んだ状態。選手の選択は不要)
+// sessions: 練習(親)(session_date)。officialGames: 公式戦(game_date・tournament_id)
+export function practiceDayAction(date, { sessions = [], officialGames = [] } = {}) {
+  const targets = []
+  for (const s of sessions) {
+    if (s.session_date !== date) continue
+    targets.push({ key: `session:${s.id}`, kind: 'practice', url: `/practice/sessions/${encodeURIComponent(s.id)}`, session: s, start: s.start_time })
+  }
+  const tournaments = new Map()
+  for (const g of officialGames) {
+    if (g.game_date !== date) continue
+    if (g.tournament_id) {
+      const t = tournaments.get(g.tournament_id)
+      if (t) {
+        t.games.push(g)
+        if ((g.start_time ?? '99') < (t.start ?? '99')) t.start = g.start_time
+        continue
+      }
+      const target = { key: `tournament:${g.tournament_id}`, kind: 'tournament', url: `/games/t/${g.tournament_id}`, tournamentId: g.tournament_id, games: [g], start: g.start_time }
+      tournaments.set(g.tournament_id, target)
+      targets.push(target)
+    } else {
+      targets.push({ key: `game:${g.id}`, kind: 'official', url: `/games/${g.id}`, game: g, start: g.start_time })
+    }
+  }
+  targets.sort((a, b) => (a.start ?? '99').localeCompare(b.start ?? '99'))
+  if (targets.length === 0) return { type: 'team', url: `/practice/schedule?mode=team&date=${date}` }
+  if (targets.length === 1) return { type: 'open', url: targets[0].url }
+  return { type: 'choose', targets }
 }
 
 // 予定の種類の表示(練習(親)= PRACTICE、公式戦 = GAME)
@@ -291,17 +314,4 @@ export function attendanceSummary(roster, responsesByPlayer, event) {
     } else groups[r.response].push(p)
   }
   return { groups, previous }
-}
-
-// 日付ごとの「参加」と回答したメンバー(PRACTICEのカレンダー用)。予定ごとの集計(attendanceSummary)と同じ基準で数え、
-// 同じ日に複数の練習予定がある場合も、同じメンバーは1人として数える。
-// 参加可能日時(参加できる時間帯)は使わない(実際の予定への回答だけを数える)。戻り値: Map(date -> Set(playerId))
-export function attendingByDate(events, byEvent, roster) {
-  const map = new Map()
-  for (const e of events) {
-    const { groups } = attendanceSummary(roster, byEvent.get(e.id) ?? new Map(), e)
-    if (!map.has(e.game_date)) map.set(e.game_date, new Set())
-    for (const p of groups.yes) map.get(e.game_date).add(p.id)
-  }
-  return map
 }

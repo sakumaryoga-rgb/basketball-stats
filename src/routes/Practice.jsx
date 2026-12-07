@@ -11,8 +11,9 @@ import { MemberPickerSheet } from '@/components/schedule/MemberPickerSheet'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { usePracticeSessions } from '@/hooks/usePracticeSessions'
+import { useTournaments } from '@/hooks/useTournaments'
 import { formatEventTime, practiceDayAction } from '@/lib/schedule'
-import { createPracticeSession, officialAsEvent, sessionAsEvent, sessionHeld, sessionPlace } from '@/lib/practiceSessions'
+import { createPracticeSession, sessionHeld, sessionPlace } from '@/lib/practiceSessions'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
@@ -47,7 +48,7 @@ function SectionHeader({ icon: Icon, title, sub, children }) {
 export function Practice({ teamId }) {
   const location = useLocation()
   const navigate = useNavigate()
-  // スケジュール調整(有料拡張)を使えるチームだけ、カレンダーに参加可能人数・出欠を出す
+  // スケジュール調整(有料拡張)を使えるチームだけ、カレンダーに参加可能人数を出す
   const { backend: scheduleBackend } = useScheduleBackend()
   const { feature } = useEntitlements(teamId, scheduleBackend)
   const scheduleFeature = feature('schedule')
@@ -71,31 +72,20 @@ export function Practice({ teamId }) {
   const [flashMessage, setFlashMessage] = useState(location.state?.flashMessage ?? null)
   const [creating, setCreating] = useState(false)
   const [schedulePicker, setSchedulePicker] = useState(false) // SCHEDULEを開く前の「WHO ARE YOU?」
-  // 同じ日に練習が複数あるとき、どの練習を開くかを選ぶ
-  const [dayChoice, setDayChoice] = useState(null) // { date, sessions }
+  // 同じ日に予定(練習・大会・公式戦)が複数あるとき、どれを開くかを選ぶ
+  const [dayChoice, setDayChoice] = useState(null) // { date, targets }
+  const { tournaments } = useTournaments(teamId)
 
   function openSession(session) {
     navigate(`/practice/sessions/${encodeURIComponent(session.id)}`)
   }
 
-  // カレンダーの日付をタップしたとき:
-  //   スケジュール調整を使えるチーム: 練習がある日 → その練習の出欠入力 / ない日 → メンバーを選んでからその日の参加可能時間の入力
-  //   それ以外: 練習がある日 → その練習の画面 / ない日 → SCHEDULEの紹介
+  // カレンダーの日付をタップしたとき(practiceDayAction): 予定がある日はその予定の既存の画面(複数なら選ぶ)、
+  // 予定がない日はチーム全体の予定(その日を選んだ状態)。個人のスケジュール調整・「WHO ARE YOU?」は開かない
   function handleDayClick(date) {
-    const daySessions = sessions.filter((s) => s.session_date === date)
-    if (scheduleEntitled) {
-      const dayEvents = [
-        ...daySessions.filter((s) => !s.virtual).map(sessionAsEvent),
-        ...officialGames.filter((g) => g.game_date === date).map(officialAsEvent),
-      ]
-      const action = practiceDayAction(date, dayEvents)
-      if (action.type === 'choose') setDayChoice({ date, sessions: daySessions, officials: dayEvents.filter((e) => e.kind === 'official'), schedule: true })
-      else navigate(action.url)
-      return
-    }
-    if (daySessions.length === 1) openSession(daySessions[0])
-    else if (daySessions.length > 1) setDayChoice({ date, sessions: daySessions, schedule: false })
-    else navigate(`/practice/schedule?date=${date}`)
+    const action = practiceDayAction(date, { sessions, officialGames })
+    if (action.type === 'choose') setDayChoice({ date, targets: action.targets })
+    else navigate(action.url)
   }
 
   return (
@@ -132,45 +122,45 @@ export function Practice({ teamId }) {
             <>
               <DialogHeader>
                 <DialogTitle>{formatDate(dayChoice.date)} の予定</DialogTitle>
-                <DialogDescription>{dayChoice.schedule ? '出欠を入力する予定を選んでください' : '開く練習を選んでください'}</DialogDescription>
+                <DialogDescription>開く予定を選んでください</DialogDescription>
               </DialogHeader>
               <ul className="flex flex-col gap-2">
-                {dayChoice.sessions.map((s) => (
-                  <li key={s.id}>
-                    <button
-                      type="button"
-                      onClick={() => (dayChoice.schedule && !s.virtual ? navigate(`/practice/schedule?date=${dayChoice.date}&event=${s.id}`) : openSession(s))}
-                      className="press flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-left hover:bg-muted"
-                    >
-                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-white">
-                        <Dumbbell className="size-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-bold tabular-nums">{formatEventTime(s)}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{sessionPlace(s) || '場所未定'}</span>
-                      </span>
-                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                    </button>
-                  </li>
-                ))}
-                {(dayChoice.officials ?? []).map((g) => (
-                  <li key={g.id}>
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/practice/schedule?date=${dayChoice.date}&event=${g.id}`)}
-                      className="press flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-left hover:bg-muted"
-                    >
-                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
-                        <Trophy className="size-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-bold">{g.opponent_name ? `公式戦 vs ${g.opponent_name}` : '公式戦'}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{formatEventTime(g)}{g.location ? ` ・ ${g.location}` : ''}</span>
-                      </span>
-                      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                    </button>
-                  </li>
-                ))}
+                {dayChoice.targets.map((t) => {
+                  const official = t.kind !== 'practice'
+                  const tournamentName = t.kind === 'tournament' ? tournaments.find((x) => x.id === t.tournamentId)?.name : null
+                  const title =
+                    t.kind === 'practice'
+                      ? formatEventTime(t.session)
+                      : t.kind === 'tournament'
+                        ? tournamentName || '大会'
+                        : t.game.opponent_name
+                          ? `公式戦 vs ${t.game.opponent_name}`
+                          : '公式戦'
+                  const sub =
+                    t.kind === 'practice'
+                      ? sessionPlace(t.session) || '場所未定'
+                      : t.kind === 'tournament'
+                        ? `公式戦${t.games.length}試合${t.games[0].location ? ` ・ ${t.games[0].location}` : ''}`
+                        : `${formatEventTime(t.game)}${t.game.location ? ` ・ ${t.game.location}` : ''}`
+                  return (
+                    <li key={t.key}>
+                      <button
+                        type="button"
+                        onClick={() => navigate(t.url)}
+                        className="press flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-left hover:bg-muted"
+                      >
+                        <span className={official ? 'flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground' : 'flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-white'}>
+                          {official ? <Trophy className="size-4" /> : <Dumbbell className="size-4" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-bold tabular-nums">{title}</span>
+                          <span className="block truncate text-xs text-muted-foreground">{sub}</span>
+                        </span>
+                        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             </>
           )}

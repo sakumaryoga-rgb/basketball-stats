@@ -34,21 +34,24 @@ const lanes = S.eventLanes([
 check('同じ日に重なる予定は横に並べ、重ならない予定は全幅、時刻未定は対象外',
   lanes.get('a').lanes === 2 && lanes.get('b').lanes === 2 && lanes.get('a').lane !== lanes.get('b').lane && lanes.get('c').lanes === 1 && !lanes.has('d'), Object.fromEntries(lanes))
 
-// --- 7. カレンダーの日付タップ ---
-const games = [
-  { id: 'g1', game_date: '2026-12-10', game_type: 'practice', start_time: '19:00' },
-  { id: 'g2', game_date: '2026-12-12', game_type: 'shooting', start_time: '10:00' },
-  { id: 'g3', game_date: '2026-12-12', game_type: 'practice', start_time: '08:00' },
-  { id: 'g4', game_date: '2026-12-13', game_type: 'official', start_time: null },
+// --- 7. カレンダーの日付タップ(個人のスケジュール調整は開かない) ---
+const daySessions = [
+  { id: 's1', session_date: '2026-12-10', start_time: '19:00' },
+  { id: 's2', session_date: '2026-12-12', start_time: '10:00' },
+  { id: 's3', session_date: '2026-12-12', start_time: '08:00' },
 ]
-const a1 = S.practiceDayAction('2026-12-10', games)
-const a2 = S.practiceDayAction('2026-12-12', games)
-const a3 = S.practiceDayAction('2026-12-11', games)
-const a4 = S.practiceDayAction('2026-12-13', games)
-check('練習予定が1件の日 → その予定の出欠入力', a1.type === 'event' && a1.url === '/practice/schedule?date=2026-12-10&event=g1', a1)
-check('練習予定が複数の日 → 先に予定を選ぶ(開始時刻順)', a2.type === 'choose' && a2.events.map((e) => e.id).join() === 'g3,g2', a2)
-check('練習予定がない日 → メンバーを選んでからその日の入力', a3.type === 'input' && a3.url === '/practice/schedule?date=2026-12-11&input=day', a3)
-check('公式戦は練習予定として扱わない', a4.type === 'input', a4)
+const dayOfficials = [
+  { id: 'g4', game_date: '2026-12-13', tournament_id: 't1', start_time: '13:00' },
+  { id: 'g5', game_date: '2026-12-13', tournament_id: 't1', start_time: '10:00' },
+  { id: 'g6', game_date: '2026-12-14', tournament_id: null, start_time: null },
+]
+const day = (date) => S.practiceDayAction(date, { sessions: daySessions, officialGames: dayOfficials })
+const a1 = day('2026-12-10'), a2 = day('2026-12-12'), a3 = day('2026-12-11'), a4 = day('2026-12-13'), a5 = day('2026-12-14')
+check('練習が1件の日 → その練習(親)の画面', a1.type === 'open' && a1.url === '/practice/sessions/s1', a1)
+check('練習が複数の日 → 先に選ぶ(開始時刻順)', a2.type === 'choose' && a2.targets.map((t) => t.session.id).join() === 's3,s2', a2)
+check('予定がない日 → チーム全体の予定(その日を選んだ状態)', a3.type === 'team' && a3.url === '/practice/schedule?mode=team&date=2026-12-11', a3)
+check('同じ大会の公式戦2試合 → 1つの大会として大会の画面', a4.type === 'open' && a4.url === '/games/t/t1', a4)
+check('大会に属さない公式戦 → 試合の画面', a5.type === 'open' && a5.url === '/games/g6', a5)
 
 // --- 5. 人数の上限なし ---
 const many = Array.from({ length: 150 }, (_, i) => `p${i}`)
@@ -62,21 +65,6 @@ check('時間帯の内訳も全員を返す', S.playersAtHour(roster, masks, 18)
 const mixed = new Map([['x', S.FULL_MASK], ['y', bits(18, 19)], ['z', 0]])
 const c2 = S.hourCounts(mixed, ['x', 'y', 'z'])
 check('終日参加可能のメンバーは全時間帯に数え、参加不可は数えない', c2[3] === 1 && c2[18] === 2 && c2[20] === 1, c2)
-
-// --- 出欠の参加人数(PRACTICEのカレンダーとSCHEDULEで共通の集計) ---
-const ev = (id, date) => ({ id, game_date: date, start_time: '19:00:00', end_time: '21:00:00', location: null })
-const E1 = ev('e1', '2026-12-10'), E2 = ev('e2', '2026-12-20'), E3 = ev('e3', '2026-12-20')
-const people = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
-const ans = (event, entries) => [event.id, new Map(entries.map(([p, r]) => [p, { response: r, schedule_key: S.scheduleKey(event) }]))]
-const count = (byEvent, date) => S.attendingByDate([E1, E2, E3], new Map(byEvent), people).get(date)?.size ?? 0
-check('出欠: 未回答は0人 → 参加で1人', count([], '2026-12-10') === 0 && count([ans(E1, [['a', 'yes']])], '2026-12-10') === 1)
-check('出欠: 参加 → 不参加・未定で0人', count([ans(E1, [['a', 'no']])], '2026-12-10') === 0 && count([ans(E1, [['a', 'maybe']])], '2026-12-10') === 0)
-check('出欠: 複数メンバーの参加を数える', count([ans(E1, [['a', 'yes'], ['b', 'yes'], ['c', 'no']])], '2026-12-10') === 2)
-check('出欠: 同じ日の2つの予定に同じメンバーが参加しても1人', count([ans(E2, [['a', 'yes']]), ans(E3, [['a', 'yes'], ['b', 'yes']])], '2026-12-20') === 2)
-check('出欠: 日時・場所の変更前の回答(再確認待ち)は数えない(SCHEDULEの集計と同じ)', count([[E1.id, new Map([['a', { response: 'yes', schedule_key: 'old' }]])]], '2026-12-10') === 0)
-check('出欠: ロスター外(削除済み)の選手は数えない', count([ans(E1, [['zzz', 'yes']])], '2026-12-10') === 0)
-check('出欠: 予定ごとの集計(attendanceSummary)と日付の集計が一致する', S.attendanceSummary(people, new Map([ans(E1, [['a', 'yes'], ['b', 'yes']])]).get('e1'), E1).groups.yes.length === count([ans(E1, [['a', 'yes'], ['b', 'yes']])], '2026-12-10'))
-check('出欠: 参加可能日時は数えない(出欠の回答だけを使う)', S.attendingByDate([E1], new Map(), people).get('2026-12-10').size === 0)
 
 // --- 共有リンク: 期間の確定・発行できる設定・メッセージ ---
 const H = await vite.ssrLoadModule('/src/lib/scheduleShare.js')
@@ -118,8 +106,8 @@ const m6 = H.buildShareMessage({ teamName: 'T', kinds: ['attendance'], start: '2
 check('共有メッセージ: 練習と公式戦(同じ日)を種類の行で区別し、依頼文は「出欠の回答」', m6.includes('練習\n高円寺体育館') && m6.includes('公式戦 vs 相手チーム\n市民体育館') && m6.includes('出欠の回答をお願いします。') && !m6.includes('練習の出欠'), m6)
 const m7 = H.buildShareMessage({ teamName: 'T', kinds: ['attendance'], start: '2026-12-13', end: '2026-12-13', events: [officialEvent], singleEvent: true, url: 'u' })
 check('共有メッセージ: 公式戦1試合 × 出欠回答', m7.startsWith('【T｜公式戦の出欠確認】'), m7)
-const aMixed = S.practiceDayAction('2026-12-13', [{ ...shareEvents[0], kind: 'practice' }, officialEvent, { ...officialEvent, id: 'g2' }])
-check('日付タップ: 同じ日に練習と公式戦2試合があれば、3つから選ぶ', aMixed.type === 'choose' && aMixed.events.length === 3, aMixed)
+const aMixed = S.practiceDayAction('2026-12-13', { sessions: [{ id: 's9', session_date: '2026-12-13', start_time: '09:00' }], officialGames: [officialEvent, { ...officialEvent, id: 'g2' }] })
+check('日付タップ: 同じ日に練習と(大会に属さない)公式戦2試合があれば、3つから選ぶ', aMixed.type === 'choose' && aMixed.targets.length === 3, aMixed)
 check('予定の種類の表示: 練習 = PRACTICE、公式戦 = GAME', S.eventTypeLabel({ kind: 'practice' }) === 'PRACTICE' && S.eventTypeLabel(officialEvent) === 'GAME')
 check('共有メッセージ: メンバーの名前・回答状況は入れない', !/未回答|参加者|人/.test(m1 + m2 + m3 + m4 + m6 + m7))
 check('共有URL: /s#トークン(トークンは # 以降)', H.shareUrl('abc', 'https://example.com') === 'https://example.com/s#abc')
