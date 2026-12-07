@@ -8,6 +8,10 @@ import path from 'node:path'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
+import { PRIVACY_VERSION, TERMS_VERSION } from '../../src/lib/legal.js'
+// 利用規約・プライバシーポリシーの現在の版に同意済みの端末(改定時の再同意の画面を出さない。同意の画面は consent.mjs で確かめる)
+const CONSENT_KEY = `termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`
+const seedConsent = (key) => localStorage.setItem(key, 'test')
 
 const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const REST = 'http://127.0.0.1:3901'
@@ -60,10 +64,11 @@ const vite = await createServer({
 await vite.listen()
 const browser = await chromium.launch({ executablePath: CHROME, headless: true })
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+await ctx.addInitScript(seedConsent, CONSENT_KEY)
 await ctx.addInitScript(({ token, user, team }) => {
   localStorage.setItem('sb-localhost-auth-token', JSON.stringify({ access_token: token, refresh_token: 'local', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: user, aud: 'authenticated', role: 'authenticated' } }))
   localStorage.setItem('activeTeamId', team)
-  localStorage.setItem('scheduleDataNoticeSeen:v2', '1')
+  localStorage.setItem('scheduleDataNoticeSeen:v3', '1')
   localStorage.setItem('scheduleDemoOff', '1')
   // 利用規約・プライバシーポリシーの同意済み(オンボーディングの同意画面を出さない)
   for (const k of Object.keys(localStorage)) if (k.startsWith('consent')) localStorage.removeItem(k)

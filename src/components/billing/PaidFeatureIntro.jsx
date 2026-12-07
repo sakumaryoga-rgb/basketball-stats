@@ -34,8 +34,9 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
   const [emailInput, setEmailInput] = useState('')
   const [emailSending, setEmailSending] = useState(false)
   const [emailNotice, setEmailNotice] = useState('')
-  const price = feature?.price_jpy ?? 200
-  const accepting = !!feature?.accepting_new && feature?.service_enabled !== false
+  // 料金は運営者が申し込みの受付を始めるときに設定する(未定の間は表示しない。既定の料金は持たない)
+  const price = feature?.price_jpy ?? null
+  const accepting = !!feature?.accepting_new && feature?.service_enabled !== false && price != null
   const pending = !!feature?.checkout_pending
   const today = new Date()
   // 次回の更新日: 申し込み日の1か月後の同じ日(その日がない月は月末日。Stripeの請求周期と同じ考え方)
@@ -80,18 +81,28 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
           <span className="flex size-8 items-center justify-center rounded-full bg-chart-3 text-secondary">
             <Lock className="size-4" />
           </span>
-          <span className="font-heading text-xs tracking-[0.25em] text-chart-3">PAID EXTENSION</span>
+          <span className="font-heading text-xs tracking-[0.25em] text-chart-3">{accepting ? 'PAID EXTENSION' : 'BASKETBALL STATS PRO'}</span>
         </div>
         <h2 className="relative mt-2 font-heading text-3xl leading-tight tracking-wide">スケジュール調整・出欠管理</h2>
         <p className="relative mt-1 text-sm text-white/75">練習日程の調整と出欠を、チームのみんなでまとめて管理できます</p>
-        <div className="relative mt-4 flex items-end gap-2">
-          <span className="font-heading text-5xl leading-none tabular-nums">{formatYen(price)}</span>
-          <span className="pb-1 text-sm text-white/80">/ 月(税込)・1チームあたり</span>
-        </div>
-        <p className="relative mt-2 flex items-center gap-1.5 text-xs font-bold text-white/90">
-          <Users className="size-3.5" />
-          1チームが契約すれば、メンバー全員が使えます
-        </p>
+        {accepting ? (
+          <>
+            <div className="relative mt-4 flex items-end gap-2">
+              <span className="font-heading text-5xl leading-none tabular-nums">{formatYen(price)}</span>
+              <span className="pb-1 text-sm text-white/80">/ 月(税込)・1チームあたり</span>
+            </div>
+            <p className="relative mt-2 flex items-center gap-1.5 text-xs font-bold text-white/90">
+              <Users className="size-3.5" />
+              1チームが契約すれば、メンバー全員が使えます
+            </p>
+          </>
+        ) : (
+          // 申し込みの受付前(料金・提供開始の時期は未定): 料金は表示しない
+          <div className="relative mt-4 flex flex-col gap-1" data-testid="paid-intro-coming-soon">
+            <span className="font-heading text-4xl leading-none tracking-wide">COMING SOON</span>
+            <span className="text-xs text-white/80">提供予定の機能です。料金や提供開始の時期は決まり次第お知らせします。</span>
+          </div>
+        )}
       </section>
 
       <ul className="grid gap-2 sm:grid-cols-2">
@@ -118,9 +129,9 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
             : '試合・練習・シューティングの記録、PLAYERS・TEAM・LEADERSなどの機能はこれまでどおり無料です'}
         </p>
         <p className="flex flex-wrap justify-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-          <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>
+          {accepting && <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>}
           <Link to="/privacy-policy" className="underline">プライバシーポリシー</Link>
-          <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>
+          {accepting && <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>}
         </p>
       </div>
 

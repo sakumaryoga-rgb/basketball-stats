@@ -12,6 +12,10 @@ import path from 'node:path'
 import { createHmac } from 'node:crypto'
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
+import { PRIVACY_VERSION, TERMS_VERSION } from '../../src/lib/legal.js'
+// 利用規約・プライバシーポリシーの現在の版に同意済みの端末(改定時の再同意の画面を出さない。同意の画面は consent.mjs で確かめる)
+const CONSENT_KEY = `termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`
+const seedConsent = (key) => localStorage.setItem(key, 'test')
 
 const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const REST = 'http://127.0.0.1:3901'
@@ -104,6 +108,7 @@ const allUrls = []
 // 何も保存されていないブラウザ(LINE内ブラウザ相当)で共有リンクを開く
 async function openShare(token, { ua = LINE_UA, init } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, userAgent: ua })
+  await ctx.addInitScript(seedConsent, CONSENT_KEY)
   if (init) await ctx.addInitScript(init.fn, init.arg)
   const page = await ctx.newPage()
   page.on('request', (r) => {
@@ -200,9 +205,10 @@ try {
 
   // ===== 3. SCHEDULE(アプリ本体)との同期 =====
   const ctxApp = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  await ctxApp.addInitScript(seedConsent, CONSENT_KEY)
   await ctxApp.addInitScript(({ token, user, team, player }) => {
     localStorage.setItem('sb-localhost-auth-token', JSON.stringify({ access_token: token, refresh_token: 'local', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: user, aud: 'authenticated', role: 'authenticated' } }))
-    localStorage.setItem('scheduleDataNoticeSeen:v2', '1')
+    localStorage.setItem('scheduleDataNoticeSeen:v3', '1')
     localStorage.setItem('scheduleDemoOff', '1')
   }, { token: USER, user: U1, team: TEAM, player: P1 })
   const app = await ctxApp.newPage()

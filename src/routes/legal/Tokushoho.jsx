@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { DraftNotice, LegalShell } from '@/components/legal/LegalShell'
+import { PAID_TERMS_STATUS } from '@/lib/legal'
 import { BUSINESS_INFO, DISCLOSE_ON_REQUEST, DISCLOSURE_ON_REQUEST_TEXT, isBusinessInfoComplete } from '@/lib/businessInfo'
 
 function Row({ label, children }) {
@@ -23,7 +24,11 @@ export function Tokushoho() {
   return (
     <LegalShell
       title="特定商取引法に基づく表記"
-      notice={!isBusinessInfoComplete() && <DraftNotice>事業者情報は確定前です。確定するまで、有料機能の新規のお申し込みは受け付けていません。</DraftNotice>}
+      notice={
+        (!isBusinessInfoComplete() || !PAID_TERMS_STATUS.final) && (
+          <DraftNotice>有料機能は提供開始前です。料金・課金の単位・提供開始日は未定で、現在はお申し込みを受け付けていません。この表記は確定前の案です。</DraftNotice>
+        )
+      }
     >
       <dl>
         <Row label="サービス名称">{info.serviceName}</Row>
@@ -34,8 +39,7 @@ export function Tokushoho() {
         <Row label="メールアドレス">{value(info.email)}</Row>
         <Row label="お問い合わせ">アプリのメニューの「お問い合わせ」、または上記のメールアドレスまでご連絡ください。</Row>
         <Row label="販売価格">
-          <span>スケジュール調整・出欠管理: 1チームあたり月額200円(税込)</span>
-          <span>今後追加する有料機能は、それぞれの申し込み画面に表示する料金(税込)が適用されます。</span>
+          <span>未定(有料機能の提供開始時に、申し込み画面および本表記に表示します)</span>
         </Row>
         <Row label="商品代金以外の必要料金">インターネット接続料金、通信料金はお客様のご負担となります。</Row>
         <Row label="支払方法">クレジットカード決済(決済代行: Stripe)</Row>

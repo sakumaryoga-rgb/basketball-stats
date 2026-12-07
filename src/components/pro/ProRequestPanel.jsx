@@ -34,7 +34,7 @@ export function ProRequestPanel({ teamId, backend, readOnly = false }) {
     <section className="flex flex-col gap-2 rounded-2xl border bg-card p-3 shadow-xs" data-testid="pro-request">
       <p className="text-sm font-bold">プロ版の開放をリクエスト</p>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        チームとしての利用希望を運営に伝えます(1チームにつき1回)。リクエストしても契約・お支払いは発生せず、プロ版がすぐに使えるようにはなりません。
+        チームとしての利用希望を運営に伝えます(1チームにつき1回)。リクエストしても契約・お支払いは発生せず、プロ版がすぐに使えるようにはなりません。将来プロ版を有料で提供する場合も、リクエストによって自動的に契約されることはありません。
       </p>
       {justSent && (
         <p className="rounded-xl bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-800 dark:text-emerald-300" role="status">

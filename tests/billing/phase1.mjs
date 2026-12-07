@@ -4,6 +4,7 @@
 // setup_stack.sh は開発用に entitlement_mode=test にするため、本番と同じ live に戻してから確認する。
 import { createHmac } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { PRIVACY_VERSION } from '../../src/lib/legal.js'
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '')
 const JWT_SECRET = 'local-test-jwt-secret-0123456789abcdef0123456789'
@@ -98,7 +99,7 @@ w = await rest('/player_availability', user(U2), { method: 'POST', body: JSON.st
 check('一般チーム: Data APIから直接保存しようとしても拒否', w.status === 403, w)
 const read = await rest('/player_availability?select=*', user(U2))
 check('一般チーム: 既存の参加可能日時も読めない', read.status === 200 && read.data.length === 0, read)
-r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${user(U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: '2026-09-08-2' } })
+r = await call(billing, { query: { action: 'checkout' }, headers: { authorization: `Bearer ${user(U2)}` }, body: { teamId: B, agreedTermsVersion: '2026-12-05', agreedPrivacyVersion: PRIVACY_VERSION } })
 check('一般チーム: 申し込みAPIは拒否(決済未設定)', r.statusCode === 503 && r.body.code === 'stripe_not_configured', r.body)
 r = await call(admin, { query: { action: 'update_feature' }, headers: adminHeaders, body: { key: 'schedule', accepting_new: true, reason: '受付開始の試み' } })
 check('新規受付はオンにできない(決済・事業者情報・規約が未完了)', r.statusCode >= 400, r.body)

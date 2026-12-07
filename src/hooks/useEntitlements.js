@@ -27,9 +27,10 @@ function demoFeature(plan) {
   return {
     feature_key: 'schedule',
     name: 'スケジュール調整・出欠管理',
-    price_jpy: 200,
+    // デモでも料金は表示しない(料金・提供開始の時期は未定。申し込みの受付前の表示)
+    price_jpy: null,
     is_public: true,
-    accepting_new: true,
+    accepting_new: false,
     service_enabled: true,
     active: plan !== 'free',
     source: plan === 'free' ? null : plan,

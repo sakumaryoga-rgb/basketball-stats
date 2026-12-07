@@ -9,7 +9,7 @@ export function PaidTerms() {
     <LegalShell
       title="有料機能利用規約"
       updated={`版: ${PAID_TERMS_VERSION}`}
-      notice={!PAID_TERMS_STATUS.final && <DraftNotice>この規約は確定前の案です。運営者による確認の後、正式な規約として公開します。</DraftNotice>}
+      notice={!PAID_TERMS_STATUS.final && <DraftNotice>この規約は確定前の案で、現時点で成立する契約に適用されるものではありません。有料機能の料金・課金の単位・提供開始日は未定で、現在はお申し込み・お支払いはできません。正式な提供開始時に内容を確定して公開します。</DraftNotice>}
     >
       <p className="text-sm leading-relaxed text-muted-foreground">
         この有料機能利用規約(以下「本規約」といいます)は、BASKETBALL STATS(以下「本サービス」といいます)の運営者(以下「運営者」といいます)が提供する有料の拡張機能(以下「有料機能」といいます)の利用条件を定めるものです。
@@ -19,7 +19,7 @@ export function PaidTerms() {
         <ol className="flex list-decimal flex-col gap-1.5 pl-5">
           <li>有料機能の利用には、本サービスの<Link to="/terms" className="underline">利用規約</Link>(以下「基本規約」といいます)と本規約が適用されます。</li>
           <li>基本規約と本規約の内容が異なる場合、有料機能に関する事項については、本規約が優先して適用されます。</li>
-          <li>現在提供している有料機能は「スケジュール調整・出欠管理」です。今後追加する有料機能の内容と料金は、それぞれの申し込み画面に表示します。</li>
+          <li>有料機能の対象となる機能、料金およびその他の提供条件は、有料機能の提供開始時に、それぞれの申し込み画面に表示します。</li>
         </ol>
       </LegalSection>
 
@@ -39,7 +39,7 @@ export function PaidTerms() {
 
       <LegalSection title="第4条(料金と支払い)">
         <ol className="flex list-decimal flex-col gap-1.5 pl-5">
-          <li>料金は、申し込み画面に表示する月額料金(税込)です。スケジュール調整・出欠管理の料金は、1チームあたり月額200円(税込)です。</li>
+          <li>料金は、申し込み画面に表示する料金(税込)です。</li>
           <li>支払い方法は、決済代行サービス「Stripe」を利用したクレジットカード決済です。本サービスはクレジットカード番号を保持しません。</li>
           <li>初回の1か月分は申し込み時に決済します。以後は、1か月ごとの更新日に次の1か月分を自動で決済します。実際にカードの利用代金が引き落とされる日は、カード会社の規定によります。</li>
           <li>料金を変更した場合、変更後の料金は新しい申し込みに適用し、契約中の料金は自動的には変更しません。契約中の料金を変更する必要がある場合は、第14条に従って事前に告知します。</li>

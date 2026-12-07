@@ -23,6 +23,7 @@ import { PlayerDetail } from '@/routes/PlayerDetail'
 import { Leaders } from '@/routes/Leaders'
 import { TeamSettings } from '@/routes/TeamSettings'
 import { ContactForm } from '@/routes/ContactForm'
+import { ReconsentGate } from '@/components/legal/ReconsentGate'
 import { PrivacyPolicy } from '@/routes/PrivacyPolicy'
 import { Terms } from '@/routes/Terms'
 import { OperatorInfo } from '@/routes/OperatorInfo'
@@ -57,7 +58,17 @@ export default function App() {
       {/* 有料機能利用規約・特定商取引法に基づく表記は、ログインやチーム参加をしていなくても表示できるよう、アプリ本体(MainApp)の外に置く */}
       <Route path="/legal/paid-terms" element={<PaidTerms />} />
       <Route path="/legal/tokushoho" element={<Tokushoho />} />
-      {/* 共有リンクの画面から開くプライバシーポリシー(ログイン・チーム参加をせずに表示する) */}
+      {/* 共有リンクの画面から開く利用規約・プライバシーポリシー(ログイン・チーム参加をせずに表示する) */}
+      <Route
+        path="/legal/terms"
+        element={
+          <div className="min-h-svh bg-background px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(2.5rem+env(safe-area-inset-bottom))] text-foreground">
+            <div className="mx-auto max-w-lg">
+              <Terms standalone />
+            </div>
+          </div>
+        }
+      />
       <Route
         path="/legal/privacy"
         element={
@@ -135,6 +146,7 @@ function MainApp() {
     <>
       <UpdatePrompt />
       <InAppBrowserBanner />
+      {activeTeam && <ReconsentGate userId={session?.user?.id} />}
       <Routes>
         <Route
           path="/onboarding"

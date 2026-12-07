@@ -335,9 +335,14 @@ function SharedContent({ meta, today, onReload }) {
             アプリで開く
           </Button>
         )}
-        <Link to="/legal/privacy" className="text-xs text-muted-foreground underline">
-          プライバシーポリシー
-        </Link>
+        <span className="flex gap-3">
+          <Link to="/legal/terms" className="text-xs text-muted-foreground underline">
+            利用規約
+          </Link>
+          <Link to="/legal/privacy" className="text-xs text-muted-foreground underline">
+            プライバシーポリシー
+          </Link>
+        </span>
       </footer>
 
       <PersonalScheduleDialogs ctl={ctl} />

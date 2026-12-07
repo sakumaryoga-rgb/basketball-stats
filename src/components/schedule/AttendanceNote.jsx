@@ -5,7 +5,12 @@ import { cn } from '@/lib/utils'
 // 出欠の回答に付けるメモ(任意。練習・大会ごと、選手ごと)。通常のSCHEDULE(EventSheet)・共有リンク・練習/大会の画面からの回答で共通に使う。
 // 入力中は画面の中だけに持ち(useScheduleDraft)、「スケジュールを提出する」(「出欠状況を回答する」)で保存する。
 // 文字はテキストとして表示する(HTMLとして解釈しない)
-export function AttendanceNoteField({ value, onChange, stale = false, disabled = false }) {
+// メモの入力欄の注意書き(チーム内で共有されること・出欠連絡に不要な情報を書かないこと)。
+// 共有リンクの画面(shared)では、リンクを知っている方も選手を選んで閲覧・変更できる場合があることを加える
+export const NOTE_CAUTION = 'メモはチーム内で共有されます。健康状態や連絡先など、出欠連絡に不要な個人情報や、他の人に知られたくない情報の入力はお控えください。'
+export const NOTE_CAUTION_SHARED = 'メモはチーム内で共有され、このリンクを知っている方も、この選手を選ぶと閲覧・変更できます。健康状態や連絡先など、出欠連絡に不要な個人情報や、他の人に知られたくない情報の入力はお控えください。'
+
+export function AttendanceNoteField({ value, onChange, stale = false, disabled = false, shared = false }) {
   const text = value ?? ''
   return (
     <label className="flex flex-col gap-1" data-testid="attendance-note">
@@ -28,6 +33,9 @@ export function AttendanceNoteField({ value, onChange, stale = false, disabled =
         className="min-h-14 w-full resize-y rounded-xl border bg-background px-3 py-2 text-base leading-snug placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-60"
       />
       {stale && text.trim() && <span className="text-[10px] text-amber-700 dark:text-amber-400">このメモは日時・場所の変更前の回答に付いています</span>}
+      <span className="text-[10px] leading-snug text-muted-foreground" data-testid="attendance-note-caution">
+        {shared ? NOTE_CAUTION_SHARED : NOTE_CAUTION}
+      </span>
     </label>
   )
 }
@@ -52,7 +60,7 @@ export function AttendanceNoteReadOnly({ value, stale = false }) {
 export function AttendanceNoteSlot({ note, stale = false }) {
   if (!note) return null
   if (note.readOnly) return <AttendanceNoteReadOnly value={note.value} stale={stale} />
-  return <AttendanceNoteField value={note.value} onChange={note.onChange} stale={stale} />
+  return <AttendanceNoteField value={note.value} onChange={note.onChange} stale={stale} shared={!!note.shared} />
 }
 
 // 予定のメモの一覧(練習・大会の画面の参加状況の下)。メモがある選手だけを並べ、メモが1件もなければ何も表示しない。

@@ -194,7 +194,7 @@ export function Practice({ teamId }) {
             <span className="font-heading text-lg leading-none tracking-wide">SCHEDULE</span>
             {!scheduleEntitled && scheduleFeature?.is_public !== false && (
               <span className="rounded-full bg-chart-3/25 px-2 py-0.5 text-[10px] font-bold text-[oklch(0.45_0.1_75)] dark:text-chart-3">
-                有料拡張・月額{scheduleFeature?.price_jpy ?? 200}円
+                プロ版
               </span>
             )}
           </span>

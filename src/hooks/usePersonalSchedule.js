@@ -109,7 +109,8 @@ export function usePersonalSchedule({ backend, teamId, roster, initialMemberId =
     const n = event ? myNote(event) : null
     if (!n) return null
     if (n.readOnly) return n.value ? { value: n.value, readOnly: true } : null
-    return { value: n.value, unsubmitted: n.unsubmitted, onChange: (text) => editNote(event, text) }
+    // shared: 共有リンクの画面(メモの注意書きで、リンクを知っている方も閲覧・変更できる場合があることを案内する)
+    return { value: n.value, unsubmitted: n.unsubmitted, onChange: (text) => editNote(event, text), shared: backend === 'share' }
   }
 
   // 入力する選手の切り替え: 未提出の変更があれば確認する

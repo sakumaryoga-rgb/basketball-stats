@@ -1,65 +1,20 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BarChart3, Check, ChevronLeft, ChevronRight, CheckCircle2, Circle, Dumbbell, Plus, Trophy, UserPlus } from 'lucide-react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { BarChart3, Check, ChevronLeft, Dumbbell, Plus, Trophy, UserPlus } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
 import { cn } from '@/lib/utils'
-import { TERMS_VERSION, PRIVACY_VERSION } from '@/lib/legal'
+import { hasCurrentConsent, recordConsent, saveConsent, viewedCurrentDocs } from '@/lib/consent'
 import { saveShareUrl, getAllShareUrls } from '@/lib/shareUrlStore'
 import { ensureAuthUser } from '@/lib/authSession'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Basketball } from '@/components/fun/Basketball'
 import { CourtLines } from '@/components/fun/CourtLines'
 import { ShareLinkPanel } from '@/components/fun/ShareLinkPanel'
 import { TeamPickerList } from '@/components/fun/TeamPickerList'
 import { Glow } from '@/components/fun/Glow'
-import {
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-} from '@/components/ui/alert-dialog'
-
-// 旧フラグ(agreedToTermsAndPrivacyAt)からキー名を変更し、チェックボックス必須の
-// より厳密な同意フローに変わったことを機に、既存利用者にも再同意を求める。
-const CONSENT_STORAGE_KEY = 'termsAndPrivacyConsent'
-
-function hasCurrentConsent() {
-  if (typeof window === 'undefined') return false
-  try {
-    const raw = localStorage.getItem(CONSENT_STORAGE_KEY)
-    if (!raw) return false
-    const parsed = JSON.parse(raw)
-    return parsed.termsVersion === TERMS_VERSION && parsed.privacyVersion === PRIVACY_VERSION
-  } catch {
-    return false
-  }
-}
-
-// 同意記録をサーバーに保存済みのユーザー。匿名ユーザーはチームへの参加・作成のときに作るため、
-// 同意した時点ではユーザーがまだいないことがある。その場合は、参加・作成でユーザーを作った後に保存する
-const CONSENT_RECORDED_KEY = 'termsAndPrivacyConsentRecordedUser'
-
-async function recordConsent(userId) {
-  if (!userId || !hasCurrentConsent()) return
-  try {
-    if (localStorage.getItem(CONSENT_RECORDED_KEY) === `${userId}|${TERMS_VERSION}|${PRIVACY_VERSION}`) return
-    const { error } = await supabase.from('user_consents').insert({
-      user_id: userId,
-      terms_version: TERMS_VERSION,
-      privacy_version: PRIVACY_VERSION,
-    })
-    if (error) throw error
-    localStorage.setItem(CONSENT_RECORDED_KEY, `${userId}|${TERMS_VERSION}|${PRIVACY_VERSION}`)
-  } catch (err) {
-    // 失敗しても同意自体は端末に記録済みなので、利用をブロックしない
-    console.error('同意記録のサーバー保存に失敗しました(端末には記録済みです)', err?.code ?? '')
-  }
-}
+import { ConsentDialog } from '@/components/legal/ConsentDialog'
 
 // 参加・作成の直前に有効なログイン状態(匿名ユーザー)を確保する。確保できなければエラーの文言を返す
 async function prepareUser() {
@@ -127,20 +82,11 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
   const [pendingShareReveal, setPendingShareReveal] = useState(null)
   // 初回アクセス時のみ、利用規約・プライバシーポリシーへの同意ポップアップを表示する
   const [showConsent, setShowConsent] = useState(() => !hasCurrentConsent())
-  const [agreeChecked, setAgreeChecked] = useState(false)
-  const [viewedTerms, setViewedTerms] = useState(
-    () => typeof window !== 'undefined' && sessionStorage.getItem('viewedTermsVersion') === TERMS_VERSION
-  )
-  const [viewedPrivacy, setViewedPrivacy] = useState(
-    () => typeof window !== 'undefined' && sessionStorage.getItem('viewedPrivacyVersion') === PRIVACY_VERSION
-  )
-  const canAgree = viewedTerms && viewedPrivacy
+  const [viewedTerms] = useState(() => viewedCurrentDocs().terms)
+  const [viewedPrivacy] = useState(() => viewedCurrentDocs().privacy)
 
   async function handleAgree() {
-    localStorage.setItem(
-      CONSENT_STORAGE_KEY,
-      JSON.stringify({ termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, agreedAt: new Date().toISOString() })
-    )
+    saveConsent()
     setShowConsent(false)
     // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す。
     // ここでは匿名ユーザーを作らない(まだユーザーがいなければ、参加・作成でユーザーを作った後に保存する)
@@ -496,68 +442,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
         )}
       </div>
 
-      <AlertDialog open={showConsent}>
-        <AlertDialogContent className="gap-5 p-6 sm:max-w-md">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-xl">利用規約・プライバシーポリシーへの同意</AlertDialogTitle>
-            <AlertDialogDescription className="text-sm leading-relaxed">
-              本サービスのご利用には、以下2つの内容をご確認のうえ、同意していただく必要があります。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-
-          <div className="flex flex-col gap-2">
-            <Link
-              to="/terms"
-              className="flex items-center justify-between gap-3 rounded-lg border px-3.5 py-3 hover:bg-muted/50 transition-colors"
-            >
-              <span className="flex items-center gap-2 text-sm font-medium">
-                {viewedTerms ? (
-                  <CheckCircle2 className="size-4 text-primary shrink-0" />
-                ) : (
-                  <Circle className="size-4 text-muted-foreground shrink-0" />
-                )}
-                利用規約を確認する
-              </span>
-              <ChevronRight className="size-4 text-muted-foreground shrink-0" />
-            </Link>
-            <Link
-              to="/privacy-policy"
-              className="flex items-center justify-between gap-3 rounded-lg border px-3.5 py-3 hover:bg-muted/50 transition-colors"
-            >
-              <span className="flex items-center gap-2 text-sm font-medium">
-                {viewedPrivacy ? (
-                  <CheckCircle2 className="size-4 text-primary shrink-0" />
-                ) : (
-                  <Circle className="size-4 text-muted-foreground shrink-0" />
-                )}
-                プライバシーポリシーを確認する
-              </span>
-              <ChevronRight className="size-4 text-muted-foreground shrink-0" />
-            </Link>
-          </div>
-
-          <label
-            className={cn(
-              'flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-sm leading-relaxed transition-opacity',
-              !canAgree && 'opacity-50'
-            )}
-          >
-            <Checkbox
-              checked={agreeChecked}
-              onCheckedChange={(checked) => setAgreeChecked(checked === true)}
-              disabled={!canAgree}
-              className="mt-0.5"
-            />
-            私は利用規約およびプライバシーポリシーの内容を確認し、同意します。
-          </label>
-
-          <AlertDialogFooter>
-            <Button onClick={handleAgree} disabled={!agreeChecked} className="w-full">
-              同意して利用を開始する
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConsentDialog open={showConsent} viewedTerms={viewedTerms} viewedPrivacy={viewedPrivacy} onAgree={handleAgree} />
     </div>
   )
 }
