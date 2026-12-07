@@ -11,7 +11,7 @@
 // Productionでは、エラーやmigration未適用でも絶対にデモモードへ切り替えない(実データとダミーの混同を防ぐ)。
 import { supabase } from '@/supabaseClient'
 import { shareClient } from '@/lib/shareClient'
-import { officialAsEvent, sessionAsEvent } from '@/lib/practiceSessions'
+import { officialAsEvent, sessionAsEvent, tournamentAsEvent } from '@/lib/practiceSessions'
 import { FULL_MASK, addDays, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
 
 const DEMO_FORCE_KEY = 'scheduleDemoForced'
@@ -285,20 +285,43 @@ export async function saveAvailability(backend, teamId, changes) {
 
 // --- 練習予定(スクリメージ・シューティング) ---
 
-// 予定 = 練習(親。migration 040 の practice_sessions)と公式戦(games の official)。
+// migration 041(大会の開始・終了時刻・大会単位の出欠)が適用されているか。未適用のDB(本番の適用前など)では、
+// 大会の時刻の入力・大会の出欠を出さない(列のない大会に時刻を送らない・回答できない出欠を作らない)
+let tournamentProbe = null
+export function tournamentScheduleAvailable() {
+  if (!tournamentProbe) {
+    tournamentProbe = supabase
+      .from('tournaments')
+      .select('start_time')
+      .limit(1)
+      .then(({ error }) => {
+        if (!error) return true
+        if (!isMissingRelation(error)) tournamentProbe = null // 通信エラー等は、次に呼ばれたときに確かめ直す
+        return false
+      })
+  }
+  return tournamentProbe
+}
+
+// 予定 = 練習(親。migration 040 の practice_sessions)と公式戦(games の official)、041 の適用後は大会自体(tournaments)も。
 // これまでの予定と同じ形({ id, game_type, game_date, start_time, end_time, location })に kind('practice' | 'official')を加えて返す。
 // 2種類を同時に取得する(予定ごとに通信しない)。デモモードでは本番のデータを読まず、ダミーの練習だけを表示する
 export async function fetchPracticeEvents(backend, teamId, from, to) {
   if (backend === 'demo') {
     return demoEvents(teamId).filter((e) => e.game_date >= from && e.game_date <= to)
   }
-  const [sessions, officials] = await Promise.all([
+  const withTournaments = await tournamentScheduleAvailable()
+  const [sessions, officials, tournaments] = await Promise.all([
     supabase.from('practice_sessions').select('id, team_id, session_date, start_time, end_time, location').eq('team_id', teamId).gte('session_date', from).lte('session_date', to),
     supabase.from('games').select('id, team_id, game_type, opponent_name, game_date, start_time, end_time, location, status').eq('team_id', teamId).eq('game_type', 'official').gte('game_date', from).lte('game_date', to),
+    withTournaments
+      ? supabase.from('tournaments').select('id, team_id, name, game_date, start_time, end_time, location').eq('team_id', teamId).gte('game_date', from).lte('game_date', to)
+      : Promise.resolve({ data: [], error: null }),
   ])
   if (sessions.error) throw sessions.error
   if (officials.error) throw officials.error
-  return [...(sessions.data ?? []).map(sessionAsEvent), ...(officials.data ?? []).map(officialAsEvent)]
+  if (tournaments.error) throw tournaments.error
+  return [...(sessions.data ?? []).map(sessionAsEvent), ...(officials.data ?? []).map(officialAsEvent), ...(tournaments.data ?? []).map(tournamentAsEvent)]
 }
 
 // 開催日・時刻・場所の変更(練習は practice_sessions、公式戦は games)。デモモードでは本番の試合データを書き換えず、この端末にだけ保存する。
@@ -310,6 +333,14 @@ export async function updatePracticeEvent(backend, teamId, event, patch) {
     const data = loadDemo(teamId)
     data.events[eventId] = { ...(data.events[eventId] ?? {}), ...patch }
     saveDemo(teamId, data)
+    return
+  }
+  if (kind === 'tournament') {
+    // 大会自体の日程・時刻・場所(大会に属する試合の開催日は変えない。大会の画面での編集と同じ)
+    const row = {}
+    for (const k of ['game_date', 'start_time', 'end_time', 'location']) if (k in patch) row[k] = patch[k]
+    const { error } = await supabase.from('tournaments').update(row).eq('id', eventId).eq('team_id', teamId)
+    if (error) throw error
     return
   }
   if (kind === 'official') {

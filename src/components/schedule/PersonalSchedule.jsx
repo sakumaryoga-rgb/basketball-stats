@@ -65,13 +65,13 @@ export function ScheduleEventCard({ event, onClick, meta, trailing, children, id
   const d = parseLocalDate(event.game_date)
   const body = (
     <div className="flex items-center gap-3">
-      <span className={cn('flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5', event.kind === 'official' ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-white')}>
+      <span className={cn('flex w-12 shrink-0 flex-col items-center rounded-xl py-1.5', event.kind === 'official' || event.kind === 'tournament' ? 'bg-secondary text-secondary-foreground' : 'bg-primary text-white')}>
         <span className="text-[10px] font-bold leading-none">{DAY_LABELS[d.getDay()]}</span>
         <span className="font-heading text-lg leading-none tabular-nums">{d.getDate()}</span>
       </span>
       <span className="min-w-0 flex-1">
         <span className="block font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
-          {event.kind === 'official' ? `GAME${event.opponent_name ? ` ・ vs ${event.opponent_name}` : ''}` : 'PRACTICE'}
+          {event.kind === 'tournament' ? `TOURNAMENT${event.name ? ` ・ ${event.name}` : ''}` : event.kind === 'official' ? `GAME${event.opponent_name ? ` ・ vs ${event.opponent_name}` : ''}` : 'PRACTICE'}
         </span>
         <span className="block truncate font-bold tabular-nums">
           {dateInTime && `${d.getMonth() + 1}/${d.getDate()} `}

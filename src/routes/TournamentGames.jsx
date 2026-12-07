@@ -1,7 +1,12 @@
 import { useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { ChevronLeft, MapPin, Pencil, Plus, Shirt, Swords, Trash2 } from 'lucide-react'
-import { useTournaments } from '@/hooks/useTournaments'
+import { ChevronLeft, Clock, CloudOff, MapPin, Pencil, Plus, Shirt, Swords, Trash2, Vote } from 'lucide-react'
+import { useTournamentScheduleAvailable, useTournaments } from '@/hooks/useTournaments'
+import { useProPlan } from '@/hooks/useProPlan'
+import { useAttendance } from '@/hooks/useAttendance'
+import { tournamentAsEvent } from '@/lib/practiceSessions'
+import { AttendanceOverview } from '@/components/schedule/AttendanceOverview'
+import { ProLockedPreview } from '@/components/pro/ProLockedPreview'
 import { useGames } from '@/hooks/useGames'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
@@ -9,7 +14,7 @@ import { useGameSetupDraft } from '@/hooks/useGameSetupDraft'
 import { finishGameSetup } from '@/lib/gameSetup'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { summarizeRecord } from '@/lib/record'
-import { validateTimes } from '@/lib/schedule'
+import { formatEventTime, trimTime, validateTimes } from '@/lib/schedule'
 import { GameScoreCard } from '@/components/fun/GameScoreCard'
 import { TournamentLeaders } from '@/components/fun/TournamentLeaders'
 import { EmptyState } from '@/components/fun/EmptyState'
@@ -71,6 +76,14 @@ export function TournamentGames({ teamId }) {
   const [editName, setEditName] = useState('')
   const [editGameDate, setEditGameDate] = useState('')
   const [editLocation, setEditLocation] = useState('')
+  const [editTimes, setEditTimes] = useState({ start: '', end: '' })
+  // 大会の開始・終了時刻と大会単位の出欠(migration 041 の適用後だけ使える。null = 確認中)
+  const tournamentScheduleReady = useTournamentScheduleAvailable()
+  // 大会自体の参加状況(プロ版の機能)。利用できないチームでは出欠を取得せず、固定のダミーのプレビューを表示する。
+  // 大会に属する個別の公式戦の出欠(試合の画面)とは別の、大会単位の回答だけを表示する(試合の回答から推測しない)
+  const pro = useProPlan(teamId)
+  const tournamentEvent = tournament && tournamentScheduleReady ? tournamentAsEvent(tournament) : null
+  const attendance = useAttendance(pro.attendanceBackend, teamId, tournamentEvent ? [tournamentEvent] : [], roster)
   const [editSaving, setEditSaving] = useState(false)
   const [editError, setEditError] = useState('')
 
@@ -130,16 +143,28 @@ export function TournamentGames({ teamId }) {
     setEditName(tournament.name)
     setEditGameDate(tournament.game_date)
     setEditLocation(tournament.location ?? '')
+    setEditTimes({ start: trimTime(tournament.start_time), end: trimTime(tournament.end_time) })
     setEditError('')
     setEditOpen(true)
   }
 
   async function handleEditSubmit(e) {
     e.preventDefault()
+    const timeError = tournamentScheduleReady ? validateTimes(editTimes.start, editTimes.end) : ''
+    if (timeError) {
+      setEditError(timeError)
+      return
+    }
     setEditSaving(true)
     setEditError('')
     try {
-      await updateTournament(tournamentId, { name: editName, game_date: editGameDate, location: editLocation || null })
+      // 解除した時刻は null(未設定)として保存する
+      await updateTournament(tournamentId, {
+        name: editName,
+        game_date: editGameDate,
+        location: editLocation || null,
+        ...(tournamentScheduleReady ? { start_time: editTimes.start || null, end_time: editTimes.end || null } : {}),
+      })
       setEditOpen(false)
     } catch (err) {
       setEditError(err.message)
@@ -178,6 +203,12 @@ export function TournamentGames({ teamId }) {
               )}
               {tournament.period_system === '2q' ? '2Q制' : '4Q制'}
             </p>
+            {tournamentScheduleReady && (
+              <p className="flex items-center gap-1 text-xs text-muted-foreground tabular-nums" data-testid="tournament-time">
+                <Clock className="size-3 shrink-0" />
+                {formatEventTime(tournament)}
+              </p>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -304,6 +335,30 @@ export function TournamentGames({ teamId }) {
 
       {games.length > 0 && <TournamentLeaders gameIds={games.map((g) => g.id)} players={players} />}
 
+      <section className="flex flex-col gap-2 rounded-2xl border bg-card p-3 shadow-xs" data-testid="tournament-attendance">
+        <p className="flex items-center gap-1.5 font-heading text-sm tracking-wide">
+          <Vote className="size-4" />
+          参加状況
+          <span className="font-sans text-[10px] font-normal tracking-normal text-muted-foreground">(大会への出欠の回答)</span>
+        </p>
+        {!pro.loaded || tournamentScheduleReady == null ? (
+          <LoadingState />
+        ) : !pro.active ? (
+          <ProLockedPreview />
+        ) : !tournamentScheduleReady ? (
+          <p className="rounded-xl bg-muted px-3 py-3 text-xs text-muted-foreground">大会の参加状況は、データベースの更新(Migration 041)の適用後に表示されます。</p>
+        ) : attendance.error && !attendance.loaded ? (
+          <p className="flex items-center gap-1.5 text-xs font-bold text-destructive">
+            <CloudOff className="size-4 shrink-0" />
+            出欠を読み込めませんでした
+          </p>
+        ) : !attendance.loaded ? (
+          <LoadingState />
+        ) : (
+          <AttendanceOverview event={tournamentEvent} roster={roster} responses={attendance.byEvent.get(tournament.id)} />
+        )}
+      </section>
+
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent>
           <DialogHeader>
@@ -325,6 +380,7 @@ export function TournamentGames({ teamId }) {
                 <Input id="edit-tournament-location" value={editLocation} onChange={(e) => setEditLocation(e.target.value)} placeholder="任意" />
               </div>
             </div>
+            {tournamentScheduleReady && <TimeRangeFields idPrefix="edit-tournament-time" value={editTimes} onChange={setEditTimes} />}
             {editError && <p className="text-destructive text-sm">{editError}</p>}
             <DialogFooter>
               <Button type="submit" disabled={editSaving}>

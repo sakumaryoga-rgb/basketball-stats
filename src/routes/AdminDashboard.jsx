@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
-import { AuditTab, ContractsTab, FeaturesTab, RevenueTab, TeamsTab, WebhooksTab } from '@/components/admin/BillingTabs'
+import { AuditTab, ContractsTab, FeaturesTab, ProRequestsTab, RevenueTab, TeamsTab, WebhooksTab } from '@/components/admin/BillingTabs'
 import { AdminNotice } from '@/components/admin/AdminUi'
 import { ADMIN_DATA_CHANGED } from '@/components/admin/adminApi'
 import { cn } from '@/lib/utils'
@@ -33,6 +33,7 @@ const TABS = [
   { key: 'contracts', label: '契約' },
   { key: 'revenue', label: '売上' },
   { key: 'teams', label: 'チーム権限' },
+  { key: 'pro_requests', label: '開放リクエスト' },
   { key: 'webhooks', label: '決済連携' },
   { key: 'audit', label: '操作履歴' },
 ]
@@ -449,6 +450,7 @@ export function AdminDashboard() {
       {tab === 'contracts' && <ContractsTab />}
       {tab === 'revenue' && <RevenueTab includeTest={includeTest} />}
       {tab === 'teams' && <TeamsTab />}
+      {tab === 'pro_requests' && <ProRequestsTab />}
       {tab === 'webhooks' && <WebhooksTab />}
       {tab === 'audit' && <AuditTab />}
       <AdminNotice />

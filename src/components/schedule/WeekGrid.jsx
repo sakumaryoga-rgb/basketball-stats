@@ -13,8 +13,9 @@ const MIN_GRID_WIDTH = 312
 const EVENT_STYLE = {
   practice: { block: 'bg-primary text-primary-foreground', pill: 'bg-primary text-primary-foreground', label: '練習' },
   official: { block: 'bg-secondary text-secondary-foreground', pill: 'bg-secondary text-secondary-foreground', label: '公式戦' },
+  tournament: { block: 'bg-secondary text-chart-3', pill: 'bg-secondary text-chart-3', label: '大会' },
 }
-const eventStyle = (e) => EVENT_STYLE[e.kind === 'official' ? 'official' : 'practice']
+const eventStyle = (e) => EVENT_STYLE[e.kind === 'official' || e.kind === 'tournament' ? e.kind : 'practice']
 
 // 練習予定ブロックの位置と大きさ(自分の予定・チーム全体で共通)。縦は開始〜終了の時刻、横は列の全幅を
 // 重なる予定の数で等分する。時刻未定の予定はnull(日付の下に表示する)

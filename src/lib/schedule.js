@@ -250,6 +250,7 @@ export function practiceDayAction(date, { sessions = [], officialGames = [], tou
 
 // 予定の種類の表示(練習(親)= PRACTICE、公式戦 = GAME)
 export function eventTypeLabel(event) {
+  if (event?.kind === 'tournament') return 'TOURNAMENT'
   return event?.kind === 'official' ? 'GAME' : 'PRACTICE'
 }
 

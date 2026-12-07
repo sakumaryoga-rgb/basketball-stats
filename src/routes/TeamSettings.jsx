@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { HotZoneSection } from '@/components/HotZoneSection'
 import { useProPlan } from '@/hooks/useProPlan'
+import { useProRequest } from '@/hooks/useProRequest'
 import {
   Dialog,
   DialogTrigger,
@@ -212,6 +213,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
 // 利用中のチームは利用中であることだけを表示し、契約を促す表示は出さない(無料開放中のチームを含む)
 function PaidFeaturesSection({ teamId }) {
   const pro = useProPlan(teamId)
+  const request = useProRequest(teamId) // 開放リクエスト済みか(/pro と共通。DBから取得)
   if (!pro.loaded) return null
   const f = pro.feature
   const until = f?.access_until ? new Date(f.access_until) : null
@@ -234,7 +236,9 @@ function PaidFeaturesSection({ teamId }) {
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-bold">{pro.active ? 'プロ版' : 'プロ版にアップグレードする'}</span>
-          <span className="block text-xs text-muted-foreground">{pro.active ? `利用中・${status}` : '練習・大会の参加状況などを利用できます(COMING SOON)'}</span>
+          <span className="block text-xs text-muted-foreground">
+            {pro.active ? `利用中・${status}` : request.status === 'requested' ? '開放をリクエスト済みです(COMING SOON)' : '練習・大会の参加状況などを利用できます(COMING SOON)'}
+          </span>
         </span>
         <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
       </Link>

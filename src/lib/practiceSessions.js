@@ -143,6 +143,22 @@ export function officialAsEvent(game) {
   }
 }
 
+// 大会自体の予定(migration 041 の大会の開始・終了時刻・大会単位の出欠)。大会に属する個別の公式戦(officialAsEvent)とは別の予定
+export function tournamentAsEvent(tournament) {
+  return {
+    id: tournament.id,
+    kind: 'tournament',
+    team_id: tournament.team_id,
+    game_type: 'tournament',
+    name: tournament.name,
+    opponent_name: null,
+    game_date: tournament.game_date,
+    start_time: tournament.start_time ?? null,
+    end_time: tournament.end_time ?? null,
+    location: tournament.location ?? null,
+  }
+}
+
 // SCHEDULE・共有リンクで使う「予定」の形(これまでのスクリメージ・シューティングの予定と同じ項目名)
 export function sessionAsEvent(session) {
   return {

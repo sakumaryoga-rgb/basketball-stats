@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/supabaseClient'
+import { tournamentScheduleAvailable } from '@/lib/scheduleApi'
+
+// 大会の開始・終了時刻(migration 041)を使えるか。null = 確認中
+export function useTournamentScheduleAvailable() {
+  const [available, setAvailable] = useState(null)
+  useEffect(() => {
+    let cancelled = false
+    tournamentScheduleAvailable().then((ok) => !cancelled && setAvailable(ok))
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  return available
+}
 
 // チームの大会(tournament)一覧。GAMEタブは大会単位の一覧になり、各大会の中に
 // 複数の公式試合(games.tournament_id経由)をぶら下げる(スクリメージ/シューティングは対象外)
@@ -38,7 +52,8 @@ export function useTournaments(teamId) {
     return () => supabase.removeChannel(channel)
   }, [teamId, refresh])
 
-  async function createTournament({ name, gameDate, location, periodSystem }) {
+  // startTime / endTime: 開始・終了時刻('HH:MM' | '')。041 の適用後だけ渡す(未入力は null = 未設定で保存する)
+  async function createTournament({ name, gameDate, location, periodSystem, startTime, endTime }) {
     const { data, error } = await supabase
       .from('tournaments')
       .insert({
@@ -47,6 +62,7 @@ export function useTournaments(teamId) {
         game_date: gameDate,
         location: location || null,
         period_system: periodSystem,
+        ...(startTime !== undefined ? { start_time: startTime || null, end_time: endTime || null } : {}),
       })
       .select()
       .single()

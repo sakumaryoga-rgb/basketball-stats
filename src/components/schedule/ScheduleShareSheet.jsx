@@ -183,7 +183,8 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   const singleEvent = !!initial?.singleEvent
   const usesEvents = kinds.includes('attendance')
   const { events: periodEvents } = usePracticeEvents(backend, teamId, period.start, period.end)
-  const events = useMemo(() => periodEvents.filter((e) => !e.demo), [periodEvents])
+  // 大会自体の出欠は共有リンクの対象外(共有リンクの関数は練習・公式戦だけを扱う)
+  const events = useMemo(() => periodEvents.filter((e) => !e.demo && e.kind !== 'tournament'), [periodEvents])
   const selectedEvents = usesEvents ? (eventIds ? events.filter((e) => eventIds.includes(e.id)) : events) : []
   // 選んだ予定のうち、共有期間内のものだけを送る(期間を変えて期間外になった予定は含めない。サーバーでも確認する)
   const selectedIds = usesEvents && eventIds ? selectedEvents.map((e) => e.id).sort() : null

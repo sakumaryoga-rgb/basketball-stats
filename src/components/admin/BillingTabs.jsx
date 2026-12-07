@@ -557,6 +557,75 @@ export function TeamsTab() {
   )
 }
 
+// ---------------------------------------------------------------- プロ版の開放リクエスト
+// チーム単位の利用希望(1チーム1件)。需要の把握には一般のチームの件数を使い、開発・テスト専用チームは分けて表示する
+export function ProRequestsTab() {
+  const { data, error, loading, reload } = useAdminView('pro_requests')
+  const [showTest, setShowTest] = useState(false)
+  const rows = (data?.requests ?? []).filter((r) => showTest || !r.is_test_team)
+  return (
+    <div className="flex flex-col gap-3">
+      <ViewState loading={loading} error={error} data={data}>
+        {data?.notMigrated042 ? (
+          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">開放リクエストの仕組み(migration 042)がまだこのデータベースに適用されていません。適用後に表示されます。</p>
+        ) : (
+          <>
+            <Panel title="一般のチーム(需要の把握に使う件数)" right={<Button size="sm" variant="outline" onClick={reload}><RefreshCw className="size-3.5" /> 更新</Button>}>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <Stat label="リクエストしたチーム" value={data?.general?.total ?? 0} />
+                <Stat label="本日の新規" value={data?.general?.today ?? 0} />
+                <Stat label="直近7日間の新規" value={data?.general?.last7 ?? 0} />
+                <Stat label="直近30日間の新規" value={data?.general?.last30 ?? 0} />
+              </div>
+            </Panel>
+            <p className="text-xs text-muted-foreground">
+              開発・テスト専用チーム: 合計 {data?.test?.total ?? 0} / 本日 {data?.test?.today ?? 0} / 7日 {data?.test?.last7 ?? 0} / 30日 {data?.test?.last30 ?? 0}(上の集計には含めません)。日付の区切りは日本時間です。
+            </p>
+            <label className="flex items-center gap-2 text-sm">
+              <Switch checked={showTest} onCheckedChange={setShowTest} />
+              一覧に開発・テスト専用チームを含める
+            </label>
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-muted/50">
+                  <tr>
+                    <th className="p-2">チーム名</th>
+                    <th className="p-2">チームID</th>
+                    <th className="p-2">リクエスト日時</th>
+                    <th className="p-2">プロ版の利用権限</th>
+                    <th className="p-2">無料開放</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.team_id} className="border-t">
+                      <td className="p-2 font-medium">
+                        <span className="flex items-center gap-1.5">
+                          {r.team_name}
+                          {r.is_test_team && <TestBadge />}
+                        </span>
+                      </td>
+                      <td className="break-all p-2 text-muted-foreground">{r.team_id}</td>
+                      <td className="whitespace-nowrap p-2">{fmtDate(r.requested_at, true)}</td>
+                      <td className="p-2">{r.pro_active ? (r.subscribed ? '利用中(有料契約)' : '利用中') : 'なし'}</td>
+                      <td className="p-2">{r.complimentary ? '無料開放済み' : '-'}</td>
+                    </tr>
+                  ))}
+                  {rows.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-3 text-center text-muted-foreground">リクエストはまだありません</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </ViewState>
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------- 決済連携
 export function WebhooksTab() {
   const { data, error, loading, reload } = useAdminView('webhooks')

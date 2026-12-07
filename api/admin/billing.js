@@ -1,5 +1,5 @@
 // 管理ダッシュボード: 有料機能・契約・売上・チーム権限・決済連携・操作履歴。
-//   GET  /api/admin/billing?view=features|contracts|contract|revenue|teams|webhooks|audit
+//   GET  /api/admin/billing?view=features|contracts|contract|revenue|teams|webhooks|audit|pro_requests
 //   POST /api/admin/billing?action=...(更新。理由の入力が必須。重要な操作は再認証が必要)
 //
 // 認証: 既存の署名付きセッションCookie(サーバー側で検証)。
@@ -395,6 +395,57 @@ async function viewTeams(query) {
   }
 }
 
+// プロ版の開放リクエスト(migration 042)。チーム単位で1件。開発・テスト専用チームと一般のチームを分けて集計する
+// (需要の把握には一般のチームの件数を使う)。日付の区切りは日本時間。個人情報は保存していないため返さない
+async function viewProRequests() {
+  let rows
+  try {
+    rows = await sbOrThrow('/rest/v1/pro_unlock_requests?select=team_id,requested_at,status&order=requested_at.desc')
+  } catch (err) {
+    if (/pro_unlock_requests|does not exist|schema cache|PGRST205|42P01/i.test(String(err?.message))) return { notMigrated042: true }
+    throw err
+  }
+  const ids = rows.map((r) => r.team_id)
+  const mode = await currentMode()
+  const [teams, attrs, grants, subs, features] = ids.length
+    ? await Promise.all([
+        sbSelectAll('teams', `select=id,name&id=in.(${ids.join(',')})`),
+        sbSelectAll('team_attributes', `select=team_id,is_test_team&team_id=in.(${ids.join(',')})`),
+        sbSelectAll('team_feature_grants', `select=*&team_id=in.(${ids.join(',')})`),
+        sbSelectAll('team_subscriptions', `select=*&mode=eq.${mode}&team_id=in.(${ids.join(',')})`),
+        sbOrThrow('/rest/v1/paid_features?select=key,service_enabled'),
+      ])
+    : [[], [], [], [], []]
+  const proFeature = features.find((f) => f.key === 'schedule')
+  const now = Date.now()
+  // 日本時間の今日の0時
+  const jstNow = new Date(now + JST_OFFSET_MS)
+  const todayStart = Date.UTC(jstNow.getUTCFullYear(), jstNow.getUTCMonth(), jstNow.getUTCDate()) - JST_OFFSET_MS
+  const list = rows.map((r) => {
+    const tg = grants.filter((g) => g.team_id === r.team_id && g.feature_key === 'schedule' && grantActive(g, now))
+    const ts = subs.filter((x) => x.team_id === r.team_id && x.feature_key === 'schedule' && ['active', 'cancel_scheduled', 'payment_failed'].includes(subscriptionState(x, now)))
+    return {
+      team_id: r.team_id,
+      team_name: teams.find((t) => t.id === r.team_id)?.name ?? '(削除済み)',
+      requested_at: r.requested_at,
+      status: r.status,
+      is_test_team: !!attrs.find((a) => a.team_id === r.team_id)?.is_test_team,
+      pro_active: !!proFeature?.service_enabled && (tg.length > 0 || ts.length > 0),
+      complimentary: tg.length > 0,
+      subscribed: ts.length > 0,
+    }
+  })
+  const summarize = (items) => {
+    const since = (ms) => items.filter((x) => new Date(x.requested_at).getTime() >= ms).length
+    return { total: items.length, today: since(todayStart), last7: since(now - 7 * 86400000), last30: since(now - 30 * 86400000) }
+  }
+  return {
+    general: summarize(list.filter((x) => !x.is_test_team)),
+    test: summarize(list.filter((x) => x.is_test_team)),
+    requests: list,
+  }
+}
+
 async function viewWebhooks() {
   const [recent, failed, subs] = await Promise.all([
     sbOrThrow('/rest/v1/stripe_webhook_events?select=*&order=received_at.desc&limit=100'),
@@ -679,7 +730,7 @@ export default async function handler(req, res) {
   let actor, action, b
   try {
     if (req.method === 'GET') {
-      const views = { features: viewFeatures, contracts: viewContracts, contract: viewContract, revenue: viewRevenue, teams: viewTeams, webhooks: viewWebhooks, audit: viewAudit }
+      const views = { features: viewFeatures, contracts: viewContracts, contract: viewContract, revenue: viewRevenue, teams: viewTeams, webhooks: viewWebhooks, audit: viewAudit, pro_requests: viewProRequests }
       const fn = views[req.query?.view]
       if (!fn) throw new BillingError(400, 'unknown view')
       // 037が未適用のDB(本番の現状など)では「未設定」として返す

@@ -91,7 +91,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         onOpenChange(next)
       }}
       eyebrow={eventTypeLabel(event)}
-      title={event.kind === 'official' ? (event.opponent_name ? `公式戦 vs ${event.opponent_name}` : '公式戦') : '練習'}
+      title={event.kind === 'tournament' ? (event.name || '大会') : event.kind === 'official' ? (event.opponent_name ? `公式戦 vs ${event.opponent_name}` : '公式戦') : '練習'}
       description={`${formatDate(event.game_date)} ・ ${formatEventTime(event)}${event.location ? ` ・ ${event.location}` : ''}`}
       onSubmit={(e) => e.preventDefault()}
     >
@@ -238,7 +238,8 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
             </Button>
           </div>
         )}
-        {onShare && !event.demo && (
+        {/* 大会自体の出欠は共有リンクの対象外(共有リンクは練習・公式戦のみ) */}
+        {onShare && !event.demo && event.kind !== 'tournament' && (
           <button
             type="button"
             onClick={() => onShare(event)}
@@ -253,10 +254,10 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         )}
         {!event.demo && (
           <Link
-            to={event.kind === 'official' ? `/games/${event.id}` : `/practice/sessions/${event.id}`}
+            to={event.kind === 'tournament' ? `/games/t/${event.id}` : event.kind === 'official' ? `/games/${event.id}` : `/practice/sessions/${event.id}`}
             className="press flex items-center justify-between rounded-xl border px-3 py-2.5 text-sm font-bold hover:bg-muted"
           >
-            {event.kind === 'official' ? '試合の記録画面を開く' : 'スクリメージ・シューティングを記録'}
+            {event.kind === 'tournament' ? '大会の画面を開く' : event.kind === 'official' ? '試合の記録画面を開く' : 'スクリメージ・シューティングを記録'}
             <ChevronRight className="size-4 text-muted-foreground" />
           </Link>
         )}
