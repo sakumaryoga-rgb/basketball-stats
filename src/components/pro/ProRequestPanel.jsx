@@ -6,8 +6,8 @@ import { Button } from '@/components/ui/button'
 // プロ版の開放リクエスト(チーム単位で1件。DBで1チーム1件・所属確認を行う)。
 // リクエストしても契約・支払い・利用権限の付与は発生しない。保存できたときだけ「リクエスト済み」とお礼を表示する。
 // readOnly: Previewでの書き込み制限(isPreviewReadOnly)。本番DBにつながるPreviewから、開発・テスト専用チーム以外のリクエストを登録しない
-export function ProRequestPanel({ teamId, readOnly = false }) {
-  const req = useProRequest(teamId)
+export function ProRequestPanel({ teamId, backend, readOnly = false }) {
+  const req = useProRequest(teamId, backend)
   const [sending, setSending] = useState(false)
   const [justSent, setJustSent] = useState(false)
   const [error, setError] = useState('')
@@ -51,7 +51,11 @@ export function ProRequestPanel({ teamId, readOnly = false }) {
           Preview版では、開発・テスト専用チーム以外は開放リクエストを送信できません(閲覧のみ)
         </p>
       )}
-      {req.status === 'unavailable' ? (
+      {req.status === 'demo' ? (
+        <Button className="h-12 rounded-xl text-base font-bold" disabled data-testid="pro-request-demo">
+          デモ表示中のため送信できません
+        </Button>
+      ) : req.status === 'unavailable' ? (
         <Button className="h-12 rounded-xl text-base font-bold" disabled>
           開放リクエストは準備中です
         </Button>

@@ -213,7 +213,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
 // 利用中のチームは利用中であることだけを表示し、契約を促す表示は出さない(無料開放中のチームを含む)
 function PaidFeaturesSection({ teamId }) {
   const pro = useProPlan(teamId)
-  const request = useProRequest(teamId) // 開放リクエスト済みか(/pro と共通。DBから取得)
+  const request = useProRequest(teamId, pro.backend) // 開放リクエスト済みか(/pro と共通。DBから取得)
   if (!pro.loaded) return null
   const f = pro.feature
   const until = f?.access_until ? new Date(f.access_until) : null
