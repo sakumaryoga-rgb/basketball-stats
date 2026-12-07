@@ -415,7 +415,10 @@ try {
       sql(`insert into auth.users(id) values ('${PU}') on conflict do nothing; insert into team_members(team_id, user_id) values ('${TEAM}', '${PU}') on conflict do nothing`)
       const { ctx, page } = await device({ user: PU, team: TEAM, consent: old, base: PREVIEW })
       const consentPosts = []
+      const logPosts = []
       page.on('request', (r) => { if (/user_consents/.test(r.url())) consentPosts.push(`${r.method()} ${r.url()}`) })
+      page.on('request', (r) => { if (/page_views|client_errors/.test(r.url())) logPosts.push(`${r.method()} ${new URL(r.url()).pathname}`) })
+      const pvBefore = sql(`select count(*) from page_views where user_id = '${PU}'`)
       await page.goto(`${PREVIEW}/games`)
       await dialog(page).waitFor({ timeout: 20000 })
       check('Preview(既存の利用者): 改定の再同意の画面を表示できる', (await dialog(page).textContent()).includes('改定'))
@@ -424,6 +427,16 @@ try {
       await sleep(2000)
       check('Preview(既存の利用者): 同意すると端末に記録され、繰り返し求めない', !(await dialogOpen(page)))
       check('Preview(既存の利用者): サーバーの同意の記録(本番DBに相当)へ書き込まない・未記録として残さない', consentPosts.length === 0 && rows(PU) === '0' && (await pending(page)).length === 0, { consentPosts, r: rows(PU) })
+      const debugLogs = []
+      page.on('console', (m) => { if (m.text().includes('[preview]')) debugLogs.push(m.text()) })
+      await page.goto(`${PREVIEW}/practice/sessions/${S1}`)
+      await page.getByText('区民体育館').first().waitFor({ timeout: 15000 }).catch(() => {})
+      await page.evaluate(() => setTimeout(() => { throw new Error('LOGTEST preview error') }))
+      await page.evaluate(() => { Promise.reject(new Error('LOGTEST preview rejection')) })
+      await sleep(1500)
+      check('Preview: 画面の表示の記録(page_views)・エラーの記録(client_errors)を本番DBに相当するサーバーへ書き込まない', logPosts.length === 0 && sql(`select count(*) from page_views where user_id = '${PU}'`) === pvBefore && sql(`select count(*) from client_errors where user_id = '${PU}'`) === '0', logPosts)
+      check('Preview: 記録しない内容は、ブラウザのコンソールで確かめられる', debugLogs.some((t) => t.includes('page_views')) && debugLogs.some((t) => t.includes('client_errors')), debugLogs.slice(0, 3))
+      check('Preview: 通常の画面(練習予定の詳細)は従来どおり表示できる(利用権限は変わらない)', (await page.getByText('区民体育館').count()) > 0 && grants() === GRANTS0)
       await ctx.close()
       const fresh = await device({ base: PREVIEW })
       fresh.page.on('request', (r) => { if (/user_consents/.test(r.url())) consentPosts.push(`${r.method()} ${r.url()}`) })
@@ -437,27 +450,322 @@ try {
     }
   }
 
-  // ===== 10. 未同意の状態でチームの招待URLを開いた場合(既存の自動参加の方式は変えない) =====
+  // ===== 10. チームの招待URL: 未同意の場合は同意のあとに参加する(同意済みの場合は従来どおり自動で参加する) =====
+  const INVITE = 'Lc-_invite-token-for-consent-test_0001-Ab'
+  sql(`update teams set share_token_hash = encode(extensions.digest('${INVITE}', 'sha256'), 'hex') where id = '${TEAM_B}'`)
+  const IU = ['c3', 'c4', 'c5', 'c6', 'c7', 'c8'].map((x) => `00000000-0000-0000-0000-0000000000${x}`)
+  const [UC3, UC4, UC5, UC6, UC7, UC8] = IU
+  sql(`insert into auth.users(id) values ${IU.map((u) => `('${u}')`).join(',')} on conflict do nothing; delete from team_members where user_id in (${IU.map((u) => `'${u}'`).join(',')}); delete from user_consents where user_id in (${IU.map((u) => `'${u}'`).join(',')})`)
+  const joinedB = (u) => sql(`select count(*) from team_members where user_id = '${u}' and team_id = '${TEAM_B}'`)
+  // ローカルには認証のサーバーがないため、端末のセッションの確認(GET /auth/v1/user)だけを本物と同じ形で返す
+  const mockAuthUser = (ctx, u) => ctx.route('**/auth/v1/user', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: u, aud: 'authenticated', role: 'authenticated' }) }))
+  const watchJoin = (page) => {
+    const log = []
+    page.on('request', (r) => {
+      if (/\/rpc\/redeem_share_token/.test(r.url())) log.push('redeem')
+      if (/\/auth\/v1\/signup|\/auth\/v1\/token\?grant_type=anonymous/.test(r.url())) log.push('signup')
+    })
+    return log
+  }
+  const markViewed = (page) => page.evaluate(({ t, p }) => { sessionStorage.setItem('viewedTermsVersion', t); sessionStorage.setItem('viewedPrivacyVersion', p) }, { t: TERMS_VERSION, p: PRIVACY_VERSION })
+  const current = { termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, agreedAt: new Date().toISOString() }
   {
-    const INVITE = 'local-invite-token-for-consent-test-0001'
-    const UC3 = '00000000-0000-0000-0000-0000000000c3'
-    sql(`update teams set share_token_hash = encode(extensions.digest('${INVITE}', 'sha256'), 'hex') where id = '${TEAM_B}'; delete from team_members where user_id = '${UC3}'; delete from user_consents where user_id = '${UC3}'`)
+    // 未同意(匿名アカウントあり): 同意の画面 → 文書の確認から戻っても招待情報は残る → 同意のあとに参加
     const { ctx, page } = await device({ user: UC3 })
-    // ローカルには認証のサーバーがないため、端末のセッションの確認(GET /auth/v1/user)だけを本物と同じ形で返す
-    await ctx.route('**/auth/v1/user', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: UC3, aud: 'authenticated', role: 'authenticated' }) }))
+    await mockAuthUser(ctx, UC3)
+    const log = watchJoin(page)
     await page.goto(`${BASE}/t/${INVITE}`)
-    await page.waitForURL('**/games', { timeout: 20000 }).catch(() => {})
-    await dialog(page).waitFor({ timeout: 15000 }).catch(() => {})
-    const joined = sql(`select count(*) from team_members where user_id = '${UC3}' and team_id = '${TEAM_B}'`)
-    const text = (await dialog(page).textContent().catch(() => '')) ?? ''
-    check('招待URL(未同意): 既存の方式どおり自動で参加し、参加後の画面で同意を求める(現状の記録。参加は同意の前に行われる)', joined === '1' && (await dialogOpen(page)), { joined, url: page.url() })
-    check('招待URL(未同意): 初めての利用者には「改定」ではなく初回の同意の文言を表示する', text.includes('利用規約・プライバシーポリシーへの同意') && !text.includes('改定'), text.slice(0, 120))
-    await viewDocsAndAgree(page)
+    await dialog(page).waitFor({ timeout: 15000 })
     await sleep(1500)
-    check('招待URL(未同意): 同意すると利用でき、参加したアカウントの同意として記録する', !(await dialogOpen(page)) && rows(UC3) === '1', rows(UC3))
+    const text = (await dialog(page).textContent()) ?? ''
+    check('招待URL(未同意): 同意の画面を表示し、同意の前にチームへの参加の処理(redeem_share_token)をしない', log.length === 0 && joinedB(UC3) === '0' && page.url().endsWith(`/t/${INVITE}`), { log, j: joinedB(UC3) })
+    check('招待URL(未同意): 初めての利用者には「改定」ではなく初回の同意の文言を表示する', text.includes('利用規約・プライバシーポリシーへの同意') && !text.includes('改定'), text.slice(0, 120))
+    await shot(page, '10_invite_consent')
+    await viewDocsAndAgree(page) // 利用規約・プライバシーポリシーを開いて戻る(招待URLに戻る)
+    await page.waitForURL('**/games', { timeout: 20000 }).catch(() => {})
+    await sleep(1500)
+    check('招待URL(未同意): 文書を確認して戻っても招待情報は失われず、同意のあとに参加して GAMES へ進む', joinedB(UC3) === '1' && page.url().includes('/games') && !(await dialogOpen(page)), { j: joinedB(UC3), url: page.url() })
+    check('招待URL(未同意): 参加の処理は1回だけ・参加したアカウントの同意として記録する', log.filter((x) => x === 'redeem').length === 1 && rows(UC3) === '1', { log, r: rows(UC3) })
+    const stored = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))
+    check('招待URL(未同意): 同意を待つ間に、招待トークンを端末の保存領域に残さない(参加後の控え shareUrls を除く)', !JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(stored)).filter(([k]) => !/shareUrl/i.test(k)))).includes(INVITE))
     await ctx.close()
   }
-  check('画面のエラーがない', errors.length === 0, errors)
+  {
+    // 未同意(匿名アカウントなし=新しい端末): 同意の前に匿名アカウントを作らない
+    const { ctx, page } = await device()
+    const log = watchJoin(page)
+    await page.goto(`${BASE}/t/${INVITE}`)
+    await dialog(page).waitFor({ timeout: 15000 })
+    await sleep(1500)
+    check('招待URL(新しい端末・未同意): 同意の前に匿名アカウントの作成・参加の処理をしない', log.length === 0, log)
+    await markViewed(page)
+    await page.reload()
+    await dialog(page).getByRole('checkbox').waitFor({ timeout: 15000 })
+    await dialog(page).getByRole('checkbox').tap()
+    await dialog(page).getByRole('button', { name: /同意して/ }).tap()
+    await sleep(2500)
+    check('招待URL(新しい端末): 同意のあとに匿名アカウントの作成を始める(ローカルには認証のサーバーがないため、作成の開始までを確認)', log[0] === 'signup' && !log.includes('redeem'), log)
+    await ctx.close()
+  }
+  {
+    // 同意のボタンの連続した操作でも参加の処理は1回
+    const { ctx, page } = await device({ user: UC4 })
+    await mockAuthUser(ctx, UC4)
+    const log = watchJoin(page)
+    await page.goto(`${BASE}/t/${INVITE}`)
+    await dialog(page).waitFor({ timeout: 15000 })
+    await markViewed(page)
+    await page.reload()
+    await dialog(page).getByRole('checkbox').waitFor({ timeout: 15000 })
+    await dialog(page).getByRole('checkbox').tap()
+    await dialog(page).getByRole('button', { name: /同意して/ }).evaluate((b) => { b.click(); b.click(); b.click() })
+    await page.waitForURL('**/games', { timeout: 20000 }).catch(() => {})
+    await sleep(1500)
+    check('招待URL: 同意のボタンの連続した操作でも、参加の処理・同意の記録は1回', log.filter((x) => x === 'redeem').length === 1 && joinedB(UC4) === '1' && rows(UC4) === '1', { log, r: rows(UC4) })
+    await ctx.close()
+  }
+  {
+    // ?t= 経由(アクティブなチームがない状態で ?t= 付きで開いた場合)
+    const { ctx, page } = await device({ user: UC5 })
+    await mockAuthUser(ctx, UC5)
+    const log = watchJoin(page)
+    await page.goto(`${BASE}/onboarding?t=${INVITE}`)
+    await dialog(page).waitFor({ timeout: 15000 })
+    await sleep(1200)
+    check('招待(?t= 経由・未同意): 同意の前に参加の処理をしない', log.length === 0 && joinedB(UC5) === '0', log)
+    await markViewed(page)
+    await page.reload()
+    await dialog(page).getByRole('checkbox').waitFor({ timeout: 15000 })
+    await dialog(page).getByRole('checkbox').tap()
+    await dialog(page).getByRole('button', { name: /同意して/ }).tap()
+    await page.waitForURL('**/games', { timeout: 20000 }).catch(() => {})
+    await sleep(1200)
+    check('招待(?t= 経由): 同意のあとに参加して GAMES へ進む', joinedB(UC5) === '1' && page.url().includes('/games') && log.filter((x) => x === 'redeem').length === 1, { log, url: page.url() })
+    await ctx.close()
+  }
+  {
+    // 最新の版に同意済み: 従来どおり確認なしで自動で参加する
+    const { ctx, page } = await device({ user: UC6, consent: current })
+    await mockAuthUser(ctx, UC6)
+    let shown = false
+    page.on('framenavigated', async () => { if (await dialogOpen(page).catch(() => false)) shown = true })
+    await page.goto(`${BASE}/t/${INVITE}`)
+    await page.waitForURL('**/games', { timeout: 20000 }).catch(() => {})
+    await sleep(1500)
+    check('招待URL(同意済み): 同意の画面・追加の操作なしで自動で参加し、GAMES へ進む', joinedB(UC6) === '1' && page.url().includes('/games') && !shown && !(await dialogOpen(page)), { j: joinedB(UC6), url: page.url() })
+    await ctx.close()
+  }
+  {
+    // 別の匿名アカウントで同意した記録は流用しない
+    const { ctx, page } = await device({ user: UC7, consent: current })
+    await ctx.addInitScript(({ k, other }) => { if (!sessionStorage.getItem('__bound')) { sessionStorage.setItem('__bound', '1'); localStorage.setItem(k, JSON.stringify({ agreedAt: new Date().toISOString(), userId: other })) } }, { k: `termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`, other: U1 })
+    await mockAuthUser(ctx, UC7)
+    const log = watchJoin(page)
+    await page.goto(`${BASE}/t/${INVITE}`)
+    await dialog(page).waitFor({ timeout: 15000 }).catch(() => {})
+    await sleep(1500)
+    check('招待URL: 別の匿名アカウントで同意した記録は流用せず、このアカウントで同意を求める(参加はしない)', (await dialogOpen(page)) && log.length === 0 && joinedB(UC7) === '0', { log })
+    await ctx.close()
+  }
+
+  // ===== 11. 記録(page_views・client_errors)の秘密情報の伏せ字(ローカル=本番と同じ扱いで記録する) =====
+  {
+    // 無効な招待リンク: 従来どおりエラーを表示し、その画面で起きたエラーの記録に招待トークンを残さない
+    const BAD = 'Zz-_not-a-valid-invite-token_for-test-9999'
+    const { ctx, page } = await device({ user: UC8, consent: current })
+    await mockAuthUser(ctx, UC8)
+    await page.goto(`${BASE}/t/${BAD}`)
+    await page.getByText('このリンクは無効です').waitFor({ timeout: 15000 }).catch(() => {})
+    check('無効な招待リンク: 従来どおりエラーを表示し、参加しない', (await page.getByText('このリンクは無効です').count()) > 0 && sql(`select count(*) from team_members where user_id = '${UC8}'`) === '0')
+    await page.evaluate(({ bad, share }) => {
+      setTimeout(() => { throw new Error(`LOGTEST Failed to fetch ${location.origin}/t/${bad}?t=${bad} ${location.origin}/s#${share} user@example.com "入力された秘密のメモ"`) })
+      Promise.reject(Object.assign(new Error(`LOGTEST duplicate key value "入力された秘密のメモ"`), { code: '23505', details: 'Key (name)=(入力された秘密のメモ) already exists.', hint: null }))
+    }, { bad: BAD, share: 'Sh-_schedule-share-token-for-test_0000001' })
+    await sleep(2000)
+    const errRows = sql(`select path || ' || ' || message || ' || ' || coalesce(stack, '') from client_errors where user_id = '${UC8}' order by created_at`)
+    check('エラーの記録: 招待URLの画面で起きたエラーも記録する(エラーの記録は無効にしない)', sql(`select count(*) from client_errors where user_id = '${UC8}'`) === '2', errRows.slice(0, 300))
+    check('エラーの記録: 画面のパスは /t/:token(招待トークンを残さない)', sql(`select string_agg(distinct path, ',') from client_errors where user_id = '${UC8}'`) === '/t/:token')
+    check('エラーの記録: 本文・スタックに招待トークン・?t=・スケジュール共有トークン・メールアドレス・入力値を残さない', !errRows.includes('Zz-_not') && !errRows.includes('Sh-_schedule') && !errRows.includes('user@example.com') && !errRows.includes('秘密'), errRows.slice(0, 400))
+    check('エラーの記録: DB のエラーはコードと本文だけ(details などの生の応答は送らない)', errRows.includes('[DB 23505]') && !errRows.includes('already exists'), errRows.slice(0, 400))
+    await ctx.close()
+  }
+  {
+    // 通常のエラーの記録は維持(画面の種別・エラーの種類・スタック)
+    const { ctx, page } = await device({ user: U1, team: TEAM, consent: current })
+    await ctx.addInitScript(({ k, u }) => localStorage.setItem(k, JSON.stringify({ agreedAt: new Date().toISOString(), userId: u })), { k: `termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`, u: U1 })
+    await page.goto(`${BASE}/practice/sessions/${S1}`)
+    await page.getByText('区民体育館').first().waitFor({ timeout: 15000 }).catch(() => {})
+    await page.evaluate(() => setTimeout(() => { throw new TypeError("LOGTEST Cannot read properties of undefined (reading 'name')") }))
+    await sleep(1500)
+    const row = sql(`select path || ' || ' || message || ' || ' || (stack is not null)::text from client_errors where user_id = '${U1}' order by created_at desc limit 1`)
+    check('エラーの記録: 通常のエラーは画面の種別・エラーの本文・スタックを記録する(練習予定のIDは伏せる)', row === "/practice/sessions/:id || Uncaught TypeError: LOGTEST Cannot read properties of undefined (reading 'name') || true", row)
+    check('画面の表示の記録: 練習予定の詳細は /practice/sessions/:id で記録する(IDを残さない)', sql(`select count(*) from page_views where user_id = '${U1}' and path = '/practice/sessions/:id'`) !== '0')
+    check('画面の表示の記録: 招待URLのトークン・個別のIDを含むパスがない(このテストで記録した分)', sql(`select count(*) from page_views where (path like '/t/%' and path <> '/t/:token') or path ~ '[0-9a-f]{8}-[0-9a-f]{4}-'`) === '0' && sql(`select count(*) from client_errors where (path like '/t/%' and path <> '/t/:token') or path ~ '[0-9a-f]{8}-[0-9a-f]{4}-'`) === '0')
+    await ctx.close()
+  }
+
+  // ===== 12. 未記録の同意の保全と、複数のタブの競合 =====
+  const WU = ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7'].map((x) => `00000000-0000-0000-0000-0000000000${x}`)
+  const [W1, W2, W3, W4, W5, W6, W7] = WU
+  sql(`insert into auth.users(id) values ${WU.map((u) => `('${u}')`).join(',')} on conflict do nothing; insert into team_members(team_id, user_id) values ${WU.map((u) => `('${TEAM}', '${u}')`).join(',')} on conflict do nothing`)
+  const allRows = (u) => sql(`select count(*) from user_consents where user_id = '${u}'`)
+  const seedPending = (ctx, list, extra = {}) => ctx.addInitScript(({ list, extra }) => {
+    if (sessionStorage.getItem('__pend')) return
+    sessionStorage.setItem('__pend', '1')
+    if (localStorage.getItem('__pend')) return
+    localStorage.setItem('__pend', '1')
+    localStorage.setItem('termsAndPrivacyConsentPending', JSON.stringify(list))
+    for (const [k, v] of Object.entries(extra)) localStorage.setItem(k, v)
+  }, { list, extra })
+  const openGate = async (page) => {
+    await page.goto(`${BASE}/games`)
+    await dialog(page).waitFor({ timeout: 15000 })
+    await markViewed(page)
+    await page.reload()
+    await dialog(page).getByRole('checkbox').waitFor({ timeout: 15000 })
+    await dialog(page).getByRole('checkbox').tap()
+  }
+  const agreeBtn = (page) => dialog(page).getByRole('button', { name: /同意して/ })
+  {
+    // 複数のタブで同時に同意する
+    const { ctx, page } = await device({ user: W1, team: TEAM, consent: old })
+    await blockConsents(ctx)
+    const tab2 = await ctx.newPage()
+    tab2.on('pageerror', (e) => errors.push(String(e)))
+    await openGate(page)
+    await openGate(tab2)
+    // 同意のボタンを2つのタブで同時に押す(先に押した方の同意で、もう一方の画面は閉じることがあるため、ボタンを先に取得して同時に押す)。
+    // あわせて、未記録の一覧への追加(saveConsent)も2つのタブから同時に実行する
+    const [h1, h2] = [await agreeBtn(page).elementHandle(), await agreeBtn(tab2).elementHandle()]
+    await Promise.all([h1.evaluate((b) => b.click()), h2.evaluate((b) => b.click()), ...[page, tab2].map((t) => t.evaluate(async (u) => { const m = await import('/src/lib/consent.js'); await Promise.all([m.saveConsent(u), m.saveConsent(u)]) }, W1))])
+    await sleep(1500)
+    const pend = await pending(page)
+    check('複数のタブで同時に同意: 未記録の同意は1件(上書き・消失・重複なし)', pend.length === 1 && pend[0].userId === W1, pend)
+    await unblockConsents(ctx)
+    await Promise.all([page.evaluate(() => window.dispatchEvent(new Event('online'))), tab2.evaluate(() => window.dispatchEvent(new Event('online')))])
+    await sleep(3000)
+    check('複数のタブで同時に同意: 記録し直しても1件', rows(W1) === '1' && (await pending(page)).length === 0, rows(W1))
+    await ctx.close()
+  }
+  {
+    // 未記録の同意の記録中に、別のタブで新しい同意を記録する
+    const { ctx, page } = await device({ user: W2, team: TEAM, consent: old })
+    await seedPending(ctx, [{ userId: W2, terms: 'test-old-t', privacy: 'test-old-p', agreedAt: '2026-01-01T00:00:00.000Z' }])
+    let slowed = 0
+    await ctx.route('**/rest/v1/user_consents**', async (r) => {
+      if (r.request().method() === 'POST' && slowed++ === 0) await sleep(3000)
+      await r.continue()
+    })
+    await page.goto(`${BASE}/games`) // 起動時の記録し直し(古い版の未記録の同意。通信を遅くしている)
+    await dialog(page).waitFor({ timeout: 15000 })
+    const tab2 = await ctx.newPage()
+    tab2.on('pageerror', (e) => errors.push(String(e)))
+    await openGate(tab2)
+    await agreeBtn(tab2).tap() // 記録の通信中に、別のタブで最新の版に同意
+    await sleep(6000)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await sleep(2000)
+    check('記録の通信中に別のタブで同意: どちらの同意も失われずに記録される', allRows(W2) === '2' && rows(W2) === '1' && (await pending(page)).length === 0, { all: allRows(W2), p: await pending(page) })
+    await ctx.close()
+  }
+  {
+    // アカウントがない時点の同意の、匿名アカウントへの結び付けが複数のタブで同時に実行される
+    const { ctx, page } = await device({ user: W3, team: TEAM, consent: current })
+    const vk = `termsAndPrivacyConsent:${TERMS_VERSION}|${PRIVACY_VERSION}`
+    await seedPending(ctx, [{ userId: null, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, agreedAt: '2026-12-07T00:00:00.000Z' }], { [vk]: JSON.stringify({ agreedAt: '2026-12-07T00:00:00.000Z', userId: null }) })
+    await blockConsents(ctx)
+    const tab2 = await ctx.newPage()
+    await Promise.all([page.goto(`${BASE}/games`), tab2.goto(`${BASE}/team`)])
+    await sleep(2500)
+    const pend = await pending(page)
+    const rec = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), vk)
+    check('結び付けの同時実行: 未記録の同意は1件だけで、ログイン中のアカウントに結び付く', pend.length === 1 && pend[0].userId === W3 && rec.userId === W3, { pend, rec })
+    await unblockConsents(ctx)
+    await Promise.all([page.evaluate(() => window.dispatchEvent(new Event('online'))), tab2.evaluate(() => window.dispatchEvent(new Event('online')))])
+    await sleep(3000)
+    check('結び付けの同時実行: 記録は1件', rows(W3) === '1' && (await pending(page)).length === 0, rows(W3))
+    await ctx.close()
+  }
+  {
+    // 記録の途中で匿名アカウントが変わった場合: 別のアカウントの同意を記録しない
+    const { ctx, page } = await device({ user: W4, team: TEAM, consent: current })
+    await seedPending(ctx, [{ userId: U9, terms: TERMS_VERSION, privacy: PRIVACY_VERSION, agreedAt: '2026-12-07T00:00:00.000Z' }])
+    await page.goto(`${BASE}/games`)
+    await sleep(1500)
+    // ログイン中のアカウント(W4)と違うアカウント(U9)の記録を直接求めても、記録しない(端末に残す)
+    const r9before = allRows(U9)
+    await page.evaluate(async (u) => { const m = await import('/src/lib/consent.js'); await m.syncPendingConsents(u) }, U9)
+    await sleep(1000)
+    check('アカウントの変更: ログイン中でないアカウントの未記録の同意は、記録の処理を呼ばれても記録せず端末に残す', allRows(U9) === r9before && (await pending(page)).some((e) => e.userId === U9))
+    await ctx.close()
+  }
+  {
+    // 未記録の同意が10件を超える
+    const { ctx, page } = await device({ user: W5, team: TEAM, consent: old })
+    const many = Array.from({ length: 12 }, (_, i) => ({ userId: W5, terms: `test-t-${i}`, privacy: `test-p-${i}`, agreedAt: '2026-01-01T00:00:00.000Z' }))
+    await seedPending(ctx, many)
+    await blockConsents(ctx)
+    await openGate(page)
+    await agreeBtn(page).tap()
+    await sleep(1500)
+    check('10件を超える未記録の同意: 件数を理由に切り捨てない(13件)', (await pending(page)).length === 13, (await pending(page)).length)
+    await unblockConsents(ctx)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await sleep(5000)
+    check('10件を超える未記録の同意: 通信の復旧ですべて記録し、記録できたものだけを消す', allRows(W5) === '13' && (await pending(page)).length === 0, { all: allRows(W5), p: (await pending(page)).length })
+    await ctx.close()
+  }
+  {
+    // 端末への保存に失敗する(未記録の一覧を保存できない)
+    const { ctx, page } = await device({ user: W6, team: TEAM, consent: old })
+    await ctx.addInitScript(() => {
+      const orig = Storage.prototype.setItem
+      Storage.prototype.setItem = function (k, v) {
+        if (k === 'termsAndPrivacyConsentPending') throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+        return orig.call(this, k, v)
+      }
+    })
+    const warns = []
+    page.on('console', (m) => { if (m.type() === 'warning') warns.push(m.text()) })
+    await blockConsents(ctx)
+    await openGate(page)
+    await agreeBtn(page).tap()
+    await sleep(1500)
+    check('端末への保存の失敗: 同意の画面は閉じて利用でき、記録が保証されないことを警告する', !(await dialogOpen(page)) && warns.some((t) => t.includes('保証されません')) && (await pending(page)).length === 0, warns)
+    await unblockConsents(ctx)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await sleep(2500)
+    check('端末への保存の失敗: 画面を開いている間に通信が戻れば、タブの中の控えから記録する', rows(W6) === '1', rows(W6))
+    await ctx.close()
+  }
+  {
+    // Web Locks を利用できない環境
+    const { ctx, page } = await device({ user: W7, team: TEAM, consent: old })
+    await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined, configurable: true }))
+    await blockConsents(ctx)
+    const tab2 = await ctx.newPage()
+    tab2.on('pageerror', (e) => errors.push(String(e)))
+    await openGate(page)
+    await openGate(tab2)
+    // 同意のボタンを2つのタブで同時に押す(先に押した方の同意で、もう一方の画面は閉じることがあるため、ボタンを先に取得して同時に押す)。
+    // あわせて、未記録の一覧への追加(saveConsent)も2つのタブから同時に実行する
+    const [h1, h2] = [await agreeBtn(page).elementHandle(), await agreeBtn(tab2).elementHandle()]
+    await Promise.all([h1.evaluate((b) => b.click()), h2.evaluate((b) => b.click()), ...[page, tab2].map((t) => t.evaluate(async (u) => { const m = await import('/src/lib/consent.js'); await Promise.all([m.saveConsent(u), m.saveConsent(u)]) }, W7))])
+    await sleep(1500)
+    const noLocks = await page.evaluate(() => !navigator.locks)
+    const pend = await pending(page)
+    check('Web Locks なし: 同時に同意しても未記録の同意を失わない(1件)', noLocks && pend.length === 1 && pend[0].userId === W7, pend)
+    await unblockConsents(ctx)
+    await Promise.all([page.evaluate(() => window.dispatchEvent(new Event('online'))), tab2.evaluate(() => window.dispatchEvent(new Event('online')))])
+    await sleep(3000)
+    const n = rows(W7)
+    check(`Web Locks なし: 同時に記録し直しても未記録の同意は記録される(記録の件数: ${n}。DB の一意の制約がないため、2件になる可能性は残る)`, (n === '1' || n === '2') && (await pending(page)).length === 0, n)
+    console.log(`INFO | Web Locks なしの同時の記録し直しの件数: ${n}`)
+    await ctx.close()
+  }
+
+  const realErrors = errors.filter((e) => !e.includes('LOGTEST') && !e.includes('Object'))
+  check('画面のエラーがない(記録のテストで意図的に起こしたエラーを除く)', realErrors.length === 0, realErrors)
 } catch (e) {
   check('操作が最後まで完了する', false, String(e?.message ?? e).slice(0, 600))
 } finally {

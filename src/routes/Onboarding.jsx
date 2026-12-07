@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BarChart3, Check, ChevronLeft, Dumbbell, Plus, Trophy, UserPlus } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
@@ -76,8 +76,13 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
   const [joinInput, setJoinInput] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  // 共有URLを踏んだ場合は確認なしで自動的に参加させる(手動操作でのつまずきをなくす)
+  // 共有URLを踏んだ場合は確認なしで自動的に参加させる(手動操作でのつまずきをなくす)。
+  // ただし最新の版の利用規約・プライバシーポリシーに未同意の場合は、同意のあとに参加する(同意の前に匿名アカウントの作成・参加の処理をしない)
   const [autoJoining, setAutoJoining] = useState(!!token)
+  // 招待URLで開き、同意を待っている間(参加の処理はまだしていない)
+  const [awaitingConsent, setAwaitingConsent] = useState(false)
+  const joinStarted = useRef(false) // 参加の処理を1回だけ行う(同意のボタンの連続した操作・再描画での重複を防ぐ)
+  const mounted = useRef(true)
   // チーム作成直後だけ、発行された共有URLを一度きり表示するための状態
   const [pendingShareReveal, setPendingShareReveal] = useState(null)
   // 初回アクセス時のみ、利用規約・プライバシーポリシーへの同意ポップアップを表示する
@@ -90,8 +95,15 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     // ここでは匿名ユーザーを作らない(まだユーザーがいなければ、参加・作成でユーザーを作った後に記録する)
     const { data } = await supabase.auth.getSession()
     const userId = data.session?.user?.id ?? null
-    saveConsent(userId)
+    const saved = saveConsent(userId)
     setShowConsent(false)
+    await saved
+    // 招待URLで開いて同意を待っていた場合は、同意のあとに参加する(参加の処理の中で同意をサーバーに記録する)
+    if (token && awaitingConsent) {
+      setAwaitingConsent(false)
+      runAutoJoin()
+      return
+    }
     await syncPendingConsents(userId)
   }
 
@@ -100,31 +112,49 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     navigate('/games', { replace: true })
   }
 
-  // 共有URL(/t/:token、または ?t= 付きでこの画面に来た場合)を踏んだら自動でチームに参加する
+  // 共有URL(/t/:token、または ?t= 付きでこの画面に来た場合)からのチームへの参加(従来の自動参加の処理)
+  async function runAutoJoin() {
+    if (joinStarted.current) return
+    joinStarted.current = true
+    setAutoJoining(true)
+    const { userId, error: authError } = await prepareUser()
+    if (!mounted.current) return
+    if (authError) {
+      setError(authError)
+      setAutoJoining(false)
+      return
+    }
+    const { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: token })
+    const result = Array.isArray(data) ? data[0] : data
+    if (!mounted.current) return
+    if (rpcError || !result?.success) {
+      setError(result?.message || rpcError?.message || 'このリンクは無効です')
+      setAutoJoining(false)
+      return
+    }
+    saveShareUrl(result.out_team_id, `${window.location.origin}/t/${token}`, result.out_team_name)
+    await finishJoin(result.out_team_id, userId)
+  }
+
+  // 初回の表示: 既存の匿名アカウント(あれば。ここでは作らない)で、最新の版に同意済みかを確かめる。
+  // 別の匿名アカウントで同意した記録は同意済みとみなさない。同意済みで招待URLなら従来どおり自動で参加し、未同意なら同意の画面を出して待つ
   useEffect(() => {
-    if (!token) return
-    let cancelled = false
+    mounted.current = true
     ;(async () => {
-      const { userId, error: authError } = await prepareUser()
-      if (cancelled) return
-      if (authError) {
-        setError(authError)
+      const { data } = await supabase.auth.getSession()
+      if (!mounted.current) return
+      const agreed = hasCurrentConsent(data?.session?.user?.id ?? null)
+      setShowConsent(!agreed)
+      if (!token) return
+      if (agreed) {
+        runAutoJoin()
+      } else {
+        setAwaitingConsent(true)
         setAutoJoining(false)
-        return
       }
-      const { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: token })
-      const result = Array.isArray(data) ? data[0] : data
-      if (cancelled) return
-      if (rpcError || !result?.success) {
-        setError(result?.message || rpcError?.message || 'このリンクは無効です')
-        setAutoJoining(false)
-        return
-      }
-      saveShareUrl(result.out_team_id, `${window.location.origin}/t/${token}`, result.out_team_name)
-      await finishJoin(result.out_team_id, userId)
     })()
     return () => {
-      cancelled = true
+      mounted.current = false
     }
     // 初回マウント時のみ実行
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -236,7 +266,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTeam])
 
-  if (autoJoining || (hasTeam && !token && !isDeliberateAdd)) {
+  if (autoJoining || awaitingConsent || (hasTeam && !token && !isDeliberateAdd)) {
     return (
       <div className="flex flex-col items-center justify-center gap-2" style={{ minHeight: 'var(--app-height, 100svh)' }}>
         <div className="flex h-16 flex-col items-center justify-end">
@@ -244,6 +274,12 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
           <div className="mt-1 h-1.5 w-9 rounded-full bg-foreground/30 blur-[1px] animate-ball-shadow" />
         </div>
         {autoJoining && <p className="text-sm font-medium text-muted-foreground">チームに参加しています…</p>}
+        {awaitingConsent && (
+          <p className="px-6 text-center text-sm font-medium text-muted-foreground">
+            チームに参加する前に、利用規約・プライバシーポリシーをご確認ください
+          </p>
+        )}
+        {awaitingConsent && <ConsentDialog open={showConsent} viewedTerms={viewedTerms} viewedPrivacy={viewedPrivacy} onAgree={handleAgree} />}
       </div>
     )
   }

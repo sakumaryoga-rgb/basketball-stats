@@ -31,8 +31,9 @@ export function ReconsentGate({ userId }) {
       viewedTerms={viewed.terms}
       viewedPrivacy={viewed.privacy}
       onAgree={async () => {
-        saveConsent(userId)
+        const saved = saveConsent(userId) // 端末での同意は直ちに記録される(画面はすぐ閉じる)
         setAgreed(true)
+        await saved
         await syncPendingConsents(userId)
       }}
     />
