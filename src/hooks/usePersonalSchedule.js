@@ -12,15 +12,19 @@ import { noteAllowed, scheduleKey } from '@/lib/schedule'
 //   ・blocked(): 変更を止める場合に true(Previewでのテストチーム以外の閲覧のみ等)
 //   ・isEditableDate(date): 入力できる日(共有リンクの期間)
 //   ・autoAsk: 選手が未選択のとき、最初に「WHO ARE YOU?」を開く
-//   ・notesEnabled: 出欠のメモ(練習・大会)を入力できるか(migration 043 の適用後・共有リンクが対応しているときだけ true)
+//   ・notesEnabled: 出欠のメモ(練習・大会)の機能があるか(migration 043 の適用後・共有リンクが対応しているときだけ true)
+//   ・notesWritable: メモを保存できるか(メモの保存の停止中は false)。false のときは新しいメモの入力欄を出さず、
+//     保存済みのメモがあれば読み取り専用で表示する(既存の閲覧権限のまま)。入力中だったメモは消さずに残し、提出の対象にしない
+//   ・onNotesStopped(): 提出したメモがDBで拒否された(画面を開いた後にメモの保存が停止された)ときに呼ぶ(停止の状態の取り直し)
 // 入力中はこの画面の中の状態だけを更新し(セルを押すたびに通信しない)、「スケジュールを提出する」で保存する
 
 const always = () => true
 const never = () => false
 
-export function usePersonalSchedule({ backend, teamId, roster, initialMemberId = null, availability, attendance, blocked = never, isEditableDate = always, autoAsk = false, notesEnabled = false }) {
+export function usePersonalSchedule({ backend, teamId, roster, initialMemberId = null, availability, attendance, blocked = never, isEditableDate = always, autoAsk = false, notesEnabled = false, notesWritable = notesEnabled, onNotesStopped }) {
   const { member, select } = useScheduleMember(teamId, roster, initialMemberId)
-  const draft = useScheduleDraft({ backend, teamId })
+  const writable = notesEnabled && notesWritable
+  const draft = useScheduleDraft({ backend, teamId, notesWritable: writable })
   const leave = useLeaveGuard(draft.dirty)
   const navigate = useNavigate()
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -88,19 +92,24 @@ export function usePersonalSchedule({ backend, teamId, roster, initialMemberId =
 
   // メモ(練習・大会。選んだ選手の分だけ)。入力中は画面の中だけに持ち、提出で保存する
   const canNote = (event) => notesEnabled && !!member && noteAllowed(event)
+  const savedNote = (event) => attendance.byEvent.get(event.id)?.get(member.id)?.note ?? null
   function myNote(event) {
     if (!canNote(event)) return null
-    const saved = attendance.byEvent.get(event.id)?.get(member.id)?.note ?? null
-    return { value: draft.noteOf(event.id, member.id, saved), unsubmitted: draft.hasNoteDraft(event.id, member.id) }
+    // メモの保存の停止中: 保存済みのメモ(読み取り専用)。入力中だったメモは表示しないが、消さずに残す
+    if (!writable) return { value: savedNote(event) ?? '', unsubmitted: false, readOnly: true }
+    return { value: draft.noteOf(event.id, member.id, savedNote(event)), unsubmitted: draft.hasNoteDraft(event.id, member.id), readOnly: false }
   }
   function editNote(event, text) {
-    if (!canNote(event) || blocked()) return
-    draft.setNote(event, member.id, attendance.byEvent.get(event.id)?.get(member.id)?.note ?? null, text)
+    if (!canNote(event) || !writable || blocked()) return
+    draft.setNote(event, member.id, savedNote(event), text)
   }
-  // EventSheet・カードに渡すメモの入力欄({ value, onChange })。メモを使えない予定・環境では null
+  // EventSheet・カードに渡すメモの欄。メモを使えない予定・環境では null。
+  // 保存できるとき: 入力欄 { value, unsubmitted, onChange }。メモの保存の停止中: 保存済みのメモがあれば { value, readOnly: true }、なければ null
   function noteField(event) {
     const n = event ? myNote(event) : null
-    return n ? { value: n.value, unsubmitted: n.unsubmitted, onChange: (text) => editNote(event, text) } : null
+    if (!n) return null
+    if (n.readOnly) return n.value ? { value: n.value, readOnly: true } : null
+    return { value: n.value, unsubmitted: n.unsubmitted, onChange: (text) => editNote(event, text) }
   }
 
   // 入力する選手の切り替え: 未提出の変更があれば確認する
@@ -121,6 +130,10 @@ export function usePersonalSchedule({ backend, teamId, roster, initialMemberId =
     if (!result || result.ok) return result
     const parts = []
     if (result.saved > 0) parts.push(`${result.total}件中${result.saved}件は保存しました`)
+    if (result.notesStopped) {
+      parts.push('メモの受付が停止されたため、メモは保存できませんでした(入力したメモは消していません)。出欠の回答はメモと別に保存しています')
+      onNotesStopped?.()
+    }
     if (result.stale > 0) parts.push(`${result.stale}件の予定は日時・場所が変更されていたため保存していません(最新の予定で回答し直してください)`)
     if (result.failed > 0)
       parts.push(

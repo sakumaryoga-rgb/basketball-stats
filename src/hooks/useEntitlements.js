@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/supabaseClient'
+import { fetchAttendanceNoteStatus } from '@/lib/scheduleApi'
 
 const DEMO_PLAN_KEY = 'scheduleDemoPlan'
 
@@ -43,28 +44,33 @@ function demoFeature(plan) {
 
 // チームの有料機能の利用状況(public.get_team_entitlements)。
 // 取得できない場合(通信エラー・未設定)は利用できないものとして扱う(フェイルクローズ)。
-// チームを切り替えた直後は前のチームの結果を使わない
+// チームを切り替えた直後は前のチームの結果を使わない。
+// 出欠のメモを保存できるか(notesSaving。メモの保存の停止中・043 の適用前は false)も、同じタイミング
+// (画面を開いたとき・チームの切り替え・アプリに戻ったとき・refresh)で一緒に取得する
 export function useEntitlements(teamId, backend) {
-  const [state, setState] = useState({ teamId: null, features: [], error: null, loaded: false })
+  const [state, setState] = useState({ teamId: null, features: [], error: null, loaded: false, notesSaving: false })
   const [demoPlan, setDemoPlan] = useState(readDemoPlan)
 
   const refresh = useCallback(async () => {
     if (!teamId || !backend) return
     if (backend === 'demo') {
-      setState({ teamId, features: [demoFeature(readDemoPlan())], error: null, loaded: true })
+      setState({ teamId, features: [demoFeature(readDemoPlan())], error: null, loaded: true, notesSaving: true })
       return
     }
     if (backend !== 'supabase') {
-      setState({ teamId, features: [], error: backend, loaded: true })
+      setState({ teamId, features: [], error: backend, loaded: true, notesSaving: false })
       return
     }
-    const { data, error } = await supabase.rpc('get_team_entitlements', { p_team_id: teamId })
+    const [{ data, error }, notesSaving] = await Promise.all([
+      supabase.rpc('get_team_entitlements', { p_team_id: teamId }),
+      fetchAttendanceNoteStatus(backend),
+    ])
     if (error) {
       console.error('有料機能の利用状況の取得に失敗しました', error)
-      setState({ teamId, features: [], error, loaded: true })
+      setState({ teamId, features: [], error, loaded: true, notesSaving: false })
       return
     }
-    setState({ teamId, features: data ?? [], error: null, loaded: true })
+    setState({ teamId, features: data ?? [], error: null, loaded: true, notesSaving })
   }, [teamId, backend])
 
   useEffect(() => {
@@ -82,7 +88,7 @@ export function useEntitlements(teamId, backend) {
     }
   }, [refresh])
 
-  const current = state.teamId === teamId ? state : { features: [], error: null, loaded: false }
+  const current = state.teamId === teamId ? state : { features: [], error: null, loaded: false, notesSaving: false }
   const feature = (key) => current.features.find((f) => f.feature_key === key) ?? null
-  return { loaded: current.loaded, error: current.error, feature, refresh, demoPlan }
+  return { loaded: current.loaded, error: current.error, feature, refresh, demoPlan, notesSaving: current.notesSaving }
 }

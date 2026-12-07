@@ -23,5 +23,8 @@ export function useProPlan(teamId) {
     backend,
     // Previewでの書き込み制限(SCHEDULEと同じ判定。開発・テスト専用チーム以外は、開放リクエストなどの書き込みをしない)
     previewReadOnly: isPreviewReadOnly(backend, feature),
+    // 出欠のメモを保存できるか(メモの保存の停止中・043 の適用前は false)。停止中は新しいメモの入力欄を出さない
+    notesSaving: entitlements.notesSaving,
+    refresh: entitlements.refresh,
   }
 }

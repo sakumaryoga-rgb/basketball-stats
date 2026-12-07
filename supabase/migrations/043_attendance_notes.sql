@@ -36,7 +36,9 @@
 --     (1行だけの設定)の saving_enabled で管理する。停止中は、トリガーがメモの登録・変更・削除を拒否し(アプリ・共有リンク・
 --     旧クライアントのどの経路からも)、共有リンクのメモの保存は 'unavailable' を返す。共有リンクを停止・再開しても
 --     この設定は変わらないため、メモの保存は止めたままになる(逆に、メモの保存を再開しても共有リンクの停止は解除されない)。
---     停止・再開は supabase/ops/043_disable_notes.sql / 043_enable_notes.sql だけで行う
+--     停止・再開は supabase/ops/043_disable_notes.sql / 043_enable_notes.sql だけで行う。
+--     アプリは get_attendance_note_status()(authenticated だけ。停止の状態だけを返す)・共有画面は get_shared_schedule の
+--     share.notes で停止中かを知り、停止中は新しいメモの入力欄を出さない(設定のテーブルは公開しない)
 --   ・保存期間: メモは出欠の行と一緒に、開催日から1年で削除の対象になる(既存の削除処理のまま。自動削除は開始しない)
 --   ・予定の削除: 出欠の行と一緒にメモも削除される(既存の外部キーの ON DELETE CASCADE)
 --
@@ -72,6 +74,7 @@ begin
   if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'note')
      or to_regprocedure('public.save_shared_attendance_note(text, uuid, uuid, text)') is not null
      or to_regclass('app_private.attendance_note_switch') is not null
+     or to_regprocedure('public.get_attendance_note_status()') is not null
      or exists (select 1 from pg_constraint where conname in ('event_attendance_note_length', 'event_attendance_note_kind')) then
     raise exception '043 はすでに適用されているか、043 の一部が残っています。適用状況の確認SQL(043_applied_status.sql)で状態を確かめてください';
   end if;
@@ -126,6 +129,17 @@ language sql stable security definer set search_path = '' as $$
   select coalesce((select saving_enabled from app_private.attendance_note_switch where id), false)
 $$;
 revoke all on function app_private.attendance_note_saving_enabled() from public, anon, authenticated;
+
+-- 画面表示用: メモを保存できるか(メモの保存の停止中は false)。ログインしたメンバーのアプリが、既存の機能利用権限の取得
+-- (get_team_entitlements と同じタイミング)で一緒に読み、停止中は新しいメモの入力欄を出さない。設定のテーブルは公開しない。
+-- 停止の状態(true / false)だけを返し、チーム・選手・メモのデータは返さない。保存の拒否はこの関数ではなくトリガーで行う
+create or replace function public.get_attendance_note_status()
+returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select jsonb_build_object('saving_enabled', app_private.attendance_note_saving_enabled())
+$$;
+revoke all on function public.get_attendance_note_status() from public, anon, authenticated, service_role;
+grant execute on function public.get_attendance_note_status() to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 2. 出欠の行の整合性(041 の関数にメモの扱いを加える。トリガー・シグネチャ・権限は同じ)
@@ -202,7 +216,7 @@ revoke all on function app_private.event_attendance_validate() from public, anon
 -- 3. スケジュール共有リンク
 -- ---------------------------------------------------------------------------
 -- 共有の内容(041 の関数を同じシグネチャ・実行権限のまま置き換える)。
--- 041 からの変更: share に event_scope・notes(メモを保存できるか。メモの保存の停止中は false)を加える / 選んだ選手の出欠に note を加え、メモだけの行(回答なし)も返す。
+-- 041 からの変更: share に event_scope・notes_supported(043 の適用後は true)・notes(メモを保存できるか。メモの保存の停止中は false)を加える / 選んだ選手の出欠に note を加え、メモだけの行(回答なし)も返す。
 -- メモを返すのは選んだ選手1人分だけ(p_player_id)。ほかの選手の回答・メモは返さない
 create or replace function public.get_shared_schedule(p_token text, p_player_id uuid default null)
 returns jsonb
@@ -229,6 +243,7 @@ begin
       'kinds', to_jsonb(s.kinds), 'start_date', s.start_date, 'end_date', s.end_date,
       'title', s.title, 'deadline', s.deadline,
       'event_scope', s.event_scope,
+      'notes_supported', true,
       'notes', app_private.attendance_note_saving_enabled()
     ),
     'events', case when s.kinds && array['events', 'attendance']::text[] then coalesce((

@@ -11,7 +11,7 @@ import { dateWithDay } from '@/lib/scheduleShare'
 import { Basketball } from '@/components/fun/Basketball'
 import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
-import { AttendanceNoteField } from '@/components/schedule/AttendanceNote'
+import { AttendanceNoteSlot } from '@/components/schedule/AttendanceNote'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
 import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
 import { MemberSelectCard, PersonalScheduleDialogs, PersonalScheduleGrid, ScheduleEventCard, WeekNav } from '@/components/schedule/PersonalSchedule'
@@ -199,8 +199,11 @@ function SharedContent({ meta, today, onReload }) {
     attendance,
     isEditableDate: (date) => date >= share.start_date && date <= share.end_date,
     autoAsk: writable,
-    // 出欠のメモ: 共有リンクの関数が対応している(migration 043 の適用後。share.notes)、出欠回答を含むリンクだけ
-    notesEnabled: !!share.notes && has('attendance'),
+    // 出欠のメモ: 共有リンクの関数が対応している(migration 043 の適用後。share.notes_supported)、出欠回答を含むリンクだけ。
+    // メモの保存の停止中(share.notes = false)は新しいメモの入力欄を出さず、選んだ選手の保存済みのメモを読み取り専用で表示する
+    notesEnabled: !!share.notes_supported && has('attendance'),
+    notesWritable: !!share.notes,
+    onNotesStopped: onReload,
   })
   const { member } = ctl
   if (memberForFetch !== member) setMemberForFetch(member)
@@ -289,9 +292,7 @@ function SharedContent({ meta, today, onReload }) {
                     {has('attendance') && member && (
                       <AttendanceButtons member={member} response={mine.response} stale={mine.stale} size="sm" onRespond={(response) => ctl.respond(e, member.id, response)} />
                     )}
-                    {has('attendance') && member && ctl.noteField(e) && (
-                      <AttendanceNoteField value={ctl.noteField(e).value} onChange={ctl.noteField(e).onChange} stale={mine.stale} />
-                    )}
+                    {has('attendance') && member && <AttendanceNoteSlot note={ctl.noteField(e)} stale={mine.stale} />}
                   </ScheduleEventCard>
                 )
               })}

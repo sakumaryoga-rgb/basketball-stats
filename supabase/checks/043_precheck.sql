@@ -10,7 +10,8 @@
 select
   exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'tournament_id') as has_041,
   exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'note') as already_043,
-  to_regclass('app_private.attendance_note_switch') is not null                                 as note_switch_exists,
+  to_regclass('app_private.attendance_note_switch') is not null
+    or to_regprocedure('public.get_attendance_note_status()') is not null                        as note_switch_exists,
   (select count(*) from public.event_attendance where event_kind = 'practice')                     as attendance_practice,
   (select count(*) from public.event_attendance where event_kind = 'official')                     as attendance_official,
   (select count(*) from public.event_attendance where event_kind = 'tournament')                   as attendance_tournament,

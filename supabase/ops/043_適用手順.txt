@@ -1,0 +1,43 @@
+Migration 043(出欠のメモ)適用手順書
+=====================================
+
+前提
+・運営者の承認後に、運営者が Supabase の SQL Editor で実行する(Claude は本番DBに接続・適用しない)。
+・041 が適用済みであること(043 は 041 の関数を同じシグネチャで置き換える)。040〜042 の SQL は変更していない。
+・自動削除ジョブ(038)は開始しない。決済の設定は変えない。
+・各SQLの冒頭の「期待値」と結果を照らし合わせる。想定と違えば、次へ進まず止める。
+
+手順
+ 1. supabase/checks/043_applied_status.sql
+      has_041 = true、applied_043 = false、share_links_stopped(結果を控える)
+ 2. supabase/checks/043_precheck.sql
+      has_041 = true、already_043 = false、note_switch_exists = false、long_transactions = 0
+      attendance_* / attendance_md5 / shares_by_scope / share_links_stopped を控える
+ 3. supabase/checks/043_integrity_snapshot.sql
+      21項目の結果を控える
+ 4. supabase/migrations/043_attendance_notes.sql
+      全体が1つのトランザクション。安全のための確認で想定と違えば、何も変更せずに中断する
+      (lock_timeout 5秒。取れなければ中断。時間をおいて再実行)
+ 5. supabase/checks/043_integrity_snapshot.sql
+      event_attendance の note 以外の21項目が手順3と同じこと
+ 6. supabase/checks/043_postcheck.sql
+      applied_043 = true、notes = 0、note_only_rows = 0、notes_stopped = false、invalid_notes = 0
+      attendance_* / attendance_md5 / shares_by_scope / share_links_stopped が手順2と同じ
+      share_note_acl: 共有リンクが稼働中なら 'anon=1 authenticated=1'、緊急停止中なら 'anon=0 authenticated=0'
+ 7. supabase/checks/043_permissions_check.sql
+      各列の期待値(SQLの冒頭)と同じこと。note_status_acl = get_attendance_note_status:0010、note_switch_closed = true
+ 8. supabase/checks/043_applied_status.sql
+      applied_043 = true、note_switch = true、share_links_stopped が手順1と同じ、notes_stopped = false
+ 9. (任意)supabase/checks/043_retention_check.sql
+10. Tokyo Comets でのリリース後確認(メモの登録・変更・削除、練習・大会の画面のMEMO、共有リンク(Scope 3)の大会とメモ)
+
+問題が起きたとき
+・データを保持する緊急対応: supabase/ops/043_緊急対応手順.txt
+    メモの保存だけ停止 / 再開      : 043_disable_notes.sql / 043_enable_notes.sql
+    共有リンク全体の停止 / 再開    : 043_disable_share_links.sql / 043_enable_share_links.sql
+    (2つの停止状態は独立。片方の再開は、もう片方の停止を解除しない)
+・完全な切り戻し(メモを削除。承認が必要): supabase/rollbacks/043_attendance_notes_rollback.sql
+    実行前に 043_rollback_counts.sql で件数を確認。メモがあると既定で中断し、v_approve = 'DELETE-043-NOTES' のときだけ削除する
+
+参考(読み取り専用): supabase/checks/043_share_scope_diagnosis.sql(共有リンクの範囲の切り分け)、
+                    supabase/checks/043_standalone_official_games.sql(大会に属さない公式戦の件数。2026-12-07 本番で 0 件を確認済み)

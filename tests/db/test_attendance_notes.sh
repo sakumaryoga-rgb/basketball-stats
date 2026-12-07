@@ -74,7 +74,7 @@ check '043 適用直後: 既存データの整合性確認SQL(21項目)が適用
 check '043 適用直後: 出欠の件数・全列・共有リンクの数が precheck と同じ' "$($T -f supabase/checks/043_postcheck.sql | cut -d'|' -f4-10)" "$PRE"
 check '043 適用直後: メモ 0件・不正なメモ 0件・共有リンクの関数は稼働中のまま(anon・authenticated)' "$($T -f supabase/checks/043_postcheck.sql | cut -d'|' -f1-3,10-13)" 't|0|0|f|anon=1 authenticated=1|f|0'
 check '043 適用状況: 列・制約・トリガー・共有リンクの関数・メモの保存の設定がそろっている(共有リンク稼働・メモの保存稼働)' "$($T -f supabase/checks/043_applied_status.sql | cut -d'|' -f2-11)" 't|t|t|t|t|t|t|f|f|t'
-check '043 権限: RLS・ポリシーは 041 と同じ、メモの列は authenticated だけ、共有リンクの関数は稼働中の権限、重複定義なし' "$($T -f supabase/checks/043_permissions_check.sql)" 't|5|t|t|select=1 insert=1 update=1|get_shared_schedule:0110 save_shared_attendance:0110 save_shared_attendance_note:0110|attendance_note_saving_enabled:0000 event_attendance_validate:0000|t|t|get_shared_schedule=1 save_shared_attendance=1 save_shared_attendance_note=1'
+check '043 権限: RLS・ポリシーは 041 と同じ、メモの列は authenticated だけ、共有リンクの関数は稼働中の権限、重複定義なし' "$($T -f supabase/checks/043_permissions_check.sql)" 't|5|t|t|select=1 insert=1 update=1|get_shared_schedule:0110 save_shared_attendance:0110 save_shared_attendance_note:0110|attendance_note_saving_enabled:0000 event_attendance_validate:0000|t|get_attendance_note_status:0010|t|get_shared_schedule=1 save_shared_attendance=1 save_shared_attendance_note=1'
 check '043: 二重に適用しようとすると、何も変更せずに中断する' "$($T -f supabase/migrations/043_attendance_notes.sql 2>&1 | grep -o 'すでに適用されている' | head -1)|$($T -f supabase/checks/043_integrity_snapshot.sql | md5)" "すでに適用されている|$(echo "$INTEGRITY_BEFORE" | md5)"
 check '043: 既存の出欠は変わらない(全列)' "$(snap_att)" "$ATT0"
 
@@ -170,7 +170,10 @@ check 'メモの保存の再開: メモを保存できる・権限が 043 の適
 # --- 共有リンクの停止・再開と、メモの保存の停止・再開は独立している ---
 SHARE_ACL() { $T -f supabase/checks/043_permissions_check.sql | cut -d'|' -f6; }
 STATUS() { $T -f supabase/checks/043_applied_status.sql | cut -d'|' -f9,10,11; }   # share_links_stopped|notes_stopped|share_notes_active
-check '独立: 初期状態は 共有リンク稼働・メモの保存稼働・共有リンクからメモを保存できる' "$(STATUS)|$(as_anon "select get_shared_schedule('$NEW_TOKEN', '$PA2')->'share'->>'notes'")" 'f|f|t|true'
+NOTE_STATUS() { as_user $UA "select public.get_attendance_note_status()->>'saving_enabled'"; }
+check '独立: 初期状態は 共有リンク稼働・メモの保存稼働・共有リンクからメモを保存できる(アプリの状態取得も true)' "$(STATUS)|$(as_anon "select get_shared_schedule('$NEW_TOKEN', '$PA2')->'share'->>'notes'")|$(NOTE_STATUS)" 'f|f|t|true|true'
+check '共有リンク: share.notes_supported = true(043 の適用後)・share.notes はメモの保存の状態' "$(as_anon "select get_shared_schedule('$NEW_TOKEN', null)->'share'->>'notes_supported'")" 'true'
+check 'メモの保存の状態の取得: anon は実行できない・停止の状態だけを返す(チーム・メモのデータは返さない)' "$(as_anon "select public.get_attendance_note_status()" | grep -o 'permission denied' | head -1)|$(as_user $UA "select string_agg(k, ',') from jsonb_object_keys(public.get_attendance_note_status()) k")" 'permission denied|saving_enabled'
 # (1) メモの保存を止めてから、共有リンクを停止(043)→ 再開(043)
 $P -f supabase/ops/043_disable_notes.sql >/dev/null 2>&1
 $P -f supabase/ops/043_disable_share_links.sql >/dev/null 2>&1
@@ -180,7 +183,7 @@ check '独立(043): 共有リンクを再開しても、メモの保存は止ま
 check '独立(043): 共有リンクの再開後、共有リンクの閲覧・出欠の保存はでき、メモの欄は出さない(notes = false)・メモは保存できない' \
   "$(as_anon "select get_shared_schedule('$NEW_TOKEN', '$PA2')->'share'->>'notes'")|$(as_anon "select save_shared_attendance('$NEW_TOKEN', '$SA', '$PA2', 'yes', '$KEY_SA')->>'status'")|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA2', '再開で保存されてはいけない')" | grep -o 'permission denied' | head -1)|$(note_of $SA $PA2)" \
   'false|ok|permission denied|再開後のメモ|yes'
-check '独立(043): 共有リンクの再開後も、アプリからのメモの保存は止まったまま' "$(upsert_note $UA $A practice $SA $PA2 "'x'" | grep -o 'permission denied' | head -1)|$(note_of $SA $PA2)" 'permission denied|再開後のメモ|yes'
+check '独立(043): 共有リンクの再開後も、アプリからのメモの保存は止まったまま(アプリの状態取得も false)' "$(upsert_note $UA $A practice $SA $PA2 "'x'" | grep -o 'permission denied' | head -1)|$(note_of $SA $PA2)|$(NOTE_STATUS)" 'permission denied|再開後のメモ|yes|false'
 # (2) 039 の手順で停止 → 再開しても同じ
 $P -f supabase/ops/039_disable_share_links.sql >/dev/null 2>&1
 $P -f supabase/ops/039_enable_share_links.sql >/dev/null 2>&1
@@ -195,7 +198,7 @@ $P -f supabase/ops/043_disable_notes.sql >/dev/null 2>&1   # 権限を停止中�
 # (4) 共有リンクを止めてから、メモの保存を停止 → 再開しても、共有リンクは止まったまま
 $P -f supabase/ops/043_disable_share_links.sql >/dev/null 2>&1
 $P -f supabase/ops/043_enable_notes.sql >/dev/null 2>&1
-check '独立: メモの保存を再開しても、共有リンクの停止は解除されない(アプリからのメモの保存だけ再開)' "$(STATUS)|$(SHARE_ACL)|$(upsert_note $UA $A practice $SA $PA2 "'アプリから再開'")" 't|f|f|get_shared_schedule:0000 save_shared_attendance:0000 save_shared_attendance_note:0000|アプリから再開'
+check '独立: メモの保存を再開しても、共有リンクの停止は解除されない(アプリからのメモの保存だけ再開・アプリの状態取得は true)' "$(STATUS)|$(SHARE_ACL)|$(upsert_note $UA $A practice $SA $PA2 "'アプリから再開'")|$(NOTE_STATUS)" 't|f|f|get_shared_schedule:0000 save_shared_attendance:0000 save_shared_attendance_note:0000|アプリから再開|true'
 $P -f supabase/ops/043_enable_share_links.sql >/dev/null 2>&1
 check '独立: 両方を再開すると、共有リンクからのメモの保存も再開する' "$(STATUS)|$(SHARE_ACL)|$(as_anon "select save_shared_attendance_note('$NEW_TOKEN', '$SA', '$PA2', '再開後のメモ')->>'status'")|$(as_anon "select get_shared_schedule('$NEW_TOKEN', '$PA2')->'share'->>'notes'")" 'f|f|t|get_shared_schedule:0110 save_shared_attendance:0110 save_shared_attendance_note:0110|ok|true'
 check '独立: メモの保存の停止・再開の設定は anon・authenticated から読み書きできない' "$(as_user $UA "update app_private.attendance_note_switch set saving_enabled = false" | grep -o 'permission denied' | head -1)|$(as_anon "select saving_enabled from app_private.attendance_note_switch" | grep -o 'permission denied' | head -1)|$($T -f supabase/checks/043_permissions_check.sql | cut -d'|' -f7,8)" 'permission denied|permission denied|attendance_note_saving_enabled:0000 event_attendance_validate:0000|t'
@@ -221,6 +224,7 @@ sed "s/v_approve text := 'NO'/v_approve text := 'DELETE-043-NOTES'/" supabase/ro
 AFTER_RB=$($T -f supabase/checks/043_integrity_snapshot.sql)
 check '切り戻し: event_attendance 以外の20項目は変わらない' "$(echo "$AFTER_RB" | cut -d'|' -f1-13,15-21)" "$(echo "$INTEGRITY_BEFORE_RB" | cut -d'|' -f1-13,15-21)"
 check '切り戻し: event_attendance はメモだけの行の件数だけ減る' "$(( $(echo "$INTEGRITY_BEFORE_RB" | cut -d'|' -f14 | cut -d: -f1) - $(echo "$AFTER_RB" | cut -d'|' -f14 | cut -d: -f1) ))" "$NOTE_ONLY"
+check '切り戻し: メモの保存の状態の取得の関数も削除' "$($T -c "select to_regprocedure('public.get_attendance_note_status()') is null")" 't'
 check '切り戻し: 適用状況は未適用・メモの停止の設定も削除・共有リンクは稼働中のまま' "$($T -f supabase/checks/043_applied_status.sql | cut -d'|' -f2,7,8,9,10)" 'f|f|f|f|'
 check '切り戻し: 出欠の回答は残る(練習・公式戦・大会)' "$($T -c "select string_agg(event_kind || ':' || response, ',' order by event_kind, player_id) from event_attendance where team_id = '$A' and response is not null")" 'official:maybe,practice:yes,practice:yes,tournament:yes'
 check '切り戻し: テーブルの権限は 041 と同じ(テーブル単位の挿入・更新)・関数は 041 の定義・権限' "$($T -c "select has_table_privilege('authenticated', 'public.event_attendance', 'insert') and has_table_privilege('authenticated', 'public.event_attendance', 'update')")|$($T -f supabase/checks/041_042_permissions_check.sql | cut -d'|' -f6)" 't|create_schedule_share:0010 get_shared_schedule:0110 save_shared_attendance:0110'

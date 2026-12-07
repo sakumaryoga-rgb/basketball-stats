@@ -118,6 +118,9 @@ export function PracticeSchedule({ teamId, teamName }) {
     blocked: blockedInPreview,
     autoAsk: ready && mode === 'me',
     notesEnabled,
+    // メモの保存の停止中は新しいメモの入力欄を出さない(既存の機能利用権限の取得と一緒に取得する状態)
+    notesWritable: entitlements.notesSaving,
+    onNotesStopped: entitlements.refresh,
   })
   const { member } = ctl
   const [submitted, setSubmitted] = useState(false)

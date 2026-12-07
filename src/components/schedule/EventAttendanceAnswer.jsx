@@ -17,8 +17,8 @@ const NO_MASKS = new Map()
 // 出欠の保存は既存の経路(event_attendance の RLS・プロ版の利用権限)だけを使う。権限を迂回する保存はしない
 //   event: 予定(sessionAsEvent / tournamentAsEvent)。backend: プロ版の出欠の backend(useProPlan の attendanceBackend)
 //   attendance: 回答元の画面の useAttendance(同じ取得結果を使い、提出後に取り直す)。blocked(): Previewの閲覧のみ等で変更を止めるとき true
-export function EventAttendanceAnswer({ teamId, event, roster, backend, attendance, notesEnabled, blocked }) {
-  const ctl = usePersonalSchedule({ backend, teamId, roster, availability: NO_AVAILABILITY, attendance, blocked, notesEnabled })
+export function EventAttendanceAnswer({ teamId, event, roster, backend, attendance, notesEnabled, notesWritable = notesEnabled, onNotesStopped, blocked }) {
+  const ctl = usePersonalSchedule({ backend, teamId, roster, availability: NO_AVAILABILITY, attendance, blocked, notesEnabled, notesWritable, onNotesStopped })
   const { member, draft } = ctl
   const [picking, setPicking] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)

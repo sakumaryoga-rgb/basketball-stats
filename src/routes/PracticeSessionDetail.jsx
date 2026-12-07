@@ -198,6 +198,8 @@ export function PracticeSessionDetail({ teamId }) {
           backend={attendanceBackend}
           attendance={attendance}
           notesEnabled={notesEnabled}
+          notesWritable={pro.notesSaving}
+          onNotesStopped={pro.refresh}
           blocked={blockedInPreview}
         />
       )}

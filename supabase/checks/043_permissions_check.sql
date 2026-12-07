@@ -8,6 +8,7 @@
 --   share_acl(稼働中): get_shared_schedule:0110 save_shared_attendance:0110 save_shared_attendance_note:0110
 --             (緊急停止中: 3つとも 0000)
 --   internal_fns_acl: attendance_note_saving_enabled:0000 event_attendance_validate:0000
+--   note_status_acl: get_attendance_note_status:0010(authenticated だけ。anon・PUBLIC は実行できない)
 --   note_switch_closed = true(メモの保存の停止・再開の設定は anon・authenticated から読み書きできない)
 --   share_note_definer = true(SECURITY DEFINER・search_path = '' に固定)
 --   share_fn_overloads = 'get_shared_schedule=1 save_shared_attendance=1 save_shared_attendance_note=1'(重複定義がない)
@@ -16,7 +17,8 @@ with fn(label, sig) as (
          ('save_shared_attendance', 'public.save_shared_attendance(text, uuid, uuid, text, text)'),
          ('save_shared_attendance_note', 'public.save_shared_attendance_note(text, uuid, uuid, text)'),
          ('event_attendance_validate', 'app_private.event_attendance_validate()'),
-         ('attendance_note_saving_enabled', 'app_private.attendance_note_saving_enabled()')
+         ('attendance_note_saving_enabled', 'app_private.attendance_note_saving_enabled()'),
+         ('get_attendance_note_status', 'public.get_attendance_note_status()')
 ),
 acl as (
   select f.label, p.oid, p.proowner, coalesce(p.proacl, acldefault('f', p.proowner)) as a, p.prosecdef, p.proconfig
@@ -45,6 +47,7 @@ select
   (select string_agg(acl_bits, ' ' order by label) from bits where label in ('event_attendance_validate', 'attendance_note_saving_enabled')) as internal_fns_acl,
   not has_table_privilege('anon', 'app_private.attendance_note_switch', 'select, insert, update, delete')
     and not has_table_privilege('authenticated', 'app_private.attendance_note_switch', 'select, insert, update, delete') as note_switch_closed,
+  (select acl_bits from bits where label = 'get_attendance_note_status')                       as note_status_acl,
   (select definer_fixed from bits where label = 'save_shared_attendance_note')                  as share_note_definer,
   (select string_agg(proname || '=' || c, ' ' order by proname) from (
      select p.proname, count(*) c from pg_proc p join pg_namespace n on n.oid = p.pronamespace

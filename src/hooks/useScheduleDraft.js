@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { saveAttendance, saveAttendanceNote, saveAvailability } from '@/lib/scheduleApi'
+import { isNoteSavingStopped, saveAttendance, saveAttendanceNote, saveAvailability } from '@/lib/scheduleApi'
 import { normalizeNote } from '@/lib/schedule'
 import { notifyAvailabilitySaved } from '@/hooks/useAvailability'
 import { notifyAttendanceSaved, SCHEDULE_EVENTS_STALE } from '@/hooks/useAttendance'
@@ -14,7 +14,9 @@ const AVAILABILITY_CHUNK = 62 // 1回の保存で送る日数(共有リンクの
 //     すべて成功したときだけ ok。失敗した分は入力のまま残し、もう一度提出できる。予定が変わっていた出欠(stale)は破棄して知らせる
 //   ・出欠のメモ(練習・大会)も同じく画面の中だけに持ち、提出で保存する(メモだけの変更も提出の対象。回答とは別に保存し、回答は変えない)
 // 保存済みの値は呼び出し側から渡す(saved)。キー: 参加可能時間 `${playerId}|${date}`、出欠・メモ `${eventId}|${playerId}`
-export function useScheduleDraft({ backend, teamId }) {
+// notesWritable: メモを保存できるか(メモの保存の停止中は false)。false の間は、入力中だったメモを消さずに残したまま、
+//   提出の対象・未提出の件数に含めない(出欠の回答・参加可能時間だけを提出できる)。再開すると、残しておいたメモがまた提出の対象になる
+export function useScheduleDraft({ backend, teamId, notesWritable = true }) {
   const [avail, setAvail] = useState(() => new Map()) // key -> { base, value }
   const [att, setAtt] = useState(() => new Map()) // key -> { event, playerId, base, value }
   // メモ: key -> { event, playerId, base, value }。value は入力欄の文字そのまま(前後の空白を含む)。
@@ -39,9 +41,9 @@ export function useScheduleDraft({ backend, teamId }) {
   const noteChanged = (e) => normalizeNote(e.value) !== normalizeNote(e.base)
   const hasNoteDraft = (eventId, playerId) => {
     const e = notes.get(`${eventId}|${playerId}`)
-    return !!e && noteChanged(e)
+    return notesWritable && !!e && noteChanged(e)
   }
-  const noteDirtyCount = [...notes.values()].filter(noteChanged).length
+  const noteDirtyCount = notesWritable ? [...notes.values()].filter(noteChanged).length : 0
 
   // fn(現在の表示の値) → 新しい値。提出中は変更を受け付けない
   const editMask = useCallback((playerId, date, saved, fn) => {
@@ -98,13 +100,14 @@ export function useScheduleDraft({ backend, teamId }) {
       return { key, player_id, date, hour_mask: e.value }
     })
     const attItems = [...att].map(([key, e]) => ({ key, ...e }))
-    const noteItems = [...notes].filter(([, e]) => noteChanged(e)).map(([key, e]) => ({ key, ...e }))
+    const noteItems = notesWritable ? [...notes].filter(([, e]) => noteChanged(e)).map(([key, e]) => ({ key, ...e })) : []
     submittingRef.current = true
     setSubmitting(true)
     const savedAvail = new Set()
     const savedAtt = new Set()
     const staleAtt = new Set()
     const savedNotes = new Set()
+    let notesStopped = false
     let failed = 0
     let lastError = null
     try {
@@ -137,6 +140,7 @@ export function useScheduleDraft({ backend, teamId }) {
           savedNotes.add(item.key)
         } catch (err) {
           console.error('メモの保存に失敗しました', err)
+          if (isNoteSavingStopped(err)) notesStopped = true
           failed += 1
           lastError = err
         }
@@ -149,7 +153,7 @@ export function useScheduleDraft({ backend, teamId }) {
       setAvail((prev) => new Map([...prev].filter(([key]) => !savedAvail.has(key))))
       setAtt((prev) => new Map([...prev].filter(([key]) => !savedAtt.has(key) && !staleAtt.has(key))))
       // 保存したメモと、保存済みと同じ内容に戻したメモの入力は消す(失敗したメモは入力のまま残す)
-      setNotes((prev) => new Map([...prev].filter(([key, e]) => !savedNotes.has(key) && noteChanged(e))))
+      setNotes((prev) => new Map([...prev].filter(([key, e]) => !savedNotes.has(key) && (!noteItems.some((n) => n.key === key) || noteChanged(e)))))
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -159,6 +163,7 @@ export function useScheduleDraft({ backend, teamId }) {
       saved: savedAvail.size + savedAtt.size + savedNotes.size,
       failed,
       stale: staleAtt.size,
+      notesStopped,
       total: availItems.length + attItems.length + noteItems.length,
       error: lastError,
     }

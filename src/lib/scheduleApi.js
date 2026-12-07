@@ -466,6 +466,26 @@ export async function saveAttendance(backend, teamId, event, playerId, response)
 
 // メモだけの保存(練習・大会)。回答(response・schedule_key)は送らない = 回答は変わらない
 // (日時・場所の変更で再確認待ちになっている回答も、再確認待ちのまま)。空白だけ・空は削除(null)
+// メモを保存できるか(migration 043 の get_attendance_note_status。メモの保存の停止中は false)。
+// 043 の適用前のDB(関数がない)・取得できない場合は false(新しいメモの入力欄を出さない。保存の拒否はDBのトリガーで行う)
+export async function fetchAttendanceNoteStatus(backend) {
+  if (backend === 'demo') return true
+  if (backend !== 'supabase') return false
+  const { data, error } = await supabase.rpc('get_attendance_note_status')
+  if (error) {
+    if (!['PGRST202', '42883'].includes(error.code)) console.error('メモの保存の状態を取得できませんでした', error)
+    return false
+  }
+  return data?.saving_enabled === true
+}
+
+// メモの保存がDBで拒否された(メモの保存の停止中)か。アプリ: トリガーの attendance_note_disabled・列の権限のエラー、
+// 共有リンク: save_shared_attendance_note の unavailable・実行権限のエラー
+export function isNoteSavingStopped(error) {
+  if (!error) return false
+  return /attendance_note_disabled/.test(error.message ?? '') || error.code === '42501' || error.shareStatus === 'unavailable'
+}
+
 export async function saveAttendanceNote(backend, teamId, event, playerId, note) {
   if (!noteAllowed(event)) throw new Error('この予定にはメモを登録できません')
   const value = normalizeNote(note)

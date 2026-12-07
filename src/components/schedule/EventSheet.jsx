@@ -9,7 +9,7 @@ import { attendanceSummary, availableForEvent, eventTypeLabel, formatEventTime }
 import { cn } from '@/lib/utils'
 import { RESPONSES } from '@/components/schedule/responses'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
-import { AttendanceNoteField } from '@/components/schedule/AttendanceNote'
+import { AttendanceNoteSlot } from '@/components/schedule/AttendanceNote'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
 
 
@@ -38,7 +38,8 @@ function MemberChips({ players, previous }) {
 // 出欠は参加可能時間帯とは別のデータで、試合の参加者・STARTING FIVE・シューティングの記録対象には影響しない
 // 出欠を入力するのは、画面で選んでいる選手(member)だけ。別の選手にするときは onSwitchMember(画面の「WHO ARE YOU?」)で切り替える。
 // 回答は画面の中だけに持ち、画面の「スケジュールを提出する」で保存する(unsubmitted: この予定に未提出の回答がある)
-// note: 選んだ選手のメモの入力欄({ value, onChange })。メモを使えない予定・環境では null(入力欄を出さない)
+// note: 選んだ選手のメモの欄(usePersonalSchedule の noteField)。入力欄 { value, onChange }、メモの保存の停止中は
+//       読み取り専用 { value, readOnly }。メモを使えない予定・環境、停止中で保存済みのメモがないときは null(何も出さない)
 // answer: 練習・大会の画面からの出欠の回答({ dirtyCount, submitting, error, onSubmit })。指定すると、ATTENDANCE(回答とメモ)だけを表示し、
 //   画面の下に「出欠状況を回答する」(SubmitBar)を出す。参加状況・日時・場所は回答元の画面に表示されているため出さない
 export function EventSheet({ event, onOpenChange, roster, masksByPlayer, responses, member: defaultMember, onRespond, onSwitchMember, unsubmitted, note, onShare, answer = null }) {
@@ -131,7 +132,7 @@ export function EventSheet({ event, onOpenChange, roster, masksByPlayer, respons
         {member && (
           <>
             <AttendanceButtons member={member} response={mine?.response} stale={mineStale} onRespond={(response) => onRespond(event, member.id, response)} />
-            {note && <AttendanceNoteField value={note.value} onChange={note.onChange} stale={mineStale} />}
+            <AttendanceNoteSlot note={note} stale={mineStale} />
             {unsubmitted && (
               <p className="rounded-lg bg-amber-100 px-2 py-1.5 text-xs font-bold text-amber-900 dark:bg-amber-500/15 dark:text-amber-200" data-testid="event-unsubmitted">
                 未提出です。画面下の「{answer ? '出欠状況を回答する' : 'スケジュールを提出する'}」で保存されます

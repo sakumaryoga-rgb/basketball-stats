@@ -32,6 +32,29 @@ export function AttendanceNoteField({ value, onChange, stale = false, disabled =
   )
 }
 
+// メモの保存の停止中に、選んだ選手の保存済みのメモを読み取り専用で表示する(入力欄は出さない)。
+// 保存済みのメモがないときは呼び出し側で何も表示しない
+export function AttendanceNoteReadOnly({ value, stale = false }) {
+  return (
+    <div className="flex flex-col gap-1" data-testid="attendance-note-readonly">
+      <span className="flex items-center gap-1 text-[11px] font-bold text-muted-foreground">
+        <NotebookPen className="size-3.5" />
+        メモ
+      </span>
+      <p className="whitespace-pre-wrap break-words rounded-xl border bg-muted/40 px-3 py-2 text-sm leading-snug">{value}</p>
+      <span className="text-[10px] text-muted-foreground">現在、メモの受付を停止しています(出欠の回答はできます)</span>
+      {stale && <span className="text-[10px] text-amber-700 dark:text-amber-400">このメモは日時・場所の変更前の回答に付いています</span>}
+    </div>
+  )
+}
+
+// メモの欄(入力欄、またはメモの保存の停止中の読み取り専用の表示)。note: usePersonalSchedule の noteField の値
+export function AttendanceNoteSlot({ note, stale = false }) {
+  if (!note) return null
+  if (note.readOnly) return <AttendanceNoteReadOnly value={note.value} stale={stale} />
+  return <AttendanceNoteField value={note.value} onChange={note.onChange} stale={stale} />
+}
+
 // 予定のメモの一覧(練習・大会の画面の参加状況の下)。メモがある選手だけを並べ、メモが1件もなければ何も表示しない。
 // 末尾に選手の登録名を括弧付きで付ける。日時・場所の変更前の回答に付いたメモは「再確認待ち」と分かるようにする
 export function AttendanceNoteList({ event, roster, responses }) {

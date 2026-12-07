@@ -359,6 +359,8 @@ export function TournamentGames({ teamId }) {
           backend={pro.attendanceBackend}
           attendance={attendance}
           notesEnabled={notesEnabled}
+          notesWritable={pro.notesSaving}
+          onNotesStopped={pro.refresh}
           blocked={blockedInPreview}
         />
       )}
