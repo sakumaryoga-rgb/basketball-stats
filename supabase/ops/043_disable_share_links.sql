@@ -4,6 +4,7 @@
 -- 共有リンクの設定(schedule_shares)と、共有リンクから保存済みの回答はそのまま残す(データは変更しない)。
 -- アプリのSCHEDULE画面からは共有アイコンが消え、開いている共有画面は次の通信から「読み込めませんでした」になる。
 -- 再開するときは supabase/ops/043_enable_share_links.sql を実行する。
+-- メモの保存の停止・再開の設定(043_disable_notes.sql / 043_enable_notes.sql)には触れない(別の状態として残る)。
 -- 特定のチームだけ止める場合は、この操作ではなく schedule_shares の revoked_at を設定する(docs/billing-setup.md 2-3c)。
 
 begin;

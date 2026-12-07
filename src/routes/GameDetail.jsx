@@ -46,6 +46,8 @@ import { GuestTag, GUEST_COLOR } from '@/components/fun/GuestTag'
 import { CourtLines } from '@/components/fun/CourtLines'
 import { Glow } from '@/components/fun/Glow'
 import { OfficialGameAttendance } from '@/components/schedule/OfficialGameAttendance'
+import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
+import { formatEventTime, trimTime, validateTimes } from '@/lib/schedule'
 
 function playerColor(p) {
   return isGuest(p) ? GUEST_COLOR : positionColor(p.position)
@@ -53,6 +55,74 @@ function playerColor(p) {
 
 // スタッツの種類ボタンに大きく出す略称(下に日本語の名称を小さく添える)
 const CATEGORY_SHORT = { fg2: '2P', fg3: '3P', ft: 'FT', reb: 'REB', ast: 'AST', stl: 'STL', blk: 'BLK', tov: 'TO', pf: 'FOUL' }
+
+// 大会に属さない公式戦の開始・終了時刻の編集(試合の画面のダイアログ。大会内の試合は時刻を持たないため出さない)。
+// 時刻の入力欄は練習・大会の編集と同じ TimeRangeFields。解除した時刻は null(未設定)として保存する。
+// 時刻を変えると、それまでの出欠の回答は既存の仕組みで「再確認待ち」になる
+function EditGameTimeDialog({ game, updateGame, onSaved }) {
+  const [open, setOpen] = useState(false)
+  const [times, setTimes] = useState({ start: '', end: '' })
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  function handleOpenChange(next) {
+    if (next) setTimes({ start: trimTime(game.start_time) ?? '', end: trimTime(game.end_time) ?? '' })
+    setError('')
+    setOpen(next)
+  }
+
+  async function handleSave(e) {
+    e.preventDefault()
+    const timeError = validateTimes(times.start, times.end)
+    if (timeError) {
+      setError(timeError)
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await updateGame(game.id, { start_time: times.start || null, end_time: times.end || null })
+      setOpen(false)
+      onSaved?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogTrigger
+        render={
+          <button
+            type="button"
+            aria-label="試合の時刻を編集"
+            className="press flex size-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-white/80 hover:bg-white/20"
+          />
+        }
+      >
+        <Pencil className="size-3.5" />
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>試合の時刻を編集</DialogTitle>
+          <DialogDescription>開始・終了の時刻を変更できます。変更すると、それまでの出欠の回答は再確認待ちになります</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSave} className="flex flex-col gap-4">
+          <TimeRangeFields idPrefix="edit-game-time" value={times} onChange={setTimes} />
+          {error && <p className="text-destructive text-sm">{error}</p>}
+          <DialogFooter>
+            <DialogClose render={<Button type="button" variant="outline" />}>キャンセル</DialogClose>
+            <Button type="submit" disabled={saving}>
+              {saving ? '保存中...' : '保存する'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 function AddGuestDialog({ addPlayer, gameId, onAdded }) {
   const [open, setOpen] = useState(false)
@@ -758,6 +828,8 @@ export function GameDetail({ teamId }) {
       ? courtDrag.overId
       : null
   const isLive = game.status === 'in_progress'
+  // 大会に属さない公式戦(大会内の試合は時刻を持たず、時刻は大会全体で設定する)
+  const standaloneOfficial = game.game_type === 'official' && !game.tournament_id
   const recording = game.status !== 'final'
   const selectedPlayer = selectedPlayerId ? gamePlayers.find((p) => p.id === selectedPlayerId) : null
 
@@ -782,10 +854,14 @@ export function GameDetail({ teamId }) {
                 </span>
               )}
             </div>
-            <p className="truncate text-[11px] text-white/60">
-              {formatDate(game.game_date)}
-              {game.location ? ` ・ ${game.location}` : ''}
-            </p>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <p className="truncate text-[11px] text-white/60">
+                {formatDate(game.game_date)}
+                {standaloneOfficial && (game.start_time || game.end_time) ? ` ${formatEventTime(game)}` : ''}
+                {game.location ? ` ・ ${game.location}` : ''}
+              </p>
+              {standaloneOfficial && <EditGameTimeDialog game={game} updateGame={updateGame} onSaved={refreshGames} />}
+            </div>
           </div>
           <span
             className={cn(

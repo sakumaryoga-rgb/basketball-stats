@@ -2,7 +2,7 @@
 -- SQL Editorは最後の文の結果だけを表示するため、1つのSELECTで1行にまとめて返す
 --
 -- 期待値:
---   has_041 = true、already_043 = false
+--   has_041 = true、already_043 = false、note_switch_exists = false
 --   attendance_*: 出欠の件数(種類ごと。043 で変わらないこと)、attendance_md5: 出欠の全列のハッシュ(043 の直後も同じであること)
 --   shares_by_scope: 共有リンクの数(範囲ごと。043 で変わらないこと)
 --   share_links_stopped: 緊急停止中か(043 で変えない。停止中なら 043 の新しい関数にも実行権限を付けない)
@@ -10,6 +10,7 @@
 select
   exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'tournament_id') as has_041,
   exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'event_attendance' and column_name = 'note') as already_043,
+  to_regclass('app_private.attendance_note_switch') is not null                                 as note_switch_exists,
   (select count(*) from public.event_attendance where event_kind = 'practice')                     as attendance_practice,
   (select count(*) from public.event_attendance where event_kind = 'official')                     as attendance_official,
   (select count(*) from public.event_attendance where event_kind = 'tournament')                   as attendance_tournament,

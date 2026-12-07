@@ -8,25 +8,35 @@ Migration 043(出欠のメモ)緊急対応手順(データを保持する)
 
 0. 状況の確認(読み取りのみ)
    supabase/checks/043_applied_status.sql
-     applied_043 = true / share_links_stopped(共有リンクの緊急停止中か)/ notes_stopped(メモの保存の停止中か)
+     applied_043 = true / share_links_stopped(共有リンクの緊急停止中か)/ notes_stopped(メモの保存の停止中か)/
+     share_notes_active(共有リンクからメモを保存できるか)
+   共有リンクの停止・再開と、メモの保存の停止・再開は、それぞれ別の状態として管理する。
+     ・共有リンク: 共有用の関数の実行権限(039 と同じ方式)
+     ・メモの保存: app_private.attendance_note_switch.saving_enabled(043 で追加。1行だけの設定)
+   片方の再開SQLは、もう片方の停止状態を解除しない。
    supabase/checks/043_permissions_check.sql
      note_column_acl・share_acl で、メモ・共有リンクの関数の権限を確かめる
 
 1. メモの保存だけを止める(出欠の回答・表示はそのまま)
    supabase/ops/043_disable_notes.sql
-     ・アプリからのメモの登録・変更・削除を止める(event_attendance の挿入・更新の権限を note 以外の列に絞る)
-     ・共有リンクからのメモの保存を止める(save_shared_attendance_note の実行権限を外す)
+     ・メモの保存の停止・再開の設定を「停止」にする。トリガーが、アプリ・共有リンク・旧クライアントのどの経路からの
+       メモの登録・変更・削除も拒否する
+     ・念のため、アプリの event_attendance の挿入・更新の権限を note 以外の列に絞り、共有リンクのメモの保存の実行権限を外す
+     ・共有画面にはメモの欄を出さない(get_shared_schedule の share.notes = false)
      ・出欠の回答の保存、登録済みのメモの表示、共有リンクの閲覧・回答・参加可能時間の入力は続けて使える
      ・アプリでメモだけを変えて提出すると「保存できませんでした」と表示され、入力内容は画面に残る(回答の保存は成功する)
    再開: supabase/ops/043_enable_notes.sql
+     ・共有リンクの停止は解除しない。共有リンクが停止中なら、アプリからのメモの保存だけが再開する
 
 2. 共有リンク全体を止める(閲覧・回答・メモの保存・リンクの発行をすべて止める)
    supabase/ops/043_disable_share_links.sql(043 の適用後はこちらを使う。7つの関数の実行権限を外す)
      ・039_disable_share_links.sql を実行した場合も、メモの保存(save_shared_attendance_note)は関数の中で
        出欠の保存の実行権限を確かめるため、保存されない(status = unavailable)
    再開: supabase/ops/043_enable_share_links.sql
-     ※ 手順 1 でメモの保存を止めている場合、共有リンクの再開でメモの保存(共有リンク分)の実行権限も戻る。
-       メモを止めたままにするときは、再開の後に 043_disable_notes.sql をもう一度実行する
+     ・手順 1 でメモの保存を止めている場合、共有リンクを再開してもメモの保存は止まったまま
+       (メモの保存の実行権限を戻さず、設定にも触れない)。メモの保存は 043_enable_notes.sql でだけ再開する
+     ・039_enable_share_links.sql で再開した場合は、共有リンクのメモの保存の実行権限は戻らない(止まったまま。安全側)。
+       043 の適用後は 043_enable_share_links.sql を使う
 
 3. アプリの切り戻し(DBはそのまま)
    ・Vercel で 1つ前のデプロイに戻す。043 の前のアプリは note を送らない・読まないため、そのまま動く

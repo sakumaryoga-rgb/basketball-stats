@@ -14,6 +14,7 @@
 --   ・app_private.event_attendance_validate / public.get_shared_schedule は 041 の定義に戻す(シグネチャ・実行権限は同じ。
 --     共有リンクの緊急停止中の状態も変わらない)
 --   ・public.save_shared_attendance_note は削除する
+--   ・メモの保存の停止・再開の設定(app_private.attendance_note_switch・attendance_note_saving_enabled)は削除する
 --   ・メモの保存の停止(043_disable_notes.sql)で付けた列単位の権限が残っていれば、041 と同じテーブル単位の権限に戻す
 -- ロック: 出欠のテーブルだけを最初に取得する(043 の適用SQLと同じ)。5秒以内に取れなければ中断する(何も変更されない)
 -- 全体を1つのトランザクションで実行する。再適用は 043_attendance_notes.sql をそのまま実行する
@@ -166,6 +167,10 @@ begin
   return v_result;
 end;
 $$;
+
+-- メモの保存の停止・再開の設定(043 で追加)を削除する(関数を 041 の定義に戻した後。041 の関数はこれらを使わない)
+drop function if exists app_private.attendance_note_saving_enabled();
+drop table if exists app_private.attendance_note_switch;
 
 notify pgrst, 'reload schema';
 
