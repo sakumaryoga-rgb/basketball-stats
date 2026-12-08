@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { CalendarDays, ChevronRight, Flame, Plus, Snowflake, Timer, Trash2, Trophy } from 'lucide-react'
-import { useTournaments } from '@/hooks/useTournaments'
+import { useTournamentScheduleAvailable, useTournaments } from '@/hooks/useTournaments'
 import { useGames } from '@/hooks/useGames'
 import { useTeamScoresByGame } from '@/hooks/useTeamScoresByGame'
 import { summarizeRecord, streakLabel } from '@/lib/record'
@@ -14,6 +14,8 @@ import { ResultDots } from '@/components/fun/ResultDots'
 import { DateTile } from '@/components/fun/DateTile'
 import { Glow } from '@/components/fun/Glow'
 import { GameSetupSheet, PeriodSystemPicker, SetupField, SetupSection } from '@/components/fun/GameSetupSheet'
+import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
+import { validateTimes } from '@/lib/schedule'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -121,6 +123,9 @@ function SeasonHero({ record, tournamentCount, avgFor, avgAgainst, periodSystem,
 // 大会内で試合を追加するたびに同じ内容を入力する手間を省く
 export function Tournaments({ teamId }) {
   const { tournaments, loading: tournamentsLoading, createTournament, deleteTournament } = useTournaments(teamId)
+  // 大会の開始・終了時刻(任意。migration 041 の適用後だけ入力できる)
+  const timesAvailable = useTournamentScheduleAvailable()
+  const [times, setTimes] = useState({ start: '', end: '' })
   // シーズン成績・大会ごとの勝敗を出すため、大会に属する公式戦をまとめて取得する
   const { games: officialGames } = useGames(teamId, 'official')
   const scoresByGameId = useTeamScoresByGame(officialGames.map((g) => g.id))
@@ -165,12 +170,18 @@ export function Tournaments({ teamId }) {
 
   async function handleCreate(e) {
     e.preventDefault()
+    const timeError = timesAvailable ? validateTimes(times.start, times.end) : ''
+    if (timeError) {
+      setError(timeError)
+      return
+    }
     setSaving(true)
     setError('')
     try {
-      await createTournament({ name, gameDate, location, periodSystem })
+      await createTournament({ name, gameDate, location, periodSystem, ...(timesAvailable ? { startTime: times.start, endTime: times.end } : {}) })
       setName('')
       setGameDate(todayStr())
+      setTimes({ start: '', end: '' })
       setLocation('')
       setPeriodSystem('2q')
       setOpen(false)
@@ -225,6 +236,7 @@ export function Tournaments({ teamId }) {
             <SetupField id="tournament-date" label="日程">
               <Input id="tournament-date" type="date" required value={gameDate} onChange={(e) => setGameDate(e.target.value)} className="h-11 rounded-xl text-base" />
             </SetupField>
+            {timesAvailable && <TimeRangeFields idPrefix="tournament" value={times} onChange={setTimes} />}
             <SetupField id="tournament-location" label="会場">
               <Input id="tournament-location" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="任意" className="h-11 rounded-xl text-base" />
             </SetupField>

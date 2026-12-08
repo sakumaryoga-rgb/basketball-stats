@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { ChevronLeft, Pencil } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
@@ -279,7 +280,7 @@ export function PlayerDetail({ teamId }) {
   }, [periodGames])
 
   if (!player) {
-    return <p className="text-sm text-muted-foreground py-8 text-center">読み込み中...</p>
+    return <LoadingState />
   }
 
   return (
@@ -394,7 +395,7 @@ export function PlayerDetail({ teamId }) {
 
           <div className="flex flex-col gap-2">
             <p className="text-sm font-medium">直近5試合</p>
-            <div className="overflow-x-auto -mx-4 px-4">
+            <div className="overflow-x-auto overscroll-x-contain -mx-4 px-4">
               <table className="w-full text-sm min-w-max">
                 <thead>
                   <tr className="text-xs text-muted-foreground border-b">
@@ -518,7 +519,7 @@ export function PlayerDetail({ teamId }) {
             {practiceSourceMode !== 'shooting' && practiceStats.practiceGames.length > 0 && (
               <div className="flex flex-col gap-2">
                 <p className="text-sm font-medium">スクリメージ (直近5試合)</p>
-                <div className="overflow-x-auto -mx-4 px-4">
+                <div className="overflow-x-auto overscroll-x-contain -mx-4 px-4">
                   <table className="w-full text-sm min-w-max">
                     <thead>
                       <tr className="text-xs text-muted-foreground border-b">

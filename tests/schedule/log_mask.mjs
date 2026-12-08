@@ -18,10 +18,10 @@ check('パス: 「?」以降・「#」以降を含めない', normalizeLogPath(`
 check('パス: スケジュール共有リンク(/s#トークン)は /s だけになる', normalizeLogPath(`/s#${SHARE}`) === '/s')
 check('パス: 画面の種別は残す(試合・練習予定・選手・スコアシートのIDは伏せる)',
   normalizeLogPath('/games/0b6f7c2e-1111-2222-3333-444455556666') === '/games/:id' &&
-  normalizeLogPath('/practice/sessions/0b6f7c2e-1111-2222-3333-444455556666') === '/practice/sessions/:param' &&
+  normalizeLogPath('/practice/sessions/0b6f7c2e-1111-2222-3333-444455556666') === '/practice/sessions/:id' &&
   normalizeLogPath('/scoresheet/0b6f7c2e-1111-2222-3333-444455556666') === '/scoresheet/:gameId' &&
   normalizeLogPath('/games/t/0b6f7c2e-1111-2222-3333-444455556666') === '/games/t/:tournamentId' &&
-  normalizeLogPath('/practice') === '/practice')
+  normalizeLogPath('/practice/schedule') === '/practice/schedule')
 check('パス: 一覧にない画面は英小文字の語だけ残し、ID・トークンらしき部分を伏せる', normalizeLogPath(`/unknown/${INVITE}/Abc123`) === '/unknown/:param/:param', normalizeLogPath(`/unknown/${INVITE}/Abc123`))
 check('パス: 200文字以内(DBの制約)', normalizeLogPath('/' + 'a'.repeat(20) + '/x'.repeat(200)).length <= 200)
 

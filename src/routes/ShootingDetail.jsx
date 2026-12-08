@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { useParams, useNavigate, useLocation } from 'react-router-dom'
 import { ChevronLeft, Trash2, Check, Pencil, UserPlus } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
@@ -190,6 +191,8 @@ export function ShootingDetail({ teamId }) {
   }
 
   const session = games.find((g) => g.id === id)
+  // 戻る先: そのシューティングの練習(親)の画面(練習が未設定のときはPRACTICE)
+  const backPath = session?.practice_session_id ? `/practice/sessions/${session.practice_session_id}` : '/practice'
 
   const playerEntries = useMemo(
     () => entries.filter((e) => e.player_id === selectedPlayerId),
@@ -224,7 +227,7 @@ export function ShootingDetail({ teamId }) {
   )
 
   if (!session) {
-    return <p className="text-sm text-muted-foreground py-8 text-center">読み込み中...</p>
+    return <LoadingState />
   }
 
   // 完了済みで、まだ「記録を修正する」を押していない間は読み取り専用にする
@@ -264,7 +267,7 @@ export function ShootingDetail({ teamId }) {
 
   async function handleConfirmDelete() {
     await deleteGame(session.id)
-    navigate('/practice')
+    navigate(backPath)
   }
 
   async function handleCompleteWorkout() {
@@ -281,15 +284,15 @@ export function ShootingDetail({ teamId }) {
     setShowCompleteAnimation(true)
     // ポップアップのアニメーションを少し見せてから遷移する
     setTimeout(() => {
-      navigate('/practice', { state: { flashMessage: 'ワークアウトの内容を記録しました。' } })
+      navigate(backPath, { state: { flashMessage: 'ワークアウトの内容を記録しました。' } })
     }, 1200)
   }
 
   return (
     <div className="flex flex-col gap-4">
-      <button onClick={() => navigate('/practice')} className="flex min-h-9 items-center gap-1 self-start text-sm text-muted-foreground">
+      <button onClick={() => navigate(backPath)} className="flex min-h-9 items-center gap-1 self-start text-sm text-muted-foreground">
         <ChevronLeft className="size-4" />
-        PRACTICE一覧
+        {session.practice_session_id ? '練習' : 'PRACTICE一覧'}
       </button>
 
       <section className="relative overflow-hidden rounded-3xl bg-secondary p-4 text-secondary-foreground shadow-lg">

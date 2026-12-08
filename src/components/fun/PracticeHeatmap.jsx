@@ -2,6 +2,9 @@ import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, Flame } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { parseLocalDate, toDateStr } from '@/lib/dates'
+import { useAvailability } from '@/hooks/useAvailability'
+import { hourCounts, maxConcurrent, tournamentsByDate } from '@/lib/schedule'
+import { sessionHeld } from '@/lib/practiceSessions'
 
 // 日本のカレンダーアプリと同じ日曜始まりにする(見慣れた並びと揃えるため)
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
@@ -12,23 +15,59 @@ function sundayOf(d) {
   return s
 }
 
-// 練習(スクリメージ+シューティング)を、実際の月間カレンダーに日付入りで並べるヒーローカード。
-// 以前は「今日から遡る6週間」を日付なしで並べていたため、見出しの「今月」や
-// 実際のカレンダーと対応が取れず分かりにくかった。体育館の床(ウッド)をイメージした背景
-export function PracticeHeatmap({ sessions }) {
-  // 表示中の月(0 = 今月、-1 = 先月 ...)。未来の月には進めない
+// 練習(親)と公式戦を、実際の月間カレンダーに日付入りで並べるヒーローカード。体育館の床(ウッド)をイメージした背景。
+// 日付の表示:
+//   練習 = 記録のある練習(スクリメージ・シューティングのどれかに記録がある)。塗りつぶし
+//   大会・公式戦 = その日に大会がある(大会の日程・大会の公式戦の開催日。試合がまだない大会も含む。同じ大会は1つ)。金色の点
+//   予定 = まだ記録のない練習・公式戦(今後の予定や、予定として作っただけのもの)。点線の枠(練習の塗りつぶし・公式戦の点と併用)
+//   今日 = 枠線(ほかの表示と併用)
+// 各日付の人数バッジ:
+//   練習・公式戦がある日 = 表示しない(出欠の回答者・参加人数はカレンダーに出さない。練習の参加状況は練習(親)の画面で確認する)
+//   練習予定がない今日以降の日 = 参加可能日時から求めた「同じ時間帯に参加できる最大人数」(時間帯の違う人を足し合わせない)
+// availabilityBackend: 参加可能人数を表示するときのデータ取得先('supabase' | 'demo')。
+// 有料機能を利用できないチームでは null を渡し、人数は表示しない(カレンダー自体は無料)
+// sessions: 練習(親)の一覧(usePracticeSessions)。heldIds: 記録のあるスクリメージ・シューティングのID(useHeldSessions)
+export function PracticeHeatmap({ sessions, officialGames = [], tournaments = [], heldIds, teamId, roster = [], onDayClick, availabilityBackend = null }) {
+  // 表示中の月(0 = 今月、-1 = 先月、1 = 来月 ...)。練習の予定を立てるため未来の月にも進める
   const [monthOffset, setMonthOffset] = useState(0)
+  const monthFirst = new Date(new Date().getFullYear(), new Date().getMonth() + monthOffset, 1)
+  const monthFrom = toDateStr(monthFirst)
+  const monthTo = toDateStr(new Date(monthFirst.getFullYear(), monthFirst.getMonth() + 1, 0))
+  const { byDate: availabilityByDate } = useAvailability(availabilityBackend, teamId, monthFrom, monthTo, roster)
+  // 日付ごとの { max: 同じ時間帯に参加できる最大人数, entered: その日を入力済みの人数 }。
+  // max=0でも、入力済みの人がいれば「全員参加不可」(0人)、誰もいなければ「未入力」として区別する
+  const maxByDate = useMemo(() => {
+    const ids = roster.map((p) => p.id)
+    const idSet = new Set(ids)
+    const map = new Map()
+    for (const [date, masks] of availabilityByDate) {
+      const entered = [...masks.keys()].filter((id) => idSet.has(id)).length
+      map.set(date, { max: maxConcurrent(hourCounts(masks, ids)).max, entered })
+    }
+    return map
+  }, [availabilityByDate, roster])
+  const rosterSize = roster.length
+  const todayKey = toDateStr(new Date())
 
   const { year, month, weeks, monthCount, weekStreak, total } = useMemo(() => {
     const now = new Date()
     const nowStr = toDateStr(now)
+    // 練習回数・WEEK STREAKは、記録のある練習(親)の数(予定として作っただけの練習は数えない)
+    const held = sessions.filter((s) => sessionHeld(s, heldIds))
     const byDate = new Map()
+    const entryOf = (date) => byDate.get(date) ?? byDate.set(date, { practice: 0, official: 0, planned: 0 }).get(date)
     for (const s of sessions) {
-      if (!s.game_date) continue
-      const entry = byDate.get(s.game_date) ?? { shooting: 0, scrimmage: 0 }
-      if (s.game_type === 'shooting') entry.shooting++
-      else entry.scrimmage++
-      byDate.set(s.game_date, entry)
+      const entry = entryOf(s.session_date)
+      if (sessionHeld(s, heldIds)) entry.practice++
+      else entry.planned++
+    }
+    // 大会(大会の日程と、その大会の公式戦の開催日)。同じ日の同じ大会は1件。まだ記録のない(予定の)試合がある、または試合がまだない大会は「予定」
+    for (const [date, day] of tournamentsByDate(tournaments, officialGames)) {
+      const entry = entryOf(date)
+      for (const { games } of day.values()) {
+        entry.official++
+        if (games.length === 0 || games.some((g) => g.status === 'scheduled')) entry.planned++
+      }
     }
 
     const first = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1)
@@ -45,8 +84,9 @@ export function PracticeHeatmap({ sessions }) {
         key,
         day,
         weekday: date.getDay(),
-        shooting: entry?.shooting ?? 0,
-        scrimmage: entry?.scrimmage ?? 0,
+        practice: entry?.practice ?? 0,
+        official: entry?.official ?? 0,
+        planned: entry?.planned ?? 0,
         isToday: key === nowStr,
         isFuture: key > nowStr,
       })
@@ -56,12 +96,10 @@ export function PracticeHeatmap({ sessions }) {
     for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7))
 
     const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`
-    const monthCount = sessions.filter((s) => s.game_date?.startsWith(monthPrefix)).length
+    const monthCount = held.filter((s) => s.session_date.startsWith(monthPrefix)).length
 
     // 今週から遡って、練習のある週(日〜土)が何週続いているか(今週がまだ0回なら先週から数える)
-    const weekKeys = new Set(
-      sessions.filter((s) => s.game_date).map((s) => toDateStr(sundayOf(parseLocalDate(s.game_date))))
-    )
+    const weekKeys = new Set(held.map((s) => toDateStr(sundayOf(parseLocalDate(s.session_date)))))
     const cursor = sundayOf(now)
     if (!weekKeys.has(toDateStr(cursor))) cursor.setDate(cursor.getDate() - 7)
     let weekStreak = 0
@@ -69,8 +107,8 @@ export function PracticeHeatmap({ sessions }) {
       weekStreak++
       cursor.setDate(cursor.getDate() - 7)
     }
-    return { year, month, weeks, monthCount, weekStreak, total: sessions.length }
-  }, [sessions, monthOffset])
+    return { year, month, weeks, monthCount, weekStreak, total: held.length }
+  }, [sessions, officialGames, tournaments, monthOffset, heldIds])
 
   return (
     <div
@@ -114,10 +152,9 @@ export function PracticeHeatmap({ sessions }) {
           </p>
           <button
             type="button"
-            onClick={() => setMonthOffset((m) => Math.min(0, m + 1))}
-            disabled={monthOffset === 0}
+            onClick={() => setMonthOffset((m) => m + 1)}
             aria-label="次の月"
-            className="-m-1.5 flex size-10 items-center justify-center rounded-full hover:bg-white/60 active:scale-90 disabled:opacity-25"
+            className="-m-1.5 flex size-10 items-center justify-center rounded-full hover:bg-white/60 active:scale-90"
           >
             <ChevronRight className="size-4" />
           </button>
@@ -134,46 +171,78 @@ export function PracticeHeatmap({ sessions }) {
             <div key={w} className="grid grid-cols-7 gap-1">
               {cells.map((cell, i) => {
                 if (!cell) return <div key={`empty-${i}`} />
-                const count = cell.shooting + cell.scrimmage
+                const count = cell.practice
+                const hasEvents = count + cell.planned > 0 || cell.official > 0
+                // 参加可能人数は日程を決めるための情報なので、練習予定のない今日以降の日付だけに表示する
+                const avail = !hasEvents && cell.key >= todayKey ? maxByDate.get(cell.key) : null
+                const max = avail?.max ?? 0
+                const allUnavailable = !!avail && avail.entered > 0 && max === 0
+                const ratio = rosterSize ? max / rosterSize : 0
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={cell.key}
-                    title={`${cell.key} シューティング${cell.shooting}回・スクリメージ${cell.scrimmage}回`}
+                    onClick={() => onDayClick?.(cell.key)}
+                    aria-label={`${cell.key} ${cell.practice ? `練習${cell.practice}回・` : ''}${cell.official ? `大会${cell.official}件・` : ''}${cell.planned ? `予定${cell.planned}件・` : ''}${avail ? (allUnavailable ? '入力した全員が参加不可' : `同じ時間帯に参加できる最大${max}人`) : '参加可能日時は未入力'}。タップで予定・参加状況を開く`}
                     className={cn(
-                      'relative flex h-9 flex-col items-center justify-center rounded-md text-xs font-bold tabular-nums leading-none',
+                      'press relative flex h-10 flex-col items-center justify-center rounded-md text-xs font-bold tabular-nums leading-none',
                       count > 0
-                        ? count >= 2
-                          ? 'bg-primary text-primary-foreground'
-                          : 'bg-primary/75 text-primary-foreground'
-                        : cell.isFuture
-                          ? 'opacity-35'
-                          : 'bg-white/70',
-                      count === 0 && cell.weekday === 0 && 'text-red-600',
-                      count === 0 && cell.weekday === 6 && 'text-blue-600',
-                      cell.isToday && 'ring-2 ring-secondary ring-offset-1 ring-offset-white/0'
+                        ? 'bg-primary text-primary-foreground'
+                        : max > 0
+                          ? ratio >= 0.75
+                            ? 'bg-emerald-500 text-white'
+                            : ratio >= 0.5
+                              ? 'bg-emerald-400/60'
+                              : ratio >= 0.25
+                                ? 'bg-emerald-300/50'
+                                : 'bg-emerald-200/50'
+                          : cell.isFuture
+                            ? 'bg-white/30'
+                            : 'bg-white/70',
+                      count === 0 && max === 0 && cell.weekday === 0 && 'text-red-600',
+                      count === 0 && max === 0 && cell.weekday === 6 && 'text-blue-600',
+                      cell.isToday && 'ring-2 ring-secondary ring-offset-1 ring-offset-white/0',
+                      cell.planned > 0 && (count > 0 ? 'outline-2 outline-dashed outline-white/90 -outline-offset-4' : 'outline-2 outline-dashed outline-primary -outline-offset-2')
                     )}
+                    data-practice={count > 0 || undefined}
+                    data-official={cell.official > 0 || undefined}
+                    data-planned={cell.planned > 0 || undefined}
+                    data-today={cell.isToday || undefined}
                   >
                     {cell.day}
-                    {count > 0 && (
-                      <span className="mt-1 flex gap-0.5">
-                        {cell.shooting > 0 && <span className="size-1.5 rounded-full bg-chart-3" />}
-                        {cell.scrimmage > 0 && <span className="size-1.5 rounded-full bg-white" />}
+                    {cell.official > 0 && <span className="mt-1 size-1.5 rounded-full bg-chart-3 ring-1 ring-black/10" />}
+                    {(max > 0 || allUnavailable) && (
+                      <span
+                        className={cn(
+                          'absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 font-heading text-[9px] leading-none ring-1 ring-white/80',
+                          max > 0 ? 'bg-secondary text-secondary-foreground' : 'bg-white text-destructive'
+                        )}
+                      >
+                        {max}
                       </span>
                     )}
-                  </div>
+                  </button>
                 )
               })}
             </div>
           ))}
         </div>
-        <div className="mt-2 flex items-center justify-end gap-3 text-[10px] opacity-75">
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[10px] opacity-75" data-testid="calendar-legend">
           <span className="flex items-center gap-1">
-            <span className="size-2 rounded-full bg-chart-3 ring-1 ring-black/10" />
-            シューティング
+            <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-secondary px-0.5 font-heading text-[9px] text-secondary-foreground">8</span>
+            同じ時間に参加できる最大人数
           </span>
           <span className="flex items-center gap-1">
-            <span className="size-2 rounded-full bg-white ring-1 ring-black/20" />
-            スクリメージ
+            <span className="size-2.5 rounded-sm bg-primary" />
+            練習
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="size-2 rounded-full bg-chart-3 ring-1 ring-black/10" />
+            大会
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="size-2.5 rounded-sm outline-2 outline-dashed outline-primary" />
+            予定
           </span>
           <span className="flex items-center gap-1">
             <span className="size-2.5 rounded-sm ring-2 ring-secondary" />

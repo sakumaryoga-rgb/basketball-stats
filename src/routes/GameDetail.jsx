@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { createPortal } from 'react-dom'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { Undo2, ChevronLeft, Minus, Plus, Play, Pause, UserPlus, Check, Repeat, FileText, Flag, Pencil, Trash2, X } from 'lucide-react'
@@ -44,6 +45,7 @@ import { PlayerIcon } from '@/components/fun/PlayerIcon'
 import { GuestTag, GUEST_COLOR } from '@/components/fun/GuestTag'
 import { CourtLines } from '@/components/fun/CourtLines'
 import { Glow } from '@/components/fun/Glow'
+import { OfficialGameAttendance } from '@/components/schedule/OfficialGameAttendance'
 
 function playerColor(p) {
   return isGuest(p) ? GUEST_COLOR : positionColor(p.position)
@@ -461,7 +463,7 @@ export function GameDetail({ teamId }) {
   const lastEventLabel = lastEvent ? STAT_KEY_LABEL[lastEvent.stat_key] : null
 
   if (!game) {
-    return <p className="text-sm text-muted-foreground py-8 text-center">読み込み中...</p>
+    return <LoadingState />
   }
 
   // 2Q制(前半・後半・1OT)はperiod_systemを持つ公式試合のみ対象。スクリメージ/シューティングは
@@ -740,7 +742,9 @@ export function GameDetail({ teamId }) {
   }
 
   // 公式試合は大会(tournament)配下の試合一覧に、スクリメージはPRACTICE一覧に戻る
-  const listPath = game.game_type === 'official' ? `/games/t/${game.tournament_id}` : '/practice'
+  // スクリメージは、その練習(親)の画面へ戻る(練習が未設定のときはPRACTICEへ)
+  const listPath =
+    game.game_type === 'official' ? `/games/t/${game.tournament_id}` : game.practice_session_id ? `/practice/sessions/${game.practice_session_id}` : '/practice'
 
   async function handleConfirmDelete() {
     await deleteGame(game.id)
@@ -761,7 +765,7 @@ export function GameDetail({ teamId }) {
     <div className="flex flex-col gap-4 max-w-full overflow-x-hidden overscroll-x-none">
       <button onClick={() => navigate(listPath)} className="flex min-h-9 items-center gap-1 self-start text-sm text-muted-foreground">
         <ChevronLeft className="size-4" />
-        {game.game_type === 'official' ? '試合一覧' : 'PRACTICE一覧'}
+        {game.game_type === 'official' ? '試合一覧' : game.practice_session_id ? '練習' : 'PRACTICE一覧'}
       </button>
 
       {/* スコアボード: スコア・クォーター・ゲームクロック・TO/チームファウル・相手の得点・試合の開始/終了 */}
@@ -940,7 +944,7 @@ export function GameDetail({ teamId }) {
           <AlertDialogHeader>
             <AlertDialogTitle>本当に削除しますか?</AlertDialogTitle>
             <AlertDialogDescription>
-              vs {game.opponent_name} の試合記録とスタッツをすべて削除します。元に戻せません。
+              vs {game.opponent_name} の試合記録とスタッツ{game.game_type === 'official' ? '、この試合の出欠の回答' : ''}をすべて削除します。元に戻せません。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1320,6 +1324,9 @@ export function GameDetail({ teamId }) {
           />
         )}
       </section>
+
+      {/* 公式戦の出欠(回答がある場合だけ。記録の操作の邪魔にならないよう下に置く) */}
+      {game.game_type === 'official' && <OfficialGameAttendance teamId={teamId} game={game} players={players} />}
 
       {/* 試合終了・スコアシート・削除(試合中に頻繁には押さないものは下にまとめる) */}
       <section className="flex flex-col gap-2 rounded-3xl border bg-card p-3">

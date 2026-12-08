@@ -201,9 +201,12 @@ export function PullToRefresh({ children, onRefresh, disabled = false }) {
       </div>
       <div
         ref={scrollRef}
-        className={cn('flex-1 min-h-0 overflow-y-auto overscroll-y-none', settleTransition)}
+        className={cn('flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-none', settleTransition)}
         style={{ transform: pull ? `translateY(${pull}px)` : undefined }}
       >
+        {/* 横方向はスクロールさせない(overflow-x-hidden)。overflow-y: auto だけだと横も auto 扱いになり、
+            中身が数px でもはみ出すと、記事などを左右にスワイプしたときにページ全体が横に動いていた。
+            横に動かしたい部品(表・タブ・カルーセル)は、その部品自身に overflow-x-auto overscroll-x-contain を付ける(CLAUDE.md) */}
         {/* 中身が画面に収まる短いタブ(GAMES/PRACTICE/PLAYERS等)では、このコンテナ自体に
             スクロール可能な余白が一切なくなり、overscroll-y-containが機能しなくなる
             (吸収するスクロールが存在しないため)。中身の長さに関わらず常にこのコンテナ

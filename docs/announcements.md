@@ -141,11 +141,13 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 | 文書 | URL | 画面 |
 | --- | --- | --- |
 | 改定後の利用規約(版 2026-12-07) | `/terms/2026-12-07` | `src/routes/TermsRevised.jsx` |
-| 改定後のプライバシーポリシー(版 2026-12-07-2) | `/privacy-policy/2026-12-07-2` | `src/routes/PrivacyPolicyRevised.jsx` |
+| プライバシーポリシー(施行する版 2026-12-07-3) | `/privacy-policy/2026-12-07-3` | `src/routes/PrivacyPolicyRevised.jsx` |
+| 事前にお知らせしたプライバシーポリシー(版 2026-12-07-2。施行しない・URL と本文を維持) | `/privacy-policy/2026-12-07-2` | `src/routes/PrivacyPolicyAnnounced.jsx` |
 
 - 版数・URL・適用開始の日時・ページ先頭の案内文は `src/lib/legalRevised.js` で管理する。
 - これらのページは閲覧専用。現行の版数(`src/lib/legal.js`)、同意の判定・同意の記録には一切関係しない(開いても同意したことにはならない)。
-- 本文は feature/practice-schedule のレビュー済みの文面と同じであることを `tests/announcements/static_checks.mjs` で確認する。改定後の文面を直す場合は、feature/practice-schedule 側とあわせて直す。
+- 本文は `/terms`・`/privacy-policy` と同じであること、公開済みの版(main の版別ページ)を上書きしていないことを `tests/release/static_checks_release.mjs` で確認する
+  (事前周知の時点の確認は `tests/announcements/static_checks_notice.mjs`)。版ごとの文書は上書きしない。文書を実質的に変える場合は新しい版数・新しいURLを作る。
 
 ### アップデートの日時が変わった(延期した)場合
 
@@ -156,4 +158,29 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 ### 正式リリース(feature/practice-schedule の取り込み)後
 
 - `/terms`・`/privacy-policy` が改定後の版になり、再同意の画面で同意を求める(feature/practice-schedule の実装)。
-- 版ごとのURL(`/terms/2026-12-07` など)は、お知らせの記事のリンク先として残す。ページ先頭の案内文(「アップデート実施後から適用」)は、正式リリース後に「適用中」の表現へ変えるか、現行のページへの移動に置き換える(別途判断)。
+- 版ごとのURL(`/terms/2026-12-07` など)は、お知らせの記事のリンク先として残す。ページ先頭の案内は「2026年12月9日施行の版」(施行日は `LEGAL_EFFECTIVE_LABEL`)とし、
+  「アップデート実施後から適用」の案内は出さない(v23.4.0 で変更済み)。
+- お知らせの記事は、本番反映の後に `node scripts/finalize-release-announcement.mjs --done-at <実際に実施した日時>` で実施済みの文面にする
+  (テンプレート: `docs/release/2026-12-08-update.post-release.md`。記事ID・publishedAt は維持、updatedAt は実行時刻。既読は維持される)。
+
+## 共有ボタン・記事ごとの OGP
+
+- 記事の詳細ページの「共有」: Web Share API(非対応はURLのコピー)。共有するURLは常に `https://basketball-stats-mu.vercel.app/announcements/<記事ID>`(`src/lib/announcementShare.js`)。
+- ビルド時に `announcements/<記事ID>/index.html`(記事のタイトル・概要・URL・OGP 画像)を出力する(`vite-plugins/announcements.js`)。
+  Vercel は静的ファイルを rewrite(SPA の index.html)より先に返すため、JavaScript を実行しないクローラー(LINE など)にも記事の OGP が届く。
+  記事ごとの OGP の設定・実装は不要。
+- OGP 画像は、記事のカバー画像(`coverImage`)と同じ場所・同じ名前の JPEG(`cover.webp` → `cover.jpg`。1200×630px)。
+  `node scripts/make-announcement-og.mjs <記事ID>` でカバー画像から作れる(macOS の sips を使う)。ビルド時に
+  `og/announcements/<記事ID>-<内容のハッシュ>.jpg` として出力し、絶対URL(`https://basketball-stats-mu.vercel.app/og/...`)で og:image に設定する
+  (画像を差し替えるとURLが変わるので、LINE などのキャッシュに古い画像が残らない)。`/og/` は X-Robots-Tag の対象外(vercel.json)。
+- JPEG が無い記事・カバー画像が無い記事は、アプリ共通の OGP 画像のまま(JPEG が無いときはビルド時に警告する)。
+- チーム招待リンク(`/t/<トークン>`)は `invite.html`(招待用の OGP)のままで、記事の OGP とは別。
+- 共有したURLのプレビューが古いままのときは、まず `curl -s <記事のURL> | grep og:` でアプリが返す OGP を確認する。
+  正しい値が返っていれば外部サービス側のキャッシュ(LINE は URL ごとに一定期間キャッシュする)。
+
+## いいね(後続リリース。v23.4.0 では無効)
+
+- 実装と Migration 046 はあるが、`src/lib/featureFlags.js` の `ANNOUNCEMENT_LIKES_ENABLED` が既定で無効(Vercel の本番・Preview のビルドでは環境変数を設定しない)。
+  無効の間は、ハートを表示せず、いいねの RPC を呼ばない。ローカルのテスト(`tests/announcements/likes_share_e2e.mjs`)だけ `VITE_ANNOUNCEMENT_LIKES=enabled` でビルドする。
+- 有効にする前に必要なこと: プライバシーポリシーの改定(新しい版)・周知、046 の本番適用、同意の確認(後続リリースの設計を参照)。
+  記事を公開するときは `supabase/ops/046_register_announcement.sql` で記事を登録する。

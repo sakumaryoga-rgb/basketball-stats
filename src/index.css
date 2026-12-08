@@ -24,8 +24,15 @@ body {
   height: 100%;
   /* コンテンツが1px未満でも横にはみ出すと、iOS Safariでは縦スクロール中に画面全体が
      左右にゴムのように弾む(rubber-band)ことがあり、記録画面の不安定さの原因になりうる。
-     このアプリは意図的な横スクロールを一切使わないため、常に横方向の弾みを止めておく */
+     ページ全体は横に動かさない(横に動かす部品は、その部品の中だけでスクロールする。CLAUDE.md の「横方向のスクロール」)。
+     overscroll-behavior-x: none はここには付けない(Chrome などの戻る/進むのスワイプ操作が効かなくなるため) */
   overflow-x: hidden;
+}
+
+/* 長いURL・英数字の連続など、1語で行の幅を超える文字列は折り返す(はみ出しの防止)。
+   break-word は、はみ出すときだけ折り返し、表の列の最小幅の計算には影響しない(スタッツの数字などは折り返さない) */
+body {
+  overflow-wrap: break-word;
 }
 
 /* 起動直後、appHeight.jsが意図的な1pxスクロール(下記)を揺さぶって正しい高さを
@@ -188,6 +195,21 @@ html.app-height-locked {
   }
   body {
     @apply bg-background text-foreground;
+  }
+  /* iOS Safariは、ダブルタップでの拡大を判定するため、短い間隔で近い位置(約45pt以内)を2回タップすると
+     2回目を「1回目と同じ場所のダブルタップ」として扱い、2回目のclickを1回目にタップした要素へ送ることがある
+     (スケジュールの2時間ブロックで、隣のブロックの近い側を続けて押すと、最初のブロックが解除されていた)。
+     押せる要素ではダブルタップでの拡大を無効にし、1回ごとのタップを、その位置の要素のclickとして扱わせる。
+     スクロール・ピンチでの拡大はそのまま使える */
+  button,
+  a,
+  label,
+  summary,
+  select,
+  input,
+  textarea,
+  [role='button'] {
+    touch-action: manipulation;
   }
   html {
     @apply font-sans;

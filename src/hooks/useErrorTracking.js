@@ -7,6 +7,7 @@ import { isPreviewDeployment } from '@/lib/deployEnv'
 // window.onerror/onunhandledrejectionへの直接代入は既存のハンドラを上書きしてしまうため、
 // addEventListener/removeEventListenerを使う。個人情報・秘密情報は保存しない
 // (message/stack/pathのみ。message/stack は sanitizeErrorText で伏せ、path は画面の種別だけにする(招待URLのトークンを残さない))。
+// Preview は本番DBにつながるため記録しない(ブラウザのコンソールには従来どおり表示される)。
 export function useErrorTracking(userId) {
   const userIdRef = useRef(userId)
 
@@ -24,7 +25,6 @@ export function useErrorTracking(userId) {
         message: sanitizeMessage(message),
         stack: sanitizeStack(stack),
       }
-      // Preview は本番DBにつながるため記録しない(確認はブラウザのコンソールで行う)
       if (isPreviewDeployment()) {
         console.debug('[preview] client_errors は記録しません', row.path, row.message)
         return

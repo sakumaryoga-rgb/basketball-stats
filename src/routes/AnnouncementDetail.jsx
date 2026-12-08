@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowUpRight, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import { ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { getAnnouncement, loadAnnouncementBody } from '@/lib/announcements'
 import { markAnnouncementRead, useNow } from '@/lib/announcementReadState'
 import { AnnouncementBody } from '@/components/announcements/AnnouncementBody'
 import { AnnouncementMetaLine } from '@/components/announcements/AnnouncementMeta'
+import { AnnouncementActions } from '@/components/announcements/AnnouncementActions'
+import { AnnouncementShareFeedback, AnnouncementShareIconButton } from '@/components/announcements/AnnouncementShareControls'
+import { useAnnouncementShare } from '@/components/announcements/useAnnouncementShare'
 
 function BackToList() {
   return (
@@ -42,30 +46,44 @@ export function AnnouncementDetail() {
     if (loaded) markAnnouncementRead(aid)
   }, [loaded, aid])
 
-  if (!announcement) {
-    return (
-      <div className="flex flex-col gap-5">
-        <BackToList />
-        <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-12 text-center">
-          <p className="font-medium">お知らせが見つかりません</p>
-          <p className="text-sm leading-relaxed text-muted-foreground">URL が正しくないか、掲載が終了した可能性があります。</p>
-          <Link to="/announcements" className="mt-1 text-sm font-medium text-primary">
-            お知らせ一覧へ
-          </Link>
-        </div>
-      </div>
-    )
-  }
+  if (!announcement) return <AnnouncementNotFound />
+  return <AnnouncementArticle announcement={announcement} state={state} loaded={loaded} onRetry={() => setAttempt((n) => n + 1)} />
+}
 
+function AnnouncementNotFound() {
+  return (
+    <div className="flex flex-col gap-5">
+      <BackToList />
+      <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-12 text-center">
+        <p className="font-medium">お知らせが見つかりません</p>
+        <p className="text-sm leading-relaxed text-muted-foreground">URL が正しくないか、掲載が終了した可能性があります。</p>
+        <Link to="/announcements" className="mt-1 text-sm font-medium text-primary">
+          お知らせ一覧へ
+        </Link>
+      </div>
+    </div>
+  )
+}
+
+// 記事の本体。共有の処理・案内(useAnnouncementShare)は、右上の共有アイコンと記事の下の「共有」ボタンで1つを共有する
+function AnnouncementArticle({ announcement, state, loaded, onRetry }) {
+  const feedback = useAnnouncementShare(announcement)
   const failed = state.id === announcement.id && state.error
 
   return (
     <article className="flex flex-col gap-5 pb-6">
       <BackToList />
 
-      <header className="flex flex-col gap-3">
-        <AnnouncementMetaLine announcement={announcement} showUpdated />
-        <h1 className="text-[1.5rem] font-bold leading-[1.45] tracking-tight text-balance">{announcement.title}</h1>
+      <header className="flex flex-col gap-2">
+        {/* 共有アイコンはタイトルと同じ並びの右端に置く(重ねて配置しない。タイトルは残りの幅で折り返す) */}
+        <div className="flex items-start gap-2">
+          <div className="flex min-w-0 flex-1 flex-col gap-3">
+            <AnnouncementMetaLine announcement={announcement} showUpdated />
+            <h1 className="text-[1.5rem] font-bold leading-[1.45] tracking-tight text-balance break-words">{announcement.title}</h1>
+          </div>
+          <AnnouncementShareIconButton feedback={feedback} className="-mt-2.5" />
+        </div>
+        <AnnouncementShareFeedback feedback={feedback} source="header" testId="announcement-share-header-message" />
       </header>
 
       {announcement.coverImage && (
@@ -85,16 +103,17 @@ export function AnnouncementDetail() {
         ) : failed ? (
           <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted-foreground">
             <p>本文を読み込めませんでした。通信状況をご確認ください。</p>
-            <button type="button" onClick={() => setAttempt((n) => n + 1)} className="font-medium text-primary">
+            <button type="button" onClick={onRetry} className="font-medium text-primary">
               再読み込み
             </button>
           </div>
         ) : (
-          <div className="flex justify-center py-10">
-            <Loader2 className="size-5 animate-spin text-muted-foreground" />
-          </div>
+          <LoadingState />
         )}
       </div>
+
+      {/* いいね・共有(本文を表示できてから) */}
+      {loaded && <AnnouncementActions announcement={announcement} feedback={feedback} />}
 
       {loaded && announcement.links.length > 0 && (
         <section className="flex flex-col gap-2 border-t pt-5">

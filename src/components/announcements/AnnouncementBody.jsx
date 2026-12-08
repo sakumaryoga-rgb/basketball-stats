@@ -48,12 +48,12 @@ function makeComponents(images) {
     blockquote: ({ children }) => <blockquote className="my-5 border-l-2 border-primary/40 pl-4 text-muted-foreground [&>p]:my-2">{children}</blockquote>,
     hr: () => <hr className="my-8 border-border" />,
     code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.875em]">{children}</code>,
-    pre: ({ children }) => <pre className="my-5 overflow-x-auto rounded-lg bg-muted p-3 text-sm leading-relaxed [&_code]:bg-transparent [&_code]:p-0">{children}</pre>,
+    pre: ({ children }) => <pre className="my-5 overflow-x-auto overscroll-x-contain rounded-lg bg-muted p-3 text-sm leading-relaxed [&_code]:bg-transparent [&_code]:p-0">{children}</pre>,
     table: ({ children }) => (
       // スマートフォンでもページが横にはみ出さないよう、表の幅は本文の幅に収め、セルの中で折り返す。
       // 3列の表(新旧の比較表など)は列の幅を 1/4・1/4・1/2 に固定し、説明の長い列が細くならないようにする。
       // それ以外の表は内容に合わせた列の幅のままで、列が非常に多い表だけ表の枠の中で横にスクロールする
-      <div className="my-5 max-w-full overflow-x-auto rounded-lg border">
+      <div className="my-5 max-w-full overflow-x-auto overscroll-x-contain rounded-lg border">
         <table className="w-full border-collapse text-[13px] leading-relaxed sm:text-sm [&:has(th:nth-child(3):last-child)]:table-fixed [&:has(th:nth-child(3):last-child)_th:nth-child(-n+2)]:w-1/4">
           {children}
         </table>

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeftRight, ChevronDown, LogOut, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
+import { ArrowLeftRight, ChevronDown, ChevronRight, Crown, LogOut, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
+import { discardOutboxForTeam } from '@/lib/availabilityOutbox'
+import { forgetLinksForTeam } from '@/lib/scheduleShare'
 import { usePlayers } from '@/hooks/usePlayers'
 import { teamRoster } from '@/lib/roster'
 import { useGames } from '@/hooks/useGames'
@@ -17,6 +19,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { HotZoneSection } from '@/components/HotZoneSection'
+import { useProPlan } from '@/hooks/useProPlan'
+import { useProRequest } from '@/hooks/useProRequest'
 import {
   Dialog,
   DialogTrigger,
@@ -53,6 +57,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [deleteBlocked, setDeleteBlocked] = useState('')
 
   function handleOpenChange(next) {
     if (next) {
@@ -96,6 +101,24 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
 
   async function handleDeleteTeam() {
     setDeleting(true)
+    setDeleteBlocked('')
+    // 終了していない有料契約・申し込み手続き中のチームは削除できない(DBのトリガーでも拒否される)。
+    // 画面を移動する前に確認し、理由を表示する。利用状況の関数がまだ無い環境(有料機能の導入前)では従来どおり進める
+    const { data: features, error: entitlementError } = await supabase.rpc('get_team_entitlements', { p_team_id: team.id })
+    if (!entitlementError) {
+      const live = (features ?? []).find(
+        (f) => ['incomplete', 'trialing', 'active', 'past_due', 'unpaid', 'paused'].includes(f.subscription_status) || f.checkout_pending
+      )
+      if (live) {
+        setDeleting(false)
+        setDeleteBlocked(
+          live.checkout_pending
+            ? '有料機能の申し込み手続き中のため、このチームは削除できません。しばらくしてからお試しください'
+            : `有料機能「${live.name}」の契約が終了していないため、このチームは削除できません。契約者が解約し、利用期間が終わってから削除してください`
+        )
+        return
+      }
+    }
     // 削除によりactiveTeamが一時的にnullになる前に、まずURLから共有URLのトークンを外しておく。
     // そうしないと、キャッチオールのリダイレクトがトークン付きのまま/onboardingへ遷移させてしまい、
     // (このチーム自体は消えているため実害はないが)不要な「このリンクは無効です」表示が出てしまう。
@@ -104,8 +127,10 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
     setDeleting(false)
     if (deleteError) {
       console.error('チームの削除に失敗しました', deleteError)
+      navigate('/team', { replace: true })
       return
     }
+    forgetLinksForTeam(team.id)
     setConfirmDelete(false)
     setOpen(false)
     await onTeamUpdated()
@@ -169,6 +194,7 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
             <AlertDialogDescription>
               「{team.name}」を削除します。選手・試合・スタッツの記録もすべて削除され、元に戻せません。
             </AlertDialogDescription>
+            {deleteBlocked && <p className="text-sm font-medium text-destructive">{deleteBlocked}</p>}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" />}>キャンセル</AlertDialogClose>
@@ -179,6 +205,49 @@ function EditTeamDialog({ team, onTeamUpdated, children }) {
         </AlertDialogContent>
       </AlertDialog>
     </Dialog>
+  )
+}
+
+// プロ版(既存の有料機能「スケジュール調整・出欠管理」の利用権限)。チームのメンバー全員が見られる。
+// 利用できないチームは「プロ版にアップグレードする」(練習・大会の参加状況と同じ共通のアップグレード画面 /pro へ)。
+// 利用中のチームは利用中であることだけを表示し、契約を促す表示は出さない(無料開放中のチームを含む)
+function PaidFeaturesSection({ teamId }) {
+  const pro = useProPlan(teamId)
+  const request = useProRequest(teamId, pro.backend) // 開放リクエスト済みか(/pro と共通。DBから取得)
+  if (!pro.loaded) return null
+  const f = pro.feature
+  const until = f?.access_until ? new Date(f.access_until) : null
+  const date = until ? `${until.getMonth() + 1}月${until.getDate()}日` : ''
+  const status = !pro.active
+    ? null
+    : f.source === 'developer'
+      ? '開発者チーム(無料開放)'
+      : f.source === 'complimentary'
+        ? `無料開放中${date ? `(${date}まで)` : ''}`
+        : f.cancel_at_period_end
+          ? `解約予定(${date}まで利用可)`
+          : '契約中'
+  return (
+    <section className="flex flex-col gap-2">
+      <SectionLabel>PRO</SectionLabel>
+      <Link to="/pro" className="press flex items-center gap-3 rounded-2xl border bg-card px-3 py-3 hover:bg-muted/40" data-testid="team-pro-link">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground">
+          <Crown className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-bold">{pro.active ? 'プロ版' : 'プロ版にアップグレードする'}</span>
+          <span className="block text-xs text-muted-foreground">
+            {pro.active ? `利用中・${status}` : request.status === 'requested' ? '開放をリクエスト済みです(COMING SOON)' : '練習・大会の参加状況などを利用できます(COMING SOON)'}
+          </span>
+        </span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+      </Link>
+      {f?.source === 'subscription' && (
+        <Link to="/billing" className="px-1 text-xs text-muted-foreground underline">
+          契約の管理(契約者の方)
+        </Link>
+      )}
+    </section>
   )
 }
 
@@ -393,6 +462,9 @@ export function TeamSettings({ team, teams = [], onTeamUpdated, onSwitchTeam }) 
       console.error('チームの退出に失敗しました', error)
       return
     }
+    // このチームのスケジュールの未送信分は送れなくなるので破棄する。この端末で発行した共有リンクのURLも消す
+    discardOutboxForTeam(leavingTeamId)
+    forgetLinksForTeam(leavingTeamId)
     setConfirmLeave(false)
     await onTeamUpdated()
   }
@@ -526,6 +598,8 @@ export function TeamSettings({ team, teams = [], onTeamUpdated, onSwitchTeam }) 
       )}
 
       <ShareUrlSection key={team.id} team={team} onTeamUpdated={onTeamUpdated} />
+
+      <PaidFeaturesSection key={`paid-${team.id}`} teamId={team.id} />
 
       {/* 退出は誤タップを避けるため、切り替えとは離れた最下部に折りたたんで置く */}
       <section className="mt-2 rounded-2xl border border-destructive/25">

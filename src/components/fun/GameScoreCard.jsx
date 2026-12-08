@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { formatEventTime } from '@/lib/schedule'
 import { cn } from '@/lib/utils'
 import { gameResult } from '@/lib/record'
 import { ResultBadge } from '@/components/fun/ResultDots'
@@ -59,6 +60,7 @@ export function GameScoreCard({ game, teamScore, to, title, showDate = true, ind
           {showDate && (
             <p className="text-xs text-muted-foreground truncate">
               {game.game_date}
+              {game.start_time ? ` ${formatEventTime(game)}` : ''}
               {game.location ? ` ・ ${game.location}` : ''}
             </p>
           )}

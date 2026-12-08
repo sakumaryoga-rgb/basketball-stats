@@ -16,10 +16,27 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
+import { AuditTab, ContractsTab, FeaturesTab, ProRequestsTab, RevenueTab, TeamsTab, WebhooksTab } from '@/components/admin/BillingTabs'
+import { AdminNotice } from '@/components/admin/AdminUi'
+import { ADMIN_DATA_CHANGED } from '@/components/admin/adminApi'
+import { cn } from '@/lib/utils'
 
-// 運営者専用のRead Only管理ダッシュボード。一般ユーザーの匿名認証・チームセッションとは
+// 運営者専用の管理ダッシュボード。一般ユーザーの匿名認証・チームセッションとは
 // 完全に分離しており、認証は/api/admin/loginが発行する署名付きセッションCookieのみで行う。
-// 削除・Ban・権限変更等の操作機能は無い(閲覧専用)。グラフはRechartsを本画面でのみ使用する。
+// 「概要」タブ(アクセス分析・利用状況・問い合わせ等)は閲覧専用。有料機能・契約・売上・チーム権限・
+// 決済連携・操作履歴のタブは src/components/admin/ にあり、更新操作は理由の入力・確認ダイアログ・
+// (重要な操作は)再認証を経てサーバー側で処理する。グラフはRechartsを本画面でのみ使用する。
+
+const TABS = [
+  { key: 'overview', label: '概要' },
+  { key: 'features', label: '有料機能' },
+  { key: 'contracts', label: '契約' },
+  { key: 'revenue', label: '売上' },
+  { key: 'teams', label: 'チーム権限' },
+  { key: 'pro_requests', label: '開放リクエスト' },
+  { key: 'webhooks', label: '決済連携' },
+  { key: 'audit', label: '操作履歴' },
+]
 
 const CHART_HEIGHT = 220
 const CHART_COLORS = {
@@ -225,6 +242,8 @@ function TopPagesBarChart({ rows }) {
 
 function LoginForm({ onSuccess }) {
   const [password, setPassword] = useState('')
+  const [totp, setTotp] = useState('')
+  const [needsTotp, setNeedsTotp] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
@@ -236,9 +255,17 @@ function LoginForm({ onSuccess }) {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password }),
+        headers: { 'content-type': 'application/json', 'x-admin-request': '1' },
+        body: JSON.stringify({ password, totp: totp || undefined }),
       })
+      if (res.status === 401) {
+        const json = await res.json().catch(() => ({}))
+        if (json.totpRequired) {
+          setNeedsTotp(true)
+          setError(totp ? '認証アプリのコードが正しくありません。' : '認証アプリに表示される6桁のコードを入力してください。')
+          return
+        }
+      }
       if (res.status === 429) {
         setError('試行回数が上限に達しました。しばらく時間を置いてから再度お試しください。')
         return
@@ -273,6 +300,12 @@ function LoginForm({ onSuccess }) {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
+            {needsTotp && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="admin-totp">認証アプリのコード</Label>
+                <Input id="admin-totp" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={(e) => setTotp(e.target.value)} />
+              </div>
+            )}
             {error && <p className="text-sm text-destructive">{error}</p>}
             <Button type="submit" disabled={submitting || !password}>
               {submitting ? 'ログイン中...' : 'ログイン'}
@@ -286,15 +319,18 @@ function LoginForm({ onSuccess }) {
 
 export function AdminDashboard() {
   const [status, setStatus] = useState('loading') // loading | needs-login | ready | error
+  const [tab, setTab] = useState(() => (typeof window !== 'undefined' && TABS.some((t) => `#${t.key}` === window.location.hash) ? window.location.hash.slice(1) : 'overview'))
   const [data, setData] = useState(null)
   const [period, setPeriod] = useState('30d')
   const [series, setSeries] = useState(null)
   const [seriesLoading, setSeriesLoading] = useState(false)
+  // 開発・テスト専用チームを集計に含めるか(既定は含めない=実際の利用状況)
+  const [includeTest, setIncludeTest] = useState(false)
 
   async function loadDashboard() {
     setStatus('loading')
     try {
-      const res = await fetch('/api/admin/dashboard', { credentials: 'include' })
+      const res = await fetch(`/api/admin/dashboard${includeTest ? '?includeTest=1' : ''}`, { credentials: 'include' })
       if (res.status === 401) {
         setStatus('needs-login')
         return
@@ -315,7 +351,7 @@ export function AdminDashboard() {
   async function loadSeries(selectedPeriod) {
     setSeriesLoading(true)
     try {
-      const res = await fetch(`/api/admin/series?period=${selectedPeriod}`, { credentials: 'include' })
+      const res = await fetch(`/api/admin/series?period=${selectedPeriod}${includeTest ? '&includeTest=1' : ''}`, { credentials: 'include' })
       if (res.ok) setSeries(await res.json())
     } catch {
       // グラフ取得失敗時は直前のseriesを保持し、各チャートは空データ扱いで表示を続ける
@@ -326,12 +362,27 @@ export function AdminDashboard() {
 
   useEffect(() => {
     loadDashboard()
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [includeTest])
+
+  // 管理操作(開発・テスト専用の指定など)の後、画面を切り替えずに上部の集計を取り直す
+  useEffect(() => {
+    const refresh = async () => {
+      try {
+        const res = await fetch(`/api/admin/dashboard${includeTest ? '?includeTest=1' : ''}`, { credentials: 'include' })
+        if (res.ok) setData(await res.json())
+      } catch {
+        // 取り直しに失敗した場合は表示中の値を残す
+      }
+    }
+    window.addEventListener(ADMIN_DATA_CHANGED, refresh)
+    return () => window.removeEventListener(ADMIN_DATA_CHANGED, refresh)
+  }, [includeTest])
 
   useEffect(() => {
     if (status === 'ready') loadSeries(period)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, period])
+  }, [status, period, includeTest])
 
   async function handleLogout() {
     await fetch('/api/admin/logout', { method: 'POST', credentials: 'include' })
@@ -346,15 +397,9 @@ export function AdminDashboard() {
   if (status === 'needs-login') {
     return <LoginForm onSuccess={loadDashboard} />
   }
-  if (status === 'error' || !data) {
-    return (
-      <div className="min-h-svh flex items-center justify-center text-destructive">
-        ダッシュボードの取得に失敗しました
-      </div>
-    )
-  }
-
-  const { usage, content, contact, ops } = data
+  // 「概要」の取得に失敗しても、有料機能などの他のタブは使えるようにする
+  const overviewFailed = status === 'error' || !data
+  const { usage, content, contact, ops } = data ?? {}
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6 p-6">
@@ -365,6 +410,56 @@ export function AdminDashboard() {
         </Button>
       </div>
 
+      <nav className="-mx-1 flex gap-1 overflow-x-auto overscroll-x-contain px-1" aria-label="管理メニュー">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => {
+              setTab(t.key)
+              history.replaceState(null, '', `#${t.key}`)
+            }}
+            className={cn(
+              'shrink-0 rounded-full border px-3 py-1.5 text-sm transition-colors',
+              tab === t.key ? 'border-foreground bg-foreground text-background' : 'hover:bg-muted'
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={includeTest}
+          onChange={(e) => setIncludeTest(e.target.checked)}
+          className="size-4"
+        />
+        開発・テスト専用チームのデータも集計に含める
+        <span className="text-xs text-muted-foreground">
+          {data?.testFilter?.available === false
+            ? '(migration 037の適用後に切り替えられます。現在は全チームの集計)'
+            : includeTest
+              ? '(含めて集計中)'
+              : `(除外して集計中${data?.testFilter?.excludedTestTeams != null ? `・${data.testFilter.excludedTestTeams}チーム` : ''})`}
+        </span>
+      </label>
+
+      {tab === 'features' && <FeaturesTab includeTest={includeTest} />}
+      {tab === 'contracts' && <ContractsTab />}
+      {tab === 'revenue' && <RevenueTab includeTest={includeTest} />}
+      {tab === 'teams' && <TeamsTab />}
+      {tab === 'pro_requests' && <ProRequestsTab />}
+      {tab === 'webhooks' && <WebhooksTab />}
+      {tab === 'audit' && <AuditTab />}
+      <AdminNotice />
+
+      {tab === 'overview' && overviewFailed && (
+        <p className="rounded-lg border border-destructive/30 p-4 text-sm text-destructive">ダッシュボードの取得に失敗しました</p>
+      )}
+      {tab === 'overview' && !overviewFailed && (
+      <>
       {/* 上段: 主要KPI(広告・スポンサー提案用) */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         <KpiCard
@@ -545,6 +640,8 @@ export function AdminDashboard() {
       </div>
 
       <p className="text-xs text-muted-foreground">最終更新: {new Date(data.generatedAt).toLocaleString('ja-JP')}</p>
+      </>
+      )}
     </div>
   )
 }

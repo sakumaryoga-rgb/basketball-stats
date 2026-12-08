@@ -190,8 +190,44 @@ export default async function handler(req, res) {
       safe(countRows('client_errors', `created_at=gte.${since30d}`), '直近30日エラー数'),
     ])
 
+    // 開発・テスト専用チームを除外した集計(既定は除外。?includeTest=1 で含める)。
+    // 集計関数(migration 037)が無い環境では、従来の集計(全チーム)をそのまま返す
+    const excludeTest = req.query?.includeTest !== '1'
+    let filtered = null
+    try {
+      filtered = await rpc('admin_usage_metrics', {
+        p_exclude_test: excludeTest,
+        p_day_start: dayStart,
+        p_since_7d: since7d,
+        p_since_30d: since30d,
+        p_since_60d: since60d,
+        p_month_start: monthStart,
+        p_prev_since: prevMonth.since,
+        p_prev_until: prevMonth.until,
+      })
+    } catch (err) {
+      console.warn('テスト専用チームを除外した集計は利用できません(migration 037 未適用)', err?.message)
+    }
+    const f = filtered && typeof filtered === 'object' && 'totalTeams' in filtered ? filtered : null
+
     res.status(200).json({
-      usage: {
+      testFilter: f ? { available: true, excludeTest, excludedTestTeams: f.excludedTestTeams } : { available: false },
+      usage: f
+        ? {
+            totalTeams: f.totalTeams,
+            activeTeams30d: f.activeTeams30d,
+            activeTeams30dPrev: f.activeTeams30dPrev,
+            teamMemberUserCount: f.teamMemberUserCount,
+            dau: f.dau,
+            wau: f.wau,
+            mau: f.mau,
+            mauPrev: f.mauPrev,
+            pvTotal: f.pvTotal,
+            pvMonth: f.pvMonth,
+            pvMonthPrev: f.pvMonthPrev,
+            pv7d: f.pv7d,
+          }
+        : {
         totalTeams,
         activeTeams30d,
         activeTeams30dPrev,
@@ -205,12 +241,14 @@ export default async function handler(req, res) {
         pvMonthPrev,
         pv7d,
       },
-      content: {
-        totalPlayers,
-        officialGames,
-        practiceGames,
-        shootingGames,
-      },
+      content: f
+        ? { totalPlayers: f.totalPlayers, officialGames: f.officialGames, practiceGames: f.practiceGames, shootingGames: f.shootingGames }
+        : {
+            totalPlayers,
+            officialGames,
+            practiceGames,
+            shootingGames,
+          },
       contact: {
         total: contactTotal,
         aiClassified: contactAiClassified,

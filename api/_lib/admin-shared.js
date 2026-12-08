@@ -109,3 +109,74 @@ export async function recordLoginFailure(ipHash) {
     body: [{ ip_hash: ipHash }],
   })
 }
+
+// --- 更新系の管理APIの保護(有料機能・利用権限の変更) ---
+
+// 重要な操作(料金・提供停止・契約者の付け替え等)の前に、パスワード(と二段階認証)を入れ直して発行する短期Cookie
+export const ADMIN_ELEVATED_COOKIE = 'admin_elevated'
+const ELEVATED_TTL_MS = 10 * 60 * 1000 // 10分
+
+export function createElevatedCookieValue() {
+  const expiresAt = Date.now() + ELEVATED_TTL_MS
+  const payload = `elevated.${expiresAt}`
+  const signature = createHmac('sha256', sessionSecret()).update(payload).digest('hex')
+  return { value: `${payload}.${signature}`, maxAgeSeconds: Math.floor(ELEVATED_TTL_MS / 1000) }
+}
+
+export function verifyElevatedCookieValue(cookieValue) {
+  if (!cookieValue) return false
+  const lastDot = cookieValue.lastIndexOf('.')
+  if (lastDot < 0) return false
+  const payload = cookieValue.slice(0, lastDot)
+  const expected = createHmac('sha256', sessionSecret()).update(payload).digest('hex')
+  if (!safeEqualHex(cookieValue.slice(lastDot + 1), expected)) return false
+  const [prefix, expiresAtStr] = payload.split('.')
+  return prefix === 'elevated' && Date.now() < Number(expiresAtStr)
+}
+
+// CSRF対策: 更新系はCookie(SameSite=Strict)に加えて、同一オリジンからの要求であることと独自ヘッダーを確認する
+// (他サイトのフォームや画像タグからは独自ヘッダーを付けられない)
+export function isSameOriginAdminRequest(req) {
+  if (req.headers['x-admin-request'] !== '1') return false
+  const origin = req.headers['origin']
+  const host = req.headers['x-forwarded-host'] || req.headers['host']
+  if (!origin || !host) return false
+  try {
+    return new URL(origin).host === host
+  } catch {
+    return false
+  }
+}
+
+// --- 二段階認証(TOTP, RFC 6238)。ADMIN_TOTP_SECRET(Base32)が設定されているときだけ有効 ---
+
+function base32Decode(input) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  const clean = String(input).toUpperCase().replace(/[^A-Z2-7]/g, '')
+  let bits = ''
+  for (const ch of clean) bits += alphabet.indexOf(ch).toString(2).padStart(5, '0')
+  const bytes = []
+  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2))
+  return Buffer.from(bytes)
+}
+
+function totpAt(secret, counter) {
+  const buf = Buffer.alloc(8)
+  buf.writeBigUInt64BE(BigInt(counter))
+  const hmac = createHmac('sha1', base32Decode(secret)).update(buf).digest()
+  const offset = hmac[hmac.length - 1] & 0xf
+  const code = (hmac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000
+  return String(code).padStart(6, '0')
+}
+
+export function isTotpEnabled() {
+  return !!process.env.ADMIN_TOTP_SECRET
+}
+
+export function verifyTotp(code, now = Date.now()) {
+  if (!isTotpEnabled()) return true
+  if (!/^\d{6}$/.test(String(code ?? ''))) return false
+  const counter = Math.floor(now / 1000 / 30)
+  // 前後30秒のずれまで許容する
+  return [-1, 0, 1].some((d) => safeEqualString(totpAt(process.env.ADMIN_TOTP_SECRET, counter + d), String(code)))
+}

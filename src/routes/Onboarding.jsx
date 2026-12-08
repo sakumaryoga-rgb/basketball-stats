@@ -1,42 +1,29 @@
-import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { BarChart3, Check, ChevronLeft, ChevronRight, CheckCircle2, Circle, Dumbbell, Plus, Trophy, UserPlus } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { BarChart3, Check, ChevronLeft, Dumbbell, Plus, Trophy, UserPlus } from 'lucide-react'
 import { supabase } from '@/supabaseClient'
-import { isPreviewDeployment } from '@/lib/deployEnv'
 import { cn } from '@/lib/utils'
-import { TERMS_VERSION, PRIVACY_VERSION } from '@/lib/legal'
+import { hasCurrentConsent, saveConsent, syncPendingConsents, viewedCurrentDocs } from '@/lib/consent'
 import { saveShareUrl, getAllShareUrls } from '@/lib/shareUrlStore'
+import { ensureAuthUser } from '@/lib/authSession'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Basketball } from '@/components/fun/Basketball'
 import { CourtLines } from '@/components/fun/CourtLines'
 import { ShareLinkPanel } from '@/components/fun/ShareLinkPanel'
 import { TeamPickerList } from '@/components/fun/TeamPickerList'
 import { Glow } from '@/components/fun/Glow'
-import {
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-} from '@/components/ui/alert-dialog'
+import { ConsentDialog } from '@/components/legal/ConsentDialog'
 
-// 旧フラグ(agreedToTermsAndPrivacyAt)からキー名を変更し、チェックボックス必須の
-// より厳密な同意フローに変わったことを機に、既存利用者にも再同意を求める。
-const CONSENT_STORAGE_KEY = 'termsAndPrivacyConsent'
-
-function hasCurrentConsent() {
-  if (typeof window === 'undefined') return false
+// 参加・作成の直前に有効なログイン状態(匿名ユーザー)を確保する。確保できなければエラーの文言を返す
+async function prepareUser() {
   try {
-    const raw = localStorage.getItem(CONSENT_STORAGE_KEY)
-    if (!raw) return false
-    const parsed = JSON.parse(raw)
-    return parsed.termsVersion === TERMS_VERSION && parsed.privacyVersion === PRIVACY_VERSION
-  } catch {
-    return false
+    const userId = await ensureAuthUser()
+    syncPendingConsents(userId) // 同意した時点でアカウントがなかった同意を、このアカウントに結び付けて記録する
+    return { userId }
+  } catch (err) {
+    return { error: err?.message || 'ログインの準備ができませんでした。時間をおいてもう一度お試しください' }
   }
 }
 
@@ -89,71 +76,86 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
   const [joinInput, setJoinInput] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  // 共有URLを踏んだ場合は確認なしで自動的に参加させる(手動操作でのつまずきをなくす)
+  // 共有URLを踏んだ場合は確認なしで自動的に参加させる(手動操作でのつまずきをなくす)。
+  // ただし最新の版の利用規約・プライバシーポリシーに未同意の場合は、同意のあとに参加する(同意の前に匿名アカウントの作成・参加の処理をしない)
   const [autoJoining, setAutoJoining] = useState(!!token)
+  // 招待URLで開き、同意を待っている間(参加の処理はまだしていない)
+  const [awaitingConsent, setAwaitingConsent] = useState(false)
+  const joinStarted = useRef(false) // 参加の処理を1回だけ行う(同意のボタンの連続した操作・再描画での重複を防ぐ)
+  const mounted = useRef(true)
   // チーム作成直後だけ、発行された共有URLを一度きり表示するための状態
   const [pendingShareReveal, setPendingShareReveal] = useState(null)
   // 初回アクセス時のみ、利用規約・プライバシーポリシーへの同意ポップアップを表示する
   const [showConsent, setShowConsent] = useState(() => !hasCurrentConsent())
-  const [agreeChecked, setAgreeChecked] = useState(false)
-  const [viewedTerms, setViewedTerms] = useState(
-    () => typeof window !== 'undefined' && sessionStorage.getItem('viewedTermsVersion') === TERMS_VERSION
-  )
-  const [viewedPrivacy, setViewedPrivacy] = useState(
-    () => typeof window !== 'undefined' && sessionStorage.getItem('viewedPrivacyVersion') === PRIVACY_VERSION
-  )
-  const canAgree = viewedTerms && viewedPrivacy
+  const [viewedTerms] = useState(() => viewedCurrentDocs().terms)
+  const [viewedPrivacy] = useState(() => viewedCurrentDocs().privacy)
 
   async function handleAgree() {
-    localStorage.setItem(
-      CONSENT_STORAGE_KEY,
-      JSON.stringify({ termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, agreedAt: new Date().toISOString() })
-    )
+    // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す(失敗しても後で再試行する)。
+    // ここでは匿名ユーザーを作らない(まだユーザーがいなければ、参加・作成でユーザーを作った後に記録する)
+    const { data } = await supabase.auth.getSession()
+    const userId = data.session?.user?.id ?? null
+    const saved = saveConsent(userId)
     setShowConsent(false)
-    // 端末のlocalStorageが消えても後から確認できるよう、サーバー側にも同意記録を残す
-    // (失敗しても同意自体はローカルに記録済みなので、利用をブロックしない)
-    // Preview は本番DBにつながるため、サーバーには記録しない(端末への記録は従来どおり)
-    if (isPreviewDeployment()) {
-      console.debug('[preview] user_consents は記録しません')
+    await saved
+    // 招待URLで開いて同意を待っていた場合は、同意のあとに参加する(参加の処理の中で同意をサーバーに記録する)
+    if (token && awaitingConsent) {
+      setAwaitingConsent(false)
+      runAutoJoin()
       return
     }
-    try {
-      const { data: userData } = await supabase.auth.getUser()
-      if (userData?.user?.id) {
-        await supabase.from('user_consents').insert({
-          user_id: userData.user.id,
-          terms_version: TERMS_VERSION,
-          privacy_version: PRIVACY_VERSION,
-        })
-      }
-    } catch (err) {
-      console.error('同意記録のサーバー保存に失敗しました(端末には記録済みです)', err)
-    }
+    await syncPendingConsents(userId)
   }
 
-  async function finishJoin(teamId) {
-    await onTeamJoined(teamId)
+  async function finishJoin(teamId, userId) {
+    await onTeamJoined(teamId, userId)
     navigate('/games', { replace: true })
   }
 
-  // 共有URL(/t/:token、または ?t= 付きでこの画面に来た場合)を踏んだら自動でチームに参加する
+  // 共有URL(/t/:token、または ?t= 付きでこの画面に来た場合)からのチームへの参加(従来の自動参加の処理)
+  async function runAutoJoin() {
+    if (joinStarted.current) return
+    joinStarted.current = true
+    setAutoJoining(true)
+    const { userId, error: authError } = await prepareUser()
+    if (!mounted.current) return
+    if (authError) {
+      setError(authError)
+      setAutoJoining(false)
+      return
+    }
+    const { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: token })
+    const result = Array.isArray(data) ? data[0] : data
+    if (!mounted.current) return
+    if (rpcError || !result?.success) {
+      setError(result?.message || rpcError?.message || 'このリンクは無効です')
+      setAutoJoining(false)
+      return
+    }
+    saveShareUrl(result.out_team_id, `${window.location.origin}/t/${token}`, result.out_team_name)
+    await finishJoin(result.out_team_id, userId)
+  }
+
+  // 初回の表示: 既存の匿名アカウント(あれば。ここでは作らない)で、最新の版に同意済みかを確かめる。
+  // 別の匿名アカウントで同意した記録は同意済みとみなさない。同意済みで招待URLなら従来どおり自動で参加し、未同意なら同意の画面を出して待つ
   useEffect(() => {
-    if (!token) return
-    let cancelled = false
+    mounted.current = true
     ;(async () => {
-      const { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: token })
-      const result = Array.isArray(data) ? data[0] : data
-      if (cancelled) return
-      if (rpcError || !result?.success) {
-        setError(result?.message || rpcError?.message || 'このリンクは無効です')
+      const { data } = await supabase.auth.getSession()
+      if (!mounted.current) return
+      // セッションがない場合、以前の匿名アカウントで同意した記録は流用しない(新しく作るアカウントで同意を求める)
+      const agreed = hasCurrentConsent(data?.session?.user?.id ?? null, { sessionChecked: true })
+      setShowConsent(!agreed)
+      if (!token) return
+      if (agreed) {
+        runAutoJoin()
+      } else {
+        setAwaitingConsent(true)
         setAutoJoining(false)
-        return
       }
-      saveShareUrl(result.out_team_id, `${window.location.origin}/t/${token}`, result.out_team_name)
-      await finishJoin(result.out_team_id)
     })()
     return () => {
-      cancelled = true
+      mounted.current = false
     }
     // 初回マウント時のみ実行
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,6 +165,12 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     e.preventDefault()
     setSaving(true)
     setError('')
+    const { userId, error: authError } = await prepareUser()
+    if (authError) {
+      setSaving(false)
+      setError(authError)
+      return
+    }
     const { data, error: rpcError } = await supabase.rpc('create_team', { team_name: teamName.trim() })
     setSaving(false)
     if (rpcError) {
@@ -176,6 +184,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
       teamId: team.id,
       teamName: team.name,
       shareUrl,
+      userId,
     })
   }
 
@@ -192,6 +201,12 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     if (!entry) return
     setSaving(true)
     setError('')
+    const { userId, error: authError } = await prepareUser()
+    if (authError) {
+      setSaving(false)
+      setError(authError)
+      return
+    }
     const rememberedToken = extractShareToken(entry.shareUrl)
     const { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: rememberedToken })
     const result = Array.isArray(data) ? data[0] : data
@@ -204,13 +219,19 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
       return
     }
     saveShareUrl(result.out_team_id, `${window.location.origin}/t/${rememberedToken}`, result.out_team_name)
-    await finishJoin(result.out_team_id)
+    await finishJoin(result.out_team_id, userId)
   }
 
   async function handleJoin(e) {
     e.preventDefault()
     setSaving(true)
     setError('')
+    const { userId, error: authError } = await prepareUser()
+    if (authError) {
+      setSaving(false)
+      setError(authError)
+      return
+    }
     let token = extractShareToken(joinInput)
     let { data, error: rpcError } = await supabase.rpc('redeem_share_token', { p_token: token })
     let result = Array.isArray(data) ? data[0] : data
@@ -233,7 +254,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
       return
     }
     saveShareUrl(result.out_team_id, `${window.location.origin}/t/${token}`, result.out_team_name)
-    await finishJoin(result.out_team_id)
+    await finishJoin(result.out_team_id, userId)
   }
 
   // 共有URLも「別のチームを追加」の意図もなく、既にチームを持った状態で
@@ -246,7 +267,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasTeam])
 
-  if (autoJoining || (hasTeam && !token && !isDeliberateAdd)) {
+  if (autoJoining || awaitingConsent || (hasTeam && !token && !isDeliberateAdd)) {
     return (
       <div className="flex flex-col items-center justify-center gap-2" style={{ minHeight: 'var(--app-height, 100svh)' }}>
         <div className="flex h-16 flex-col items-center justify-end">
@@ -254,6 +275,12 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
           <div className="mt-1 h-1.5 w-9 rounded-full bg-foreground/30 blur-[1px] animate-ball-shadow" />
         </div>
         {autoJoining && <p className="text-sm font-medium text-muted-foreground">チームに参加しています…</p>}
+        {awaitingConsent && (
+          <p className="px-6 text-center text-sm font-medium text-muted-foreground">
+            チームに参加する前に、利用規約・プライバシーポリシーをご確認ください
+          </p>
+        )}
+        {awaitingConsent && <ConsentDialog open={showConsent} viewedTerms={viewedTerms} viewedPrivacy={viewedPrivacy} onAgree={handleAgree} />}
       </div>
     )
   }
@@ -318,7 +345,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
             <p className="px-1 text-xs leading-relaxed text-muted-foreground">
               このリンクはあとからTEAMタブでも確認できます(この端末のみ)。念のため、メンバーへ送るかメモしておいてください。
             </p>
-            <Button className="h-12 text-base font-bold" onClick={() => finishJoin(pendingShareReveal.teamId)}>
+            <Button className="h-12 text-base font-bold" onClick={() => finishJoin(pendingShareReveal.teamId, pendingShareReveal.userId)}>
               保存しました。はじめる
             </Button>
           </div>
@@ -453,68 +480,7 @@ export function Onboarding({ onTeamJoined, hasTeam, teams = [], activeTeamId, on
         )}
       </div>
 
-      <AlertDialog open={showConsent}>
-        <AlertDialogContent className="gap-5 p-6 sm:max-w-md">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-xl">利用規約・プライバシーポリシーへの同意</AlertDialogTitle>
-            <AlertDialogDescription className="text-sm leading-relaxed">
-              本サービスのご利用には、以下2つの内容をご確認のうえ、同意していただく必要があります。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-
-          <div className="flex flex-col gap-2">
-            <Link
-              to="/terms"
-              className="flex items-center justify-between gap-3 rounded-lg border px-3.5 py-3 hover:bg-muted/50 transition-colors"
-            >
-              <span className="flex items-center gap-2 text-sm font-medium">
-                {viewedTerms ? (
-                  <CheckCircle2 className="size-4 text-primary shrink-0" />
-                ) : (
-                  <Circle className="size-4 text-muted-foreground shrink-0" />
-                )}
-                利用規約を確認する
-              </span>
-              <ChevronRight className="size-4 text-muted-foreground shrink-0" />
-            </Link>
-            <Link
-              to="/privacy-policy"
-              className="flex items-center justify-between gap-3 rounded-lg border px-3.5 py-3 hover:bg-muted/50 transition-colors"
-            >
-              <span className="flex items-center gap-2 text-sm font-medium">
-                {viewedPrivacy ? (
-                  <CheckCircle2 className="size-4 text-primary shrink-0" />
-                ) : (
-                  <Circle className="size-4 text-muted-foreground shrink-0" />
-                )}
-                プライバシーポリシーを確認する
-              </span>
-              <ChevronRight className="size-4 text-muted-foreground shrink-0" />
-            </Link>
-          </div>
-
-          <label
-            className={cn(
-              'flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-sm leading-relaxed transition-opacity',
-              !canAgree && 'opacity-50'
-            )}
-          >
-            <Checkbox
-              checked={agreeChecked}
-              onCheckedChange={(checked) => setAgreeChecked(checked === true)}
-              disabled={!canAgree}
-              className="mt-0.5"
-            />
-            私は利用規約およびプライバシーポリシーの内容を確認し、同意します。
-          </label>
-
-          <AlertDialogFooter>
-            <Button onClick={handleAgree} disabled={!agreeChecked} className="w-full">
-              同意して利用を開始する
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConsentDialog open={showConsent} viewedTerms={viewedTerms} viewedPrivacy={viewedPrivacy} onAgree={handleAgree} />
     </div>
   )
 }

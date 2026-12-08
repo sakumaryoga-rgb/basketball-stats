@@ -9,6 +9,7 @@ import { RelatedSitesList } from '@/components/RelatedSitesList'
 import { APP_VERSION } from '@/lib/appVersion'
 import { applyUpdate, getState, subscribe } from '@/lib/swUpdate'
 import { useAnnouncements } from '@/lib/announcementReadState'
+import { PAID_LEGAL_DOCS_PUBLIC } from '@/lib/featureFlags'
 
 function ComingSoonItem({ icon: Icon, label }) {
   return (
@@ -149,6 +150,7 @@ export function HamburgerMenu() {
           <MenuLink icon={Shield} label="プライバシーポリシー" to="/privacy-policy" />
           <MenuLink icon={FileText} label="利用規約" to="/terms" />
           <MenuLink icon={Info} label="運用元情報" to="/operator" />
+          {PAID_LEGAL_DOCS_PUBLIC && <MenuLink icon={Info} label="特定商取引法に基づく表記" to="/legal/tokushoho" />}
           <RelatedSitesMenuItem />
         </nav>
         <VersionFooter />

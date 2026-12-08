@@ -41,17 +41,24 @@ export function useGames(teamId, gameType = null, tournamentId = null) {
     return () => supabase.removeChannel(channel)
   }, [teamId, gameType, tournamentId, refresh])
 
-  async function createGame({ opponentName, gameDate, location, periodSystem }) {
+  // startTime/endTime: 練習(practice/shooting)の開始・終了時刻('HH:MM')。未入力なら送らない
+  // (migration 036の適用前のDBでも、時刻を入れなければ従来どおり作成できる)
+  // practiceSessionId: 練習(親)の中に作るスクリメージ・シューティング(migration 040)。指定したときは開催日・場所・時刻を
+  // 練習から引き継ぐため送らない(開催日はDBで練習の日付に合わせる)。type: 種別を指定して作る(gameType を指定していないフックから作るとき)
+  async function createGame({ opponentName, gameDate, location, periodSystem, startTime, endTime, practiceSessionId, type }) {
     const { data, error } = await supabase
       .from('games')
       .insert({
         team_id: teamId,
         opponent_name: opponentName || null,
         game_date: gameDate,
-        location: location || null,
-        game_type: gameType || 'official',
+        location: practiceSessionId ? null : location || null,
+        game_type: type || gameType || 'official',
+        ...(practiceSessionId ? { practice_session_id: practiceSessionId } : {}),
         tournament_id: tournamentId || null,
         ...(periodSystem ? { period_system: periodSystem } : {}),
+        ...(startTime ? { start_time: startTime } : {}),
+        ...(endTime ? { end_time: endTime } : {}),
       })
       .select()
       .single()

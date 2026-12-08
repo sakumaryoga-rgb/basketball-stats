@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronLeft } from 'lucide-react'
-import { TERMS_VERSION } from '@/lib/legal'
+import { TERMS_UPDATED_LABEL, TERMS_VERSION, LEGAL_EFFECTIVE_LABEL } from '@/lib/legal'
 
 const CONTACT_EMAIL = 'basketballstats.help@gmail.com'
 
@@ -14,7 +14,7 @@ function Section({ title, children }) {
   )
 }
 
-export function Terms() {
+export function Terms({ standalone = false }) {
   const navigate = useNavigate()
 
   // オンボーディングの同意ポップアップで「確認済み」と判定するための既読マーク
@@ -24,14 +24,16 @@ export function Terms() {
 
   return (
     <div className="flex flex-col gap-5">
-      <button onClick={() => navigate('/games')} className="flex items-center gap-1 text-sm text-muted-foreground">
-        <ChevronLeft className="size-4" />
-        戻る
-      </button>
+      {!standalone && (
+        <button onClick={() => navigate('/games')} className="flex items-center gap-1 text-sm text-muted-foreground">
+          <ChevronLeft className="size-4" />
+          戻る
+        </button>
+      )}
 
       <div>
         <h1 className="text-2xl font-heading tracking-wide">利用規約</h1>
-        <p className="text-xs text-muted-foreground mt-1">最終更新日: 2026年9月8日</p>
+        <p className="text-xs text-muted-foreground mt-1">最終更新日: {TERMS_UPDATED_LABEL} ・ 施行日: {LEGAL_EFFECTIVE_LABEL}</p>
       </div>
 
       <p className="text-sm text-muted-foreground leading-relaxed">
@@ -58,6 +60,9 @@ export function Terms() {
           </li>
           <li>
             端末の変更、アプリの削除、ブラウザデータの消去その他の事情により、匿名アカウントとの紐付けが失われた場合、当該端末固有の利用状態を復元することはできません。ただし、共有URLを保管している場合は、再度そのURLからアクセスすることで、チーム内の選手情報・試合記録等のデータを引き続き閲覧・編集いただけます。
+          </li>
+          <li>
+            対象機能を利用するチームでは、予定の確認や出欠の回答などのための共有リンク(以下「スケジュール共有リンク」といいます)を発行できる場合があります。スケジュール共有リンクを知っている者は、ログインやチームへの参加をしなくても、リンクの設定に応じた範囲で、予定の閲覧や、選んだ選手についての入力・回答ができます。回答する選手の選択は本人確認ではありません。利用者は、スケジュール共有リンクの送り先や転送に注意し、不要になったリンクは無効にするものとします。リンクで閲覧・入力できる範囲は、プライバシーポリシーに定めるとおりです。
           </li>
         </ol>
       </Section>
@@ -92,6 +97,15 @@ export function Terms() {
           <li>運営者は、本サービスの提供、維持、障害対応、セキュリティ確保その他本サービスの運営に必要な範囲で登録データを取り扱うことができます。</li>
           <li>システム障害、通信障害、外部サービスの障害、端末の故障、不可抗力その他の事由によりデータの消失、破損または利用不能が生じる可能性があります。重要なデータについては、利用者自身の判断で別途保存してください。</li>
           <li>登録データおよび利用者情報の詳細な取扱いについては、別途定めるプライバシーポリシーによるものとします。</li>
+        </ol>
+      </Section>
+
+      <Section title="第5条の2(利用条件のある機能)">
+        <ol className="list-decimal pl-5 flex flex-col gap-1">
+          <li>本サービスの一部機能は、運営者が利用を許可したチーム、または所定の利用条件を満たしたチームに限り提供されます(以下「利用条件のある機能」といいます)。対象となる機能は、本サービス内で案内します。</li>
+          <li>現時点では、利用条件のある機能(プロ版の機能)は、運営者が利用を許可したチームのみ利用できます。運営者は、特定のチームに無料での利用を許可する場合があります。現時点で、利用条件のある機能の利用に料金は発生しません。</li>
+          <li>利用条件のある機能を将来有料で提供する場合の料金、課金の単位その他の提供条件は未定です。有料で提供する場合は、その条件を別に定める有料機能利用規約および申し込み画面で事前に示し、申し込みを行った者との間でのみ契約が成立します。無料での利用を許可されたチームや、利用の希望を運営者に伝えたチームが、自動的に有料の契約に移行することはありません。</li>
+          <li>運営者は、無料での利用の許可について、期間を定め、または変更もしくは終了することがあります。利用の許可が終了した場合、そのチームは当該機能を利用できなくなります。保存済みの情報の取扱いは、プライバシーポリシーに定めるとおりです。</li>
         </ol>
       </Section>
 

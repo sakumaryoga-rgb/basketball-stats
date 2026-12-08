@@ -16,7 +16,7 @@ export function BoxScoreTable({ rows, linkToPlayers = false }) {
   }, Object.fromEntries(TEAM_TOTAL_KEYS.map((key) => [key, 0])))
 
   return (
-    <div className="overflow-x-auto -mx-4 px-4">
+    <div className="overflow-x-auto overscroll-x-contain -mx-4 px-4">
       <table className="w-full text-sm min-w-max">
         <thead>
           <tr className="text-xs text-muted-foreground border-b">

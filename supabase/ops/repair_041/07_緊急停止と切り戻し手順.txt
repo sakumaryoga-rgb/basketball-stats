@@ -1,0 +1,39 @@
+Migration 041 構成不整合の修復 — 緊急停止と安全な切り戻し
+方針: データを保持し、公開範囲を広げないことを最優先にする。まず ① を使い、② は ① で対応できない場合だけ運営者の判断で行う。
+
+■ 修復SQLの実行中・直後に失敗した場合
+  03 は単一のトランザクションのため、エラーで終わった場合は何も変更されていない(ロールバック済み)。切り戻しの操作は不要。
+  01・06 を実行して、修復前の状態(state = A)のままであることを確かめる。
+
+① 共有リンクの緊急停止(データを保持。既存の手順)
+  停止: supabase/ops/043_disable_share_links.sql
+        共有用の7関数の実行権限を外し、すべての共有リンクの閲覧・回答・メモの保存と、発行・一覧・無効化を止める
+        (共有リンク・回答・メモのデータは変更しない)
+  再開: supabase/ops/043_enable_share_links.sql
+  ・修復SQLは実行権限を変えないため、停止中に修復しても停止したまま(ローカルで確認済み)。修復の後に停止・再開もできる(確認済み)
+  ・メモの保存だけを止める場合: supabase/ops/043_disable_notes.sql / 043_enable_notes.sql(修復の後も動作することを確認済み)
+  ・特定のチームのリンクだけを止める場合は、そのリンクの revoked_at を設定する(docs/billing-setup.md 2-3c。データの変更のため運営者の承認が必要)
+
+② 関数の切り戻し(08_関数の切り戻し.sql。データは変更しない)
+  ・schedule_share_events・create_schedule_share・save_shared_attendance を修復前(040)の定義に戻し、event_scope の既定値を 2 に戻す
+  ・tournament_ids の列・CHECK (1, 2, 3)・tournament_key・event_attendance_validate(修復後の表記)はそのまま
+  公開範囲が広がらない理由:
+  ・040 の定義は event_scope = 2 のリンクだけを対象にするため、修復後に発行したリンク(event_scope = 3)は対象の予定がなくなる
+    (大会だけを選んだリンクも「期間内のすべて」にはならない)。修復前からあるリンク(event_scope 1・2)の対象は変わらない
+  ・tournament_ids の列を消さない(列を消すと、大会だけを選んだリンクの選択が失われ、期間内のすべてとして扱われる危険があるため)
+  ・切り戻しの後に発行するリンクは event_scope = 2(大会を含めない)
+  ・08 の中で、切り戻しの後の各リンクの対象が切り戻しの前の対象に含まれる(広がらない)ことを確かめ、違えば中断する
+  切り戻しの後:
+  ・修復後に発行したリンク(event_scope = 3)は開けるが予定が表示されない。必要なら運営者の判断で無効化する(revoked_at の設定。データの変更)
+    一覧: select id, team_id, title, created_at, expires_at, revoked_at from public.schedule_shares where event_scope = 3;
+  ・再び修復する場合、状態が修復SQLの前提と違う(tournament_ids がある)ため、03 は中断する。再修復のSQLは別途レビューする
+
+③ 使わないもの
+  ・Migration 041 の再実行(二重適用の確認で中断する。今回の修復では使わない)
+  ・supabase/rollbacks/041_tournament_schedule_attendance_rollback.sql(041 全体の切り戻し。大会の出欠・時刻の削除を伴い、
+    今回の不整合の状態は前提としていない)
+  ・tournament_key・event_attendance_validate を文字が欠落した定義に戻すこと(不具合を戻すだけで、安全上の利点がない)
+
+■ アプリ
+  ・本番(main 06365c7・v23.3.3)のアプリは、修復の前後で変更不要。Preview(feature/practice-schedule)の大会を含む共有リンクの発行は、
+    修復の後に使えるようになる(修復前は、大会を選ぶと「選んだ予定が共有する期間内にありません」になる)
