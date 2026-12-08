@@ -1,4 +1,4 @@
-// 正式リリース(feature/practice-schedule → main、v24.0.0 候補)の静的な確認。
+// 正式リリース(feature/practice-schedule → main、v23.4.0 候補)の静的な確認。
 //   実行: node tests/release/static_checks_release.mjs [main の参照(既定: origin/main)]
 //   事前周知(v23.3.3)用の確認は tests/announcements/static_checks_notice.mjs(main と b7cf3f9 の差分の確認。このブランチでは使わない)。
 //
@@ -135,7 +135,7 @@ try {
 
   // ===== 9. 依存関係・バージョン =====
   const pkg = JSON.parse(read('package.json')), pkgMain = JSON.parse(git('show', `${MAIN}:package.json`))
-  check('バージョン: 24.0.0(正式リリース候補)・package-lock と一致', pkg.version === '24.0.0' && JSON.parse(read('package-lock.json')).version === '24.0.0')
+  check('バージョン: 23.4.0(正式リリース候補)・package-lock と一致', pkg.version === '23.4.0' && JSON.parse(read('package-lock.json')).version === '23.4.0')
   check('依存関係: dependencies は main と同じ(無関係なライブラリ更新なし)', JSON.stringify(pkg.dependencies) === JSON.stringify(pkgMain.dependencies))
   const devDiff = Object.keys({ ...pkg.devDependencies, ...pkgMain.devDependencies }).filter((k) => pkg.devDependencies?.[k] !== pkgMain.devDependencies?.[k])
   check('依存関係: devDependencies の差はテスト用の playwright-core だけ', JSON.stringify(devDiff) === '["playwright-core"]', devDiff)

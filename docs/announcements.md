@@ -159,7 +159,7 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 
 - `/terms`・`/privacy-policy` が改定後の版になり、再同意の画面で同意を求める(feature/practice-schedule の実装)。
 - 版ごとのURL(`/terms/2026-12-07` など)は、お知らせの記事のリンク先として残す。ページ先頭の案内は「2026年12月9日施行の版」(施行日は `LEGAL_EFFECTIVE_LABEL`)とし、
-  「アップデート実施後から適用」の案内は出さない(v24.0.0 で変更済み)。
+  「アップデート実施後から適用」の案内は出さない(v23.4.0 で変更済み)。
 - お知らせの記事は、本番反映の後に `node scripts/finalize-release-announcement.mjs --done-at <実際に実施した日時>` で実施済みの文面にする
   (テンプレート: `docs/release/2026-12-08-update.post-release.md`。記事ID・publishedAt は維持、updatedAt は実行時刻。既読は維持される)。
 
@@ -178,7 +178,7 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 - 共有したURLのプレビューが古いままのときは、まず `curl -s <記事のURL> | grep og:` でアプリが返す OGP を確認する。
   正しい値が返っていれば外部サービス側のキャッシュ(LINE は URL ごとに一定期間キャッシュする)。
 
-## いいね(後続リリース。v24.0.0 では無効)
+## いいね(後続リリース。v23.4.0 では無効)
 
 - 実装と Migration 046 はあるが、`src/lib/featureFlags.js` の `ANNOUNCEMENT_LIKES_ENABLED` が既定で無効(Vercel の本番・Preview のビルドでは環境変数を設定しない)。
   無効の間は、ハートを表示せず、いいねの RPC を呼ばない。ローカルのテスト(`tests/announcements/likes_share_e2e.mjs`)だけ `VITE_ANNOUNCEMENT_LIKES=enabled` でビルドする。
