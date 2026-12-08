@@ -110,7 +110,7 @@ try {
     check('記事: 本文の画像4枚の大きさをビルド時に読み取る', ['pro-schedule-calendar', 'pro-schedule-list', 'pro-attendance', 'pro-team-availability'].every((n) => a?.images?.[`/announcements/2026-12-08-update/${n}.webp`]?.[0] === 1200), a?.images)
     check('記事: 関連リンクは改定後(版ごとのURL)と現行の利用規約・プライバシーポリシー', JSON.stringify(a?.links?.map((l) => l.url)) === JSON.stringify(['/terms/2026-12-07', '/privacy-policy/2026-12-07-2', '/terms', '/privacy-policy']))
   }
-  check('初回記事: 2026-12-08 15:30 より前は表示しない', !A.getPublishedAnnouncements(Date.parse('2026-12-08T15:29:59+09:00')).some((a) => a.id === '2026-12-08-update'))
+  check('初回記事: 公開日時(2026-12-08 17:02)より前は表示せず、公開日時から表示する', !A.getPublishedAnnouncements(Date.parse('2026-12-08T17:01:59+09:00')).some((a) => a.id === '2026-12-08-update') && A.getPublishedAnnouncements(Date.parse('2026-12-08T17:02:00+09:00')).some((a) => a.id === '2026-12-08-update'))
   check('存在しない記事: null', A.getAnnouncement('no-such-article') === null && A.getAnnouncement(undefined) === null && A.getAnnouncement('__proto__') === null && (await A.loadAnnouncementBody('constructor')) === null)
   check('表示用の日付は JST(UTC では前日の 15:00 → 12月8日)', A.formatAnnouncementDate(Date.parse('2026-12-07T15:00:00Z')) === '2026年12月8日')
   check('本文の取得: 公開中の記事の Markdown を取得できる', (await A.loadAnnouncementBody('2026-12-08-update', T))?.includes('## アップデート実施日時'))
