@@ -49,7 +49,7 @@ check('変更していない: supabase/(Migration を追加・変更していな
 check('変更していない: api/(サーバー側の処理)', !changed.some((f) => f.startsWith('api/')))
 check('関連サイト(note へのリンク)を残している', fs.readFileSync(path.join(ROOT, 'src/lib/relatedSites.js'), 'utf8').includes('note.com') && fs.readFileSync(path.join(ROOT, 'src/components/HamburgerMenu.jsx'), 'utf8').includes('<RelatedSitesMenuItem />'))
 
-// package.json: 依存関係の追加(react-markdown・remark-gfm)だけ。バージョンは main と同じ(本番反映のときに上げる)
+// package.json: 依存関係の追加(react-markdown・remark-gfm)だけ。バージョンはリリースする 23.3.3
 {
   const before = JSON.parse(git('show', `${BASE}:package.json`))
   const after = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
@@ -57,7 +57,12 @@ check('関連サイト(note へのリンク)を残している', fs.readFileSync
   const changedDeps = Object.keys(before.dependencies).filter((k) => before.dependencies[k] !== after.dependencies[k])
   check('package.json: 追加した依存関係は react-markdown・remark-gfm だけ', JSON.stringify(added.sort()) === '["react-markdown","remark-gfm"]' && changedDeps.length === 0, { added, changedDeps })
   check('package.json: devDependencies・scripts は変更なし', JSON.stringify(before.devDependencies) === JSON.stringify(after.devDependencies) && JSON.stringify(before.scripts) === JSON.stringify(after.scripts))
-  check('package.json: バージョンは main と同じ(本番反映の承認後に上げる)', before.version === after.version, { before: before.version, after: after.version })
+  // リリースするバージョン。リリース前(main が 23.3.2)・リリース後(main が 23.3.3)のどちらで実行しても正しく判定する
+  const RELEASE_VERSION = '23.3.3'
+  const PREVIOUS_VERSION = '23.3.2'
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'))
+  check(`package.json: バージョンは ${RELEASE_VERSION}(main が ${PREVIOUS_VERSION} または ${RELEASE_VERSION})`, after.version === RELEASE_VERSION && [PREVIOUS_VERSION, RELEASE_VERSION].includes(before.version), { before: before.version, after: after.version })
+  check('package-lock.json: バージョンが package.json と一致', lock.version === after.version && lock.packages?.['']?.version === after.version, { lock: lock.version, root: lock.packages?.['']?.version })
 }
 
 // vite.config.js: お知らせのプラグインを追加しただけ(PWA の設定は変更なし)
@@ -183,6 +188,14 @@ for (const f of ['src/routes/Terms.jsx', 'src/routes/PrivacyPolicy.jsx', 'src/li
   check('比較表: 改定前の外部サービス・利用目的が main の記載と一致', ['Supabase', 'Vercel', 'Notion', 'Anthropic API'].every((w) => git('show', `${BASE}:src/routes/PrivacyPolicy.jsx`).includes(w)) && /目安として30日以内/.test(git('show', `${BASE}:src/routes/PrivacyPolicy.jsx`)))
   check('比較表: 保存期間(1年)・共有リンクの期限(最長120日・30日後に削除)が改定後の文書と一致', /1年を経過したもの/.test(git('show', `${FEATURE}:src/routes/PrivacyPolicy.jsx`)) && /発行から最長120日/.test(git('show', `${FEATURE}:src/routes/PrivacyPolicy.jsx`)) && /30日を経過したリンクの設定・ハッシュ値/.test(git('show', `${FEATURE}:src/routes/PrivacyPolicy.jsx`)))
 
+  check('比較表(第6項): 1年の保存期間の対象・対象外・共有リンクの削除・利用できなくなった場合の扱いが改定後のポリシーと一致', (() => {
+    const pp = git('show', `${FEATURE}:src/routes/PrivacyPolicy.jsx`)
+    return priv.includes('この1年の保存期間はこれらの情報に限ったもので、練習予定、試合・練習・シューティングの記録、スタッツ、選手情報、チーム情報その他の情報には適用されません')
+      && pp.includes('練習予定、試合・練習・シューティングの記録(開催日・時刻・場所を含みます)、スタッツ、選手情報、チーム情報その他の情報には適用されません')
+      && priv.includes('有効期限切れまたは無効化から30日を経過したリンクの設定・ハッシュ値を削除します') && pp.includes('有効期限切れまたは無効化から30日を経過したリンクの設定・ハッシュ値は、毎日自動で削除します')
+      && priv.includes('閲覧・編集できなくなりますが、直ちには削除せず') && pp.includes('閲覧・編集できなくなりますが、利用できなくなったことを理由として直ちに削除することはなく')
+  })())
+  check('セキュリティ: 機密情報の保護の説明は指定の文言', body.includes('認証情報や招待リンクなどの機密情報が、ログにそのまま記録されることを防ぐための保護処理を強化しました。') && !body.includes('秘密の鍵の管理'))
   // 画像
   const imgs = [...md.matchAll(/\/announcements\/[A-Za-z0-9/_.-]+\.(?:webp|png|jpe?g)/g)].map((m) => m[0])
   check('画像: カバー画像(WebP)と機能紹介の画像4枚を設定', md.includes('coverImage: "/announcements/2026-12-08-update/cover.webp"') && /coverAlt: "[^"]{5,}"/.test(md) && new Set(imgs).size === 5, imgs)
@@ -196,5 +209,7 @@ for (const f of ['src/routes/Terms.jsx', 'src/routes/PrivacyPolicy.jsx', 'src/li
 
 for (const r of results) console.log(r)
 const fail = results.filter((r) => r.startsWith('FAIL')).length
-console.log(`TOTAL: ${results.length - fail}/${results.length} PASS`)
+const total = results.filter((r) => !r.startsWith('INFO')).length
+const pass = results.filter((r) => r.startsWith('PASS')).length
+console.log(`TOTAL: ${pass}/${total} PASS(FAIL ${fail}件。INFO の行は件数に含めない)`)
 process.exit(fail ? 1 : 0)
