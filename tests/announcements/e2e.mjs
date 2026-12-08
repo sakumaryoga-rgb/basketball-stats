@@ -470,6 +470,21 @@ try {
     await sleep(1500)
     check('いいね(無効): ハートを表示しない・いいねの RPC を呼ばない・404 にならない', (await page.getByTestId('announcement-like').count()) === 0 && rpcs.length === 0 && notFound.length === 0, { rpcs, notFound })
     check('いいね(無効): 記事の本文と共有ボタンは通常どおり表示する・エラーのログがない', (await page.locator('main h1').count()) === 1 && await page.getByTestId('announcement-share').isVisible() && pageErrors.length === 0 && !logs.some((l) => l.startsWith('error') && /like|404/i.test(l)), { pageErrors, logs: logs.filter((l) => l.startsWith('error')) })
+    const ib = await page.getByTestId('announcement-share-header').boundingBox()
+    const hb = await page.locator('main h1').boundingBox()
+    const noOverlap = ib.x >= hb.x + hb.width - 1 || ib.y >= hb.y + hb.height
+    check('共有アイコン(右上・スマートフォン): aria-label・44px 以上・タイトルと重ならない', (await page.getByTestId('announcement-share-header').getAttribute('aria-label')) === 'この記事を共有' && ib.width >= 44 && ib.height >= 44 && noOverlap, { ib, hb })
+    await page.screenshot({ path: path.join(SHOTS, '19_スマホ_記事の右上の共有アイコン.png') })
+    await ctx.close()
+  }
+  {
+    const { ctx, page } = await device(users.member, { team: TEAM_A, view: DESKTOP })
+    await page.goto(`${PROD}/announcements/2026-12-08-update`)
+    await page.getByTestId('announcement-share-header').waitFor()
+    const ib = await page.getByTestId('announcement-share-header').boundingBox()
+    const hb = await page.locator('main h1').boundingBox()
+    check('共有アイコン(右上・PC): タイトルと重ならない', ib.x >= hb.x + hb.width - 1 || ib.y >= hb.y + hb.height, { ib, hb })
+    await page.screenshot({ path: path.join(SHOTS, '20_PC_記事の右上の共有アイコン.png') })
     await ctx.close()
   }
 } catch (e) {

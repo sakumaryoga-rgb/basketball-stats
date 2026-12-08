@@ -401,6 +401,50 @@ try {
     await page.screenshot({ path: path.join(SHOTS, '07_PC_いいね前.png') })
     await ctx.close()
   }
+  // ===== 8. 記事の右上の共有アイコン =====
+  const overlap = (a, b) => !(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y)
+  {
+    const { ctx, page } = await device(users.member, { team: TEAM_A, share: 'ok' })
+    await openArticle(page, PROD, '?t=SECRET_INVITE_TOKEN#x')
+    const icon = page.getByTestId('announcement-share-header')
+    const label = await icon.getAttribute('aria-label')
+    const ib = await icon.boundingBox()
+    const hb = await page.locator('main h1').boundingBox()
+    const style = await icon.evaluate((b) => ({ bg: getComputedStyle(b).backgroundColor, text: b.textContent.trim(), svg: b.querySelector('svg')?.classList.contains('lucide-share2') || b.querySelector('svg')?.classList.contains('lucide-share-2') }))
+    check('共有アイコン(右上): Share2 のアイコンだけ(文字なし・背景の塗りつぶしなし)・aria-label・タップできる範囲 44px 以上', label === 'この記事を共有' && style.text === '' && style.svg && /rgba\(0, 0, 0, 0\)|transparent/.test(style.bg) && ib.width >= 44 && ib.height >= 44, { label, style, ib })
+    check('共有アイコン(右上・スマートフォン): 記事タイトルと重ならず、タイトルの右側(画面の右端の内側)にある', !overlap(ib, hb) && ib.x >= hb.x + hb.width - 1 && ib.x + ib.width <= 390 && ib.y < hb.y + hb.height, { ib, hb })
+    await page.screenshot({ path: path.join(SHOTS, '08_スマートフォン_記事の右上の共有アイコン.png') })
+    await icon.tap()
+    await sleep(500)
+    const shared = await page.evaluate(() => window.__shared)
+    check('共有アイコン(右上): 記事の下の共有ボタンと同じ処理(タイトル・概要・本番の正規のURL。トークン・クエリを含まない)', shared.length === 1 && shared[0].title === TITLE && shared[0].url === CANONICAL && shared[0].text?.startsWith('12月9日0:00のアップデートで'), shared)
+    check('共有アイコン(右上): 記事の下の共有ボタンも引き続き表示される', await page.getByTestId('announcement-share').isVisible())
+    await ctx.close()
+  }
+  {
+    const { ctx, page } = await device(users.member, { team: TEAM_A, share: 'none', view: DESKTOP })
+    await openArticle(page, PV)
+    const ib = await page.getByTestId('announcement-share-header').boundingBox()
+    const hb = await page.locator('main h1').boundingBox()
+    check('共有アイコン(右上・PC): 記事タイトルと重ならない', !overlap(ib, hb) && ib.x >= hb.x + hb.width - 1, { ib, hb })
+    await page.getByTestId('announcement-share-header').click()
+    await sleep(600)
+    const clip = await page.evaluate(() => navigator.clipboard.readText())
+    const headerMsg = await page.getByTestId('announcement-share-header-message').textContent()
+    check('共有アイコン(右上・Web Share API 非対応): 本番の正規のURLをコピーし、アイコンの近くに「リンクをコピーしました」(記事の下には出さない)', clip === CANONICAL && headerMsg === 'リンクをコピーしました' && (await message(page)) === '', { clip, headerMsg })
+    await page.screenshot({ path: path.join(SHOTS, '09_PC_記事の右上の共有アイコン_コピー後.png') })
+    await ctx.close()
+  }
+  {
+    const { ctx, page } = await device(users.member, { team: TEAM_A, view: { ...MOBILE, viewport: { width: 320, height: 640 } } })
+    await openArticle(page)
+    const ib = await page.getByTestId('announcement-share-header').boundingBox()
+    const hb = await page.locator('main h1').boundingBox()
+    const scrollX = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    check('共有アイコン(右上・幅 320px): タイトルと重ならず、横にはみ出さない', !overlap(ib, hb) && ib.x + ib.width <= 320 && scrollX, { ib, hb, scrollX })
+    await ctx.close()
+  }
+
   check('最終: DB のいいね数(2件)と表示が一致し、重複がない', dbCount() === 2 && sql(`select count(distinct user_id) from announcement_likes where announcement_id = '${AID}'`) === '2', dbCount())
 } catch (e) {
   check('テストが最後まで実行できる', false, String(e?.stack ?? e).slice(0, 600))
