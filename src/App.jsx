@@ -24,6 +24,7 @@ import { Layout } from '@/components/Layout'
 import { InAppBrowserBanner } from '@/components/InAppBrowserBanner'
 import { ExternalBrowserGate } from '@/components/ExternalBrowserGate'
 import { UpdatePrompt } from '@/components/UpdatePrompt'
+import { LazyPage } from '@/components/announcements/LazyPage'
 
 function FullScreenLoader() {
   return (
@@ -47,22 +48,6 @@ const Announcements = lazy(() => import('@/routes/Announcements').then((m) => ({
 const AnnouncementDetail = lazy(() => import('@/routes/AnnouncementDetail').then((m) => ({ default: m.AnnouncementDetail })))
 const TermsUpcoming = lazy(() => import('@/routes/TermsUpcoming').then((m) => ({ default: m.TermsUpcoming })))
 const PrivacyPolicyUpcoming = lazy(() => import('@/routes/PrivacyPolicyUpcoming').then((m) => ({ default: m.PrivacyPolicyUpcoming })))
-
-function PageLoader() {
-  return (
-    <div className="flex justify-center py-16">
-      <Loader2 className="size-5 animate-spin text-muted-foreground" />
-    </div>
-  )
-}
-
-function lazyPage(Component) {
-  return (
-    <Suspense fallback={<PageLoader />}>
-      <Component />
-    </Suspense>
-  )
-}
 
 // 運営者専用の/adminは、匿名認証・チームセッション(useSession/useTeams)を一切使わない
 // 完全に独立した画面のため、それらのフックを呼び出すMainAppとはRoutesの段階で分離する
@@ -169,11 +154,11 @@ function MainApp() {
           <Route path="/terms" element={<Terms />} />
           <Route path="/operator" element={<OperatorInfo />} />
           {/* お知らせ(運営からの公式のお知らせ)。チームへの所属は不要 */}
-          <Route path="/announcements" element={lazyPage(Announcements)} />
-          <Route path="/announcements/:id" element={lazyPage(AnnouncementDetail)} />
+          <Route path="/announcements" element={<LazyPage component={Announcements} />} />
+          <Route path="/announcements/:id" element={<LazyPage component={AnnouncementDetail} />} />
           {/* 改定予定の利用規約・プライバシーポリシー(予告版。まだ効力はなく、同意の判定には使わない) */}
-          <Route path="/terms/upcoming" element={lazyPage(TermsUpcoming)} />
-          <Route path="/privacy-policy/upcoming" element={lazyPage(PrivacyPolicyUpcoming)} />
+          <Route path="/terms/upcoming" element={<LazyPage component={TermsUpcoming} />} />
+          <Route path="/privacy-policy/upcoming" element={<LazyPage component={PrivacyPolicyUpcoming} />} />
 
           {activeTeam && (
             <>
