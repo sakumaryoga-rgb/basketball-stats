@@ -38,11 +38,18 @@ sql(`insert into auth.users(id) values ${Object.values(users).map((u) => `('${u}
      insert into team_members(team_id, user_id) values ('${TEAM_A}', '${users.member}'), ('${TEAM_B}', '${users.member}'), ('${TEAM_A}', '${users.pv}'), ('${TEAM_A}', '${users.pc}')`)
 const counts = (u) => ({ pv: Number(sql(`select count(*) from page_views where user_id = '${u}'`)), ce: Number(sql(`select count(*) from client_errors where user_id = '${u}'`)), uc: Number(sql(`select count(*) from user_consents where user_id = '${u}'`)) })
 const { TERMS_VERSION, PRIVACY_VERSION } = await import(path.join(ROOT, 'src/lib/legal.js'))
+// 正式リリース前(main: 現行の版 2026-09-08-2)と、正式リリース用のブランチ(feature/practice-schedule: 改定後の版 2026-12-07)の
+// どちらでも実行できるよう、/terms・/privacy-policy に表示される版を判定する
+const RELEASED = TERMS_VERSION === '2026-12-07'
 
 // ===== ビルド(本番用・Preview 用。どちらもテスト記事を含める) =====
 async function makeBuild(port, deployEnv) {
   const envDir = mkdtempSync(path.join(tmpdir(), 'ann-env-'))
   writeFileSync(path.join(envDir, '.env'), `VITE_SUPABASE_URL=http://localhost:${port}\nVITE_SUPABASE_ANON_KEY=${jwt({ role: 'anon' })}\n${deployEnv ? `VITE_DEPLOY_ENV=${deployEnv}\n` : ''}`)
+  // feature/practice-schedule の vite.config.js は VITE_DEPLOY_ENV を VERCEL_ENV から設定する(Vercel のビルドと同じ)。
+  // main は .env の VITE_DEPLOY_ENV を使う。どちらでも Preview 用のビルドになるよう両方を設定する
+  if (deployEnv) process.env.VERCEL_ENV = deployEnv
+  else delete process.env.VERCEL_ENV
   const outDir = mkdtempSync(path.join(tmpdir(), 'ann-dist-'))
   process.env.ANNOUNCEMENTS_EXTRA_DIR = path.join(ROOT, 'tests/announcements/fixtures')
   await build({ root: ROOT, configFile: path.join(ROOT, 'vite.config.js'), envDir, logLevel: 'error', build: { outDir, emptyOutDir: true } })
@@ -240,10 +247,13 @@ try {
     await page.goto(`${PROD}/terms`)
     await page.getByRole('heading', { name: '利用規約' }).waitFor()
     const cur = await page.locator('main').innerText()
-    check('現行の利用規約: 現行の版(最終更新日 2026年9月8日)のまま・改定後の条文や案内を含まない', cur.includes('最終更新日: 2026年9月8日') && !cur.includes('第5条の2') && !cur.includes('予告版') && !cur.includes('アップデート実施後から適用'))
+    if (RELEASED) check('利用規約(正式リリース用のブランチ): /terms は改定後の版・「アップデート実施後から適用」の案内を含まない', cur.includes('第5条の2') && !cur.includes('予告版') && !cur.includes('アップデート実施後から適用'))
+    else check('現行の利用規約: 現行の版(最終更新日 2026年9月8日)のまま・改定後の条文や案内を含まない', cur.includes('最終更新日: 2026年9月8日') && !cur.includes('第5条の2') && !cur.includes('予告版') && !cur.includes('アップデート実施後から適用'))
     await page.goto(`${PROD}/privacy-policy`)
     await page.getByRole('heading', { name: 'プライバシーポリシー' }).waitFor()
-    { const t = await page.locator('main').innerText(); check('現行のプライバシーポリシー: 現行の版(最終更新日 2026年9月8日)のまま・改定後の内容や案内を含まない', t.includes('最終更新日: 2026年9月8日') && !t.includes('予告版') && !t.includes('アップデート実施後から適用') && !t.includes('(7) スケジュール調整')) }
+    { const t = await page.locator('main').innerText()
+      if (RELEASED) check('プライバシーポリシー(正式リリース用のブランチ): /privacy-policy は改定後の版・「アップデート実施後から適用」の案内を含まない', t.includes('(7) スケジュール調整') && !t.includes('予告版') && !t.includes('アップデート実施後から適用'))
+      else check('現行のプライバシーポリシー: 現行の版(最終更新日 2026年9月8日)のまま・改定後の内容や案内を含まない', t.includes('最終更新日: 2026年9月8日') && !t.includes('予告版') && !t.includes('アップデート実施後から適用') && !t.includes('(7) スケジュール調整')) }
 
     // 不正な HTML・URL
     await page.goto(`${PROD}/announcements/test-unsafe-content`)
