@@ -1,4 +1,5 @@
 import { matchPath } from 'react-router-dom'
+import { REVISED_PRIVACY_PATH, REVISED_TERMS_PATH } from './legalRevised.js'
 
 // 記録(page_views・client_errors)に残す画面のパス。App.jsx の Route path と対応させる。
 // 動的な部分(招待URLのトークン・試合や選手のID)を含まない形に置き換え、画面の種別だけを残す
@@ -11,6 +12,10 @@ const ROUTE_PATTERNS = [
   '/terms',
   '/operator',
   '/billing',
+  '/announcements',
+  '/announcements/:id',
+  REVISED_TERMS_PATH,
+  REVISED_PRIVACY_PATH,
   '/admin',
   '/games',
   '/games/t/:tournamentId',

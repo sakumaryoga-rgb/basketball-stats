@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
-import { Menu, Megaphone, HelpCircle, Mail, Shield, FileText, Info, Link2, ChevronRight, ChevronDown, RefreshCw, BadgeCheck } from 'lucide-react'
+import { Menu, Bell, Megaphone, HelpCircle, Mail, Shield, FileText, Info, Link2, ChevronRight, ChevronDown, RefreshCw, BadgeCheck } from 'lucide-react'
 import { Sheet, SheetTrigger, SheetContent, SheetHeader, SheetTitle, SheetClose } from '@/components/ui/sheet'
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { RelatedSitesList } from '@/components/RelatedSitesList'
 import { APP_VERSION } from '@/lib/appVersion'
 import { applyUpdate, getState, subscribe } from '@/lib/swUpdate'
+import { useAnnouncements } from '@/lib/announcementReadState'
 
 function ComingSoonItem({ icon: Icon, label }) {
   return (
@@ -19,11 +20,12 @@ function ComingSoonItem({ icon: Icon, label }) {
   )
 }
 
-function MenuLink({ icon: Icon, label, to, href }) {
+function MenuLink({ icon: Icon, label, to, href, badge = null }) {
   const content = (
     <>
       <Icon className="size-4 shrink-0" />
       <span className="flex-1 text-sm text-left">{label}</span>
+      {badge}
       <ChevronRight className="size-4 text-muted-foreground shrink-0" />
     </>
   )
@@ -99,19 +101,48 @@ function VersionFooter() {
   )
 }
 
+// 未読のお知らせの印(赤いドット)。既読の管理は lib/announcementReadState.js(この端末・このブラウザごと)
+function NewDot({ className = '' }) {
+  return <span aria-hidden="true" className={`block size-2 rounded-full bg-primary ${className}`} />
+}
+
 export function HamburgerMenu() {
+  const { unreadCount } = useAnnouncements()
+  const hasUnread = unreadCount > 0
+
   return (
     <Sheet>
       <SheetTrigger
-        render={<Button variant="ghost" size="icon-sm" aria-label="メニュー" />}
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="relative"
+            aria-label={hasUnread ? `メニュー(未読のお知らせが${unreadCount}件あります)` : 'メニュー'}
+          />
+        }
       >
         <Menu className="size-5" />
+        {hasUnread && <NewDot className="absolute top-0.5 right-0.5 ring-2 ring-background" />}
       </SheetTrigger>
       <SheetContent side="right" className="w-full p-0">
         <SheetHeader className="border-b pt-[calc(1rem+env(safe-area-inset-top))]">
           <SheetTitle>メニュー</SheetTitle>
         </SheetHeader>
         <nav className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
+          <MenuLink
+            icon={Bell}
+            label="お知らせ"
+            to="/announcements"
+            badge={
+              hasUnread ? (
+                <span className="flex items-center">
+                  <NewDot />
+                  <span className="sr-only">未読のお知らせが{unreadCount}件あります</span>
+                </span>
+              ) : null
+            }
+          />
           <ComingSoonItem icon={Megaphone} label="BASKETBALL STATSに広告を出す" />
           <ComingSoonItem icon={HelpCircle} label="よくある質問" />
           <MenuLink icon={Mail} label="お問い合わせ" to="/contact" />

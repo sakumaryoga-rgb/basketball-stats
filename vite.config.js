@@ -4,6 +4,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { announcementsPlugin } from './vite-plugins/announcements.js'
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -15,6 +16,8 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    // お知らせの記事(src/content/announcements/*.md)の読み込み・検査(下書きは本番用のビルドに含めない)
+    announcementsPlugin(),
     VitePWA({
       // registerType:'autoUpdate'は、vite-plugin-pwaのvirtual:pwa-registerクライアント側の
       // 実装上、onNeedRefreshコールバックが一切発火しない(waitingイベントを購読しない)モードに
