@@ -2,6 +2,8 @@
 //   実行: node tests/announcements/likes_share_unit.mjs
 import path from 'node:path'
 import { createServer } from 'vite'
+// いいねは既定で無効(src/lib/featureFlags.js)。いいねの処理の確認のため、有効にして読み込む
+process.env.VITE_ANNOUNCEMENT_LIKES = 'enabled'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..')
 const results = []

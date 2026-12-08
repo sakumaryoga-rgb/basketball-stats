@@ -27,8 +27,8 @@ export function TermsRevised() {
       </button>
 
       <div>
-        <h1 className="text-2xl font-heading tracking-wide">利用規約<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">改定後</span></h1>
-        <p className="text-xs text-muted-foreground mt-1">版: {REVISED_TERMS_VERSION} ・ 適用開始: {REVISED_EFFECTIVE_LABEL}に予定しているアップデートの実施後</p>
+        <h1 className="text-2xl font-heading tracking-wide">利用規約<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">版 {REVISED_TERMS_VERSION}</span></h1>
+        <p className="text-xs text-muted-foreground mt-1">版: {REVISED_TERMS_VERSION} ・ 施行日: {REVISED_EFFECTIVE_LABEL}</p>
       </div>
 
       <RevisedLegalNotice currentPath="/terms" currentLabel="利用規約" />

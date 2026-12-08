@@ -13,6 +13,8 @@ import path from 'node:path'
 import { createHmac } from 'node:crypto'
 import { build } from 'vite'
 import { chromium } from 'playwright-core'
+// いいねは既定で無効(src/lib/featureFlags.js)。このテストは後続リリースの確認のため、有効にしたビルドで行う
+process.env.VITE_ANNOUNCEMENT_LIKES = 'enabled'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..')
 const SHOTS = path.resolve(process.argv[2] ?? path.join(tmpdir(), 'likes-share-shots'))

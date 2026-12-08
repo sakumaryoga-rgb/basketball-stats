@@ -24,3 +24,8 @@ export const PAID_TERMS_STATUS = { final: false }
 export const PRIVACY_PAID_SECTION_STATUS = { final: false }
 
 export const PRIVACY_UPDATED_LABEL = '2026年12月7日'
+
+// 施行日(この版の利用規約・プライバシーポリシーが適用され始めた日 = 正式アップデートの実施日)。
+// 最終更新日(*_UPDATED_LABEL: 文書を実際に更新した日)とは区別して表示する。版数とも別に管理する。
+// 正式アップデートの実施日が予定(2026年12月9日)からずれた場合は、実際の実施日に変更する(事実と異なる日を表示しない)
+export const LEGAL_EFFECTIVE_LABEL = '2026年12月9日'

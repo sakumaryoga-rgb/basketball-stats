@@ -1,5 +1,7 @@
 // お知らせ機能(feature/legal-change-notice)の静的な確認(main との差分・変更してはいけないファイル・改定後の規約の文面・記事の内容)
-//   実行: node tests/announcements/static_checks.mjs [比較元(既定: origin/main)] [改定後の規約の基準(既定: origin/feature/practice-schedule)]
+//   【事前周知(v23.3.3)用】main(06365c7)と b7cf3f9 の差分・v23.3.3 の変更範囲を確かめる。正式リリース用のブランチ(feature/practice-schedule)では
+//   規約・Migration・画面がすべて変わっているため対象外(実行すると「対象外」と表示して終了する)。正式リリースの確認は tests/release/static_checks_release.mjs
+//   実行: node tests/announcements/static_checks_notice.mjs [比較元(既定: origin/main)] [改定後の規約の基準(既定: origin/feature/practice-schedule)]
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -9,6 +11,10 @@ const BASE = process.argv[2] ?? 'origin/main'
 const FEATURE = process.argv[3] ?? 'origin/feature/practice-schedule'
 const git = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8' })
 const results = []
+if (fs.readFileSync(path.join(ROOT, 'src/lib/legal.js'), 'utf8').includes("export const TERMS_VERSION = '2026-12-07'")) {
+  console.log('対象外: このブランチは正式リリース用(規約の版数 2026-12-07)。事前周知(v23.3.3)用の確認は main で実行する。正式リリースの確認は tests/release/static_checks_release.mjs')
+  process.exit(0)
+}
 const check = (l, ok, d) => results.push(`${ok ? 'PASS' : 'FAIL'} | ${l}${ok ? '' : ` | ${JSON.stringify(d)?.slice(0, 500)}`}`)
 
 // 作業ツリーを含めた main との差分(コミット前でも確認できるよう、未追跡のファイルも含める)

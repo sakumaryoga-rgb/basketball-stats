@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronLeft } from 'lucide-react'
-import { TERMS_UPDATED_LABEL, TERMS_VERSION } from '@/lib/legal'
+import { TERMS_UPDATED_LABEL, TERMS_VERSION, LEGAL_EFFECTIVE_LABEL } from '@/lib/legal'
 
 const CONTACT_EMAIL = 'basketballstats.help@gmail.com'
 
@@ -33,7 +33,7 @@ export function Terms({ standalone = false }) {
 
       <div>
         <h1 className="text-2xl font-heading tracking-wide">利用規約</h1>
-        <p className="text-xs text-muted-foreground mt-1">最終更新日: {TERMS_UPDATED_LABEL}</p>
+        <p className="text-xs text-muted-foreground mt-1">最終更新日: {TERMS_UPDATED_LABEL} ・ 施行日: {LEGAL_EFFECTIVE_LABEL}</p>
       </div>
 
       <p className="text-sm text-muted-foreground leading-relaxed">

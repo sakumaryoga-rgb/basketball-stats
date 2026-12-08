@@ -145,7 +145,8 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 
 - 版数・URL・適用開始の日時・ページ先頭の案内文は `src/lib/legalRevised.js` で管理する。
 - これらのページは閲覧専用。現行の版数(`src/lib/legal.js`)、同意の判定・同意の記録には一切関係しない(開いても同意したことにはならない)。
-- 本文は feature/practice-schedule のレビュー済みの文面と同じであることを `tests/announcements/static_checks.mjs` で確認する。改定後の文面を直す場合は、feature/practice-schedule 側とあわせて直す。
+- 本文は `/terms`・`/privacy-policy` と同じであること、公開済みの版(main の版別ページ)を上書きしていないことを `tests/release/static_checks_release.mjs` で確認する
+  (事前周知の時点の確認は `tests/announcements/static_checks_notice.mjs`)。版ごとの文書は上書きしない。文書を実質的に変える場合は新しい版数・新しいURLを作る。
 
 ### アップデートの日時が変わった(延期した)場合
 
@@ -156,4 +157,20 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 ### 正式リリース(feature/practice-schedule の取り込み)後
 
 - `/terms`・`/privacy-policy` が改定後の版になり、再同意の画面で同意を求める(feature/practice-schedule の実装)。
-- 版ごとのURL(`/terms/2026-12-07` など)は、お知らせの記事のリンク先として残す。ページ先頭の案内文(「アップデート実施後から適用」)は、正式リリース後に「適用中」の表現へ変えるか、現行のページへの移動に置き換える(別途判断)。
+- 版ごとのURL(`/terms/2026-12-07` など)は、お知らせの記事のリンク先として残す。ページ先頭の案内は「2026年12月9日施行の版」(施行日は `LEGAL_EFFECTIVE_LABEL`)とし、
+  「アップデート実施後から適用」の案内は出さない(v24.0.0 で変更済み)。
+- お知らせの記事は、本番反映の後に `node scripts/finalize-release-announcement.mjs --done-at <実際に実施した日時>` で実施済みの文面にする
+  (テンプレート: `docs/release/2026-12-08-update.post-release.md`。記事ID・publishedAt は維持、updatedAt は実行時刻。既読は維持される)。
+
+## 共有ボタン・記事ごとの OGP
+
+- 記事の詳細ページの「共有」: Web Share API(非対応はURLのコピー)。共有するURLは常に `https://basketball-stats-mu.vercel.app/announcements/<記事ID>`(`src/lib/announcementShare.js`)。
+- ビルド時に `announcements/<記事ID>/index.html`(記事のタイトル・概要・OGP 画像)を出力する(`vite-plugins/announcements.js`)。OGP 画像は
+  `public/og/announcements/<記事ID>-v<番号>.jpg`(1200×630 前後の JPEG。差し替えるときは番号を上げた新しいファイルにする)。
+
+## いいね(後続リリース。v24.0.0 では無効)
+
+- 実装と Migration 046 はあるが、`src/lib/featureFlags.js` の `ANNOUNCEMENT_LIKES_ENABLED` が既定で無効(Vercel の本番・Preview のビルドでは環境変数を設定しない)。
+  無効の間は、ハートを表示せず、いいねの RPC を呼ばない。ローカルのテスト(`tests/announcements/likes_share_e2e.mjs`)だけ `VITE_ANNOUNCEMENT_LIKES=enabled` でビルドする。
+- 有効にする前に必要なこと: プライバシーポリシーの改定(新しい版)・周知、046 の本番適用、同意の確認(後続リリースの設計を参照)。
+  記事を公開するときは `supabase/ops/046_register_announcement.sql` で記事を登録する。

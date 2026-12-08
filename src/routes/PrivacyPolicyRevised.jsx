@@ -27,8 +27,8 @@ export function PrivacyPolicyRevised() {
       </button>
 
       <div>
-        <h1 className="text-2xl font-heading tracking-wide">プライバシーポリシー<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">改定後</span></h1>
-        <p className="text-xs text-muted-foreground mt-1">版: {REVISED_PRIVACY_VERSION} ・ 適用開始: {REVISED_EFFECTIVE_LABEL}に予定しているアップデートの実施後</p>
+        <h1 className="text-2xl font-heading tracking-wide">プライバシーポリシー<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">版 {REVISED_PRIVACY_VERSION}</span></h1>
+        <p className="text-xs text-muted-foreground mt-1">版: {REVISED_PRIVACY_VERSION} ・ 施行日: {REVISED_EFFECTIVE_LABEL}</p>
         {!REVISED_PRIVACY_PAID_SECTION_FINAL && (
           <p className="mt-2 rounded-xl border border-dashed border-amber-500 bg-amber-400/10 px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-300">
             有料機能の契約者に関する記載((8)、Stripeへの提供など)は、有料機能の提供開始に向けた確定前の案です。現在、有料機能のお申し込み・お支払いはできません。

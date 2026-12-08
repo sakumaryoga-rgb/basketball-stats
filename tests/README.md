@@ -35,3 +35,13 @@ Stripeのテストモードで実際の連携を確認する手順は `tests/bil
 
 管理画面をローカルで確認する場合は `npm run build` のあと `node tests/billing/devserver.mjs`
 (http://localhost:5300/admin、パスワードは既定で `admin-pass`)。
+
+## 正式リリース(v24.0.0)の確認
+
+- 静的な確認: `node tests/release/static_checks_release.mjs`(Migration 036〜045 の不変性・いいねの無効・規約の版数と本文・再同意・PWA・決済の無効)。
+  事前周知(v23.3.3)の確認は `tests/announcements/static_checks_notice.mjs`(main で実行)。
+- 回帰テストは Migration 036〜045 だけを適用したローカルDBで行う(046 は適用しない)。いいね(046)のテストは別に実行する
+  (`tests/db/test_announcement_likes.sh`、`VITE_ANNOUNCEMENT_LIKES=enabled` でビルドする `tests/announcements/likes_share_*.mjs`)。
+- 共有リンクのセキュリティ: `node tests/security/share_links_api.mjs` → `node tests/security/share_links_ui.mjs`(同じDBで、この順に実行)。
+  非公開のチーム情報にアクセスできる問題が検出された場合は、解消するまで正式リリースを保留する。
+- 自動削除の運用SQL: `bash tests/db/test_retention_ops.sh`(supabase/ops/retention/ の R01〜R11)。

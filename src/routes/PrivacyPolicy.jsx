@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ChevronLeft } from 'lucide-react'
-import { PRIVACY_PAID_SECTION_STATUS, PRIVACY_UPDATED_LABEL, PRIVACY_VERSION } from '@/lib/legal'
+import { PRIVACY_PAID_SECTION_STATUS, PRIVACY_UPDATED_LABEL, PRIVACY_VERSION, LEGAL_EFFECTIVE_LABEL } from '@/lib/legal'
 
 const CONTACT_EMAIL = 'basketballstats.help@gmail.com'
 
@@ -33,7 +33,7 @@ export function PrivacyPolicy({ standalone = false }) {
 
       <div>
         <h1 className="text-2xl font-heading tracking-wide">プライバシーポリシー</h1>
-        <p className="text-xs text-muted-foreground mt-1">最終更新日: {PRIVACY_UPDATED_LABEL}</p>
+        <p className="text-xs text-muted-foreground mt-1">最終更新日: {PRIVACY_UPDATED_LABEL} ・ 施行日: {LEGAL_EFFECTIVE_LABEL}</p>
         {!PRIVACY_PAID_SECTION_STATUS.final && (
           <p className="mt-2 rounded-xl border border-dashed border-amber-500 bg-amber-400/10 px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-300">
             有料機能の契約者に関する記載((8)、Stripeへの提供など)は、有料機能の提供開始に向けた確定前の案です。現在、有料機能のお申し込み・お支払いはできません。
