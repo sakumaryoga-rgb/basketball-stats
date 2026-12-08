@@ -10,6 +10,7 @@ import { startCheckout } from '@/lib/billingApi'
 import { Input } from '@/components/ui/input'
 import { useContractorEmail } from '@/hooks/useContractorEmail'
 import { cn } from '@/lib/utils'
+import { PAID_LEGAL_DOCS_PUBLIC } from '@/lib/featureFlags'
 
 const FEATURES = [
   { icon: Flame, title: '参加できる人数が一目で分かる', body: 'PRACTICEカレンダーに、同じ時間帯に集まれる最大人数を表示' },
@@ -129,9 +130,9 @@ export function PaidFeatureIntro({ teamId, teamName, feature, demo }) {
             : '試合・練習・シューティングの記録、PLAYERS・TEAM・LEADERSなどの機能はこれまでどおり無料です'}
         </p>
         <p className="flex flex-wrap justify-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-          {accepting && <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>}
+          {accepting && PAID_LEGAL_DOCS_PUBLIC && <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>}
           <Link to="/privacy-policy" className="underline">プライバシーポリシー</Link>
-          {accepting && <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>}
+          {accepting && PAID_LEGAL_DOCS_PUBLIC && <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>}
         </p>
       </div>
 

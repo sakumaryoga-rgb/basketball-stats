@@ -45,7 +45,7 @@ try {
   const G = await load('/src/lib/reconsentExempt.js')
   const ex = (p) => G.isReconsentExempt(p)
   check('再同意の除外: お知らせの一覧・記事', ex('/announcements') && ex('/announcements/2026-12-08-update'))
-  check('再同意の除外: 版ごとの規約・現行の規約・招待URL・オンボーディング', ex('/terms/2026-12-07') && ex('/privacy-policy/2026-12-07-2') && ex('/terms') && ex('/privacy-policy') && ex('/t/abc') && ex('/onboarding') && ex('/contact') && ex('/operator'))
+  check('再同意の除外: 版ごとの規約・現行の規約・招待URL・オンボーディング', ex('/terms/2026-12-07') && ex('/privacy-policy/2026-12-07-2') && ex('/privacy-policy/2026-12-07-3') && ex('/terms') && ex('/privacy-policy') && ex('/t/abc') && ex('/onboarding') && ex('/contact') && ex('/operator'))
   check('再同意の除外にしない: 通常の画面・似た名前のパス', !ex('/games') && !ex('/team') && !ex('/announcementsX') && !ex('/terms-x') && !ex('/schedule') && !ex('/'))
 
   const P = await import(path.join(ROOT, 'vite-plugins/announcements.js'))

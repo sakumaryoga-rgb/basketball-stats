@@ -151,6 +151,7 @@ try {
     check('メニュー: 「お知らせ」をメニューの一番上に表示し、未読の赤いドットを付ける', first.startsWith('お知らせ') && (await page.locator('[role="dialog"] nav > a').first().locator('.bg-primary.rounded-full').count()) === 1, first)
     check('メニュー: ベルのアイコン', (await page.locator('[role="dialog"] nav > a').first().locator('svg.lucide-bell').count()) === 1)
     check('メニュー: 関連サイト(note)のリンクは残っている', (await page.getByText('関連サイト').count()) === 1)
+    check('メニュー: 未確定の文書(特定商取引法に基づく表記・有料機能利用規約)への導線を出さない・利用規約とプライバシーポリシーは表示', (await page.locator('[role="dialog"] a[href="/legal/tokushoho"], [role="dialog"] a[href="/legal/paid-terms"]').count()) === 0 && (await page.locator('[role="dialog"] a[href="/terms"]').count()) === 1 && (await page.locator('[role="dialog"] a[href="/privacy-policy"]').count()) === 1)
     await shot(page, '02_スマホ_メニュー_お知らせ_未読.png')
 
     await page.locator('[role="dialog"] nav > a').first().tap()
@@ -236,9 +237,17 @@ try {
     const ss = await page.evaluate(() => ({ t: sessionStorage.getItem('viewedTermsVersion'), p: sessionStorage.getItem('viewedPrivacyVersion'), c: localStorage.getItem('termsAndPrivacyConsent') }))
     check('改定後の規約のページ: 開いても同意ポップアップの「確認済み」の印を付けない・同意の保存を変えない', ss.t === null && ss.p === null && JSON.parse(ss.c).termsVersion === TERMS_VERSION, ss)
     await page.goto(`${PROD}/privacy-policy/2026-12-07-2`)
-    await page.getByText(RELEASED ? '2026年12月9日施行のプライバシーポリシー' : '改定後のプライバシーポリシー(アップデート実施後から適用)').waitFor()
+    await page.getByText(RELEASED ? '事前にお知らせしたプライバシーポリシー(施行されていません)' : '改定後のプライバシーポリシー(アップデート実施後から適用)').waitFor()
     const privText = await page.locator('main').innerText()
-    if (RELEASED) check('版ごとのプライバシーポリシー(正式リリース後): 施行日・施行済みの案内・改定後の内容を表示し、「適用前」の案内を出さない', privText.includes('版: 2026-12-07-2') && privText.includes('施行日: 2026年12月9日') && privText.includes('この版は、2026年12月9日のアップデートから施行されています。') && privText.includes('有料機能の契約者に関する記載') && privText.includes('(7) スケジュール調整・出欠管理の機能に関する情報') && !privText.includes('アップデート実施後から適用') && !/予告版|施行予定|適用開始/.test(privText), privText.slice(0, 400))
+    if (RELEASED) {
+      check('事前にお知らせしたプライバシーポリシー(/privacy-policy/2026-12-07-2): URL・本文を維持し、施行されていない版である旨と施行した版(2026-12-07-3)へのリンクを表示', privText.includes('版: 2026-12-07-2') && privText.includes('施行されていません') && privText.includes('版 2026-12-07-3') && (await page.locator('main a[href="/privacy-policy/2026-12-07-3"]').count()) >= 1 && privText.includes('有料機能の契約者に関する記載') && privText.includes('(7) スケジュール調整・出欠管理の機能に関する情報') && !privText.includes('アップデート実施後から適用') && !privText.includes('施行日: 2026年12月9日'), privText.slice(0, 500))
+      await page.goto(`${PROD}/privacy-policy/2026-12-07-3`)
+      await page.getByText('2026年12月9日施行のプライバシーポリシー').waitFor()
+      const p3 = await page.locator('main').innerText()
+      check('施行する版のプライバシーポリシー(/privacy-policy/2026-12-07-3): 施行日・施行済みの案内・決済の記載なし・スケジュールの記載あり', p3.includes('版: 2026-12-07-3') && p3.includes('施行日: 2026年12月9日') && p3.includes('この版は、2026年12月9日のアップデートから施行されています。') && !/Stripe|確定前|有料機能の契約者/.test(p3) && p3.includes('(7) スケジュール調整・出欠管理の機能に関する情報') && !p3.includes('アップデート実施後から適用'), p3.slice(0, 400))
+      const ss3 = await page.evaluate(() => ({ p: sessionStorage.getItem('viewedPrivacyVersion') }))
+      check('版ごとのプライバシーポリシー(2026-12-07-2・2026-12-07-3): 開いても同意ポップアップの「確認済み」の印を付けない', ss3.p === null, ss3)
+    }
     else check('改定後のプライバシーポリシー: アップデート実施後から適用されることを明記し、改定後の内容を表示する', privText.includes('改定後の利用規約およびプライバシーポリシーは、2026年12月9日0:00に予定しているアップデートの実施後から適用されます。アップデート実施前までは、現行の利用規約およびプライバシーポリシーが適用されます。') && privText.includes('版: 2026-12-07-2') && privText.includes('現行のプライバシーポリシー') && privText.includes('有料機能の契約者に関する記載') && privText.includes('(7) スケジュール調整・出欠管理の機能に関する情報') && !/予告版|施行予定/.test(privText))
     await shot(page, '07_スマホ_改定後_プライバシーポリシー.png')
     for (const old of ['/terms/upcoming', '/privacy-policy/upcoming']) {
@@ -377,7 +386,7 @@ try {
     await page.goto(`${PROD}/terms/2026-12-07`)
     await page.getByText(RELEASED ? '2026年12月9日施行の利用規約' : '改定後の利用規約(アップデート実施後から適用)').waitFor()
     await page.goto(`${PROD}/privacy-policy/2026-12-07-2`)
-    await page.getByText(RELEASED ? '2026年12月9日施行のプライバシーポリシー' : '改定後のプライバシーポリシー(アップデート実施後から適用)').waitFor()
+    await page.getByText(RELEASED ? '事前にお知らせしたプライバシーポリシー(施行されていません)' : '改定後のプライバシーポリシー(アップデート実施後から適用)').waitFor()
     await sleep(1500)
     const c = counts(users.noConsent)
     const ls = await page.evaluate(() => ({ consent: localStorage.getItem('termsAndPrivacyConsent'), t: sessionStorage.getItem('viewedTermsVersion') }))

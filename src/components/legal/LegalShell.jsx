@@ -1,12 +1,14 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { ChevronLeft } from 'lucide-react'
+import { PAID_LEGAL_DOCS_PUBLIC } from '@/lib/featureFlags'
 
+// 有料機能利用規約・特定商取引法に基づく表記は、公開している場合だけ(lib/featureFlags.js の PAID_LEGAL_DOCS_PUBLIC)
 export const LEGAL_LINKS = [
   { to: '/terms', label: '利用規約' },
-  { to: '/legal/paid-terms', label: '有料機能利用規約' },
+  { to: '/legal/paid-terms', label: '有料機能利用規約', paid: true },
   { to: '/privacy-policy', label: 'プライバシーポリシー' },
-  { to: '/legal/tokushoho', label: '特定商取引法に基づく表記' },
-]
+  { to: '/legal/tokushoho', label: '特定商取引法に基づく表記', paid: true },
+].filter((l) => !l.paid || PAID_LEGAL_DOCS_PUBLIC)
 
 // 法務ページ(有料機能利用規約・特定商取引法に基づく表記)の共通の枠。
 // ログインやチームへの参加をしていなくても表示できるよう、アプリの認証・チーム情報を使わずに単独で表示する

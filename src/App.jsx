@@ -15,8 +15,7 @@ import { PracticeSchedule } from '@/routes/PracticeSchedule'
 import { PracticeSessionDetail } from '@/routes/PracticeSessionDetail'
 import { Billing } from '@/routes/Billing'
 import { ProUpgrade } from '@/routes/ProUpgrade'
-import { PaidTerms } from '@/routes/legal/PaidTerms'
-import { Tokushoho } from '@/routes/legal/Tokushoho'
+import { UnpublishedLegalPage } from '@/components/legal/UnpublishedLegalPage'
 import { ShootingDetail } from '@/routes/ShootingDetail'
 import { Players } from '@/routes/Players'
 import { PlayerDetail } from '@/routes/PlayerDetail'
@@ -32,7 +31,7 @@ import { Layout } from '@/components/Layout'
 import { InAppBrowserBanner } from '@/components/InAppBrowserBanner'
 import { ExternalBrowserGate } from '@/components/ExternalBrowserGate'
 import { UpdatePrompt } from '@/components/UpdatePrompt'
-import { REVISED_PRIVACY_PATH, REVISED_TERMS_PATH } from '@/lib/legalRevised'
+import { ANNOUNCED_PRIVACY_PATH, REVISED_PRIVACY_PATH, REVISED_TERMS_PATH } from '@/lib/legalRevised'
 import { LazyPage } from '@/components/announcements/LazyPage'
 
 // ルートの遅延読み込み・アプリの起動時の読み込み表示(全ページ共通のローディング)
@@ -58,6 +57,14 @@ const Announcements = lazy(() => import('@/routes/Announcements').then((m) => ({
 const AnnouncementDetail = lazy(() => import('@/routes/AnnouncementDetail').then((m) => ({ default: m.AnnouncementDetail })))
 const TermsRevised = lazy(() => import('@/routes/TermsRevised').then((m) => ({ default: m.TermsRevised })))
 const PrivacyPolicyRevised = lazy(() => import('@/routes/PrivacyPolicyRevised').then((m) => ({ default: m.PrivacyPolicyRevised })))
+const PrivacyPolicyAnnounced = lazy(() => import('@/routes/PrivacyPolicyAnnounced').then((m) => ({ default: m.PrivacyPolicyAnnounced })))
+
+// 有料機能利用規約・特定商取引法に基づく表記(確定前の文書)は、決済の提供開始まで一般公開しない(lib/featureFlags.js の PAID_LEGAL_DOCS_PUBLIC)。
+// 非公開のビルドでは読み込まず(本文をビルドに含めない)、URL を直接開くと「現在公開していません」の画面にする
+const PAID_LEGAL_DOCS_PUBLIC_BUILD = import.meta.env.VITE_PAID_LEGAL_DOCS === 'public'
+const PaidTerms = PAID_LEGAL_DOCS_PUBLIC_BUILD ? lazy(() => import('@/routes/legal/PaidTerms').then((m) => ({ default: m.PaidTerms }))) : null
+const Tokushoho = PAID_LEGAL_DOCS_PUBLIC_BUILD ? lazy(() => import('@/routes/legal/Tokushoho').then((m) => ({ default: m.Tokushoho }))) : null
+const legalDocElement = (Doc) => (Doc ? <Suspense fallback={<FullScreenLoader />}><Doc /></Suspense> : <UnpublishedLegalPage />)
 
 // 運営者専用の/adminは、匿名認証・チームセッション(useSession/useTeams)を一切使わない
 // 完全に独立した画面のため、それらのフックを呼び出すMainAppとはRoutesの段階で分離する
@@ -65,9 +72,10 @@ const PrivacyPolicyRevised = lazy(() => import('@/routes/PrivacyPolicyRevised').
 export default function App() {
   return (
     <Routes>
-      {/* 有料機能利用規約・特定商取引法に基づく表記は、ログインやチーム参加をしていなくても表示できるよう、アプリ本体(MainApp)の外に置く */}
-      <Route path="/legal/paid-terms" element={<PaidTerms />} />
-      <Route path="/legal/tokushoho" element={<Tokushoho />} />
+      {/* 有料機能利用規約・特定商取引法に基づく表記は、ログインやチーム参加をしていなくても表示できるよう、アプリ本体(MainApp)の外に置く。
+          決済の提供開始までは非公開(公開していない旨の画面) */}
+      <Route path="/legal/paid-terms" element={legalDocElement(PaidTerms)} />
+      <Route path="/legal/tokushoho" element={legalDocElement(Tokushoho)} />
       {/* 共有リンクの画面から開く利用規約・プライバシーポリシー(ログイン・チーム参加をせずに表示する) */}
       <Route
         path="/legal/terms"
@@ -207,6 +215,7 @@ function MainApp() {
           {/* 改定後の利用規約・プライバシーポリシー(版ごとのURL。アップデート実施後から適用。同意の判定には使わない) */}
           <Route path={REVISED_TERMS_PATH} element={<LazyPage component={TermsRevised} />} />
           <Route path={REVISED_PRIVACY_PATH} element={<LazyPage component={PrivacyPolicyRevised} />} />
+          <Route path={ANNOUNCED_PRIVACY_PATH} element={<LazyPage component={PrivacyPolicyAnnounced} />} />
 
           {activeTeam && (
             <>

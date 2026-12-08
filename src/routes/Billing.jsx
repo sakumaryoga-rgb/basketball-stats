@@ -8,6 +8,7 @@ import { PageHeader } from '@/components/fun/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
+import { PAID_LEGAL_DOCS_PUBLIC } from '@/lib/featureFlags'
 
 const STATUS_LABEL = {
   active: '契約中',
@@ -83,9 +84,9 @@ export function Billing() {
       </Link>
       <PageHeader title="BILLING" eyebrow="契約の管理" />
       <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>
+        {PAID_LEGAL_DOCS_PUBLIC && <Link to="/legal/paid-terms" className="underline">有料機能利用規約</Link>}
         <Link to="/privacy-policy" className="underline">プライバシーポリシー</Link>
-        <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>
+        {PAID_LEGAL_DOCS_PUBLIC && <Link to="/legal/tokushoho" className="underline">特定商取引法に基づく表記</Link>}
       </p>
       <p className="text-xs text-muted-foreground">
         あなたが申し込んだ有料拡張機能の契約です。解約・支払い方法の変更・領収書の確認は、決済サービス(Stripe)の管理画面で行います。

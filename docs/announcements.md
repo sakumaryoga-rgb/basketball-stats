@@ -141,7 +141,8 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 | 文書 | URL | 画面 |
 | --- | --- | --- |
 | 改定後の利用規約(版 2026-12-07) | `/terms/2026-12-07` | `src/routes/TermsRevised.jsx` |
-| 改定後のプライバシーポリシー(版 2026-12-07-2) | `/privacy-policy/2026-12-07-2` | `src/routes/PrivacyPolicyRevised.jsx` |
+| プライバシーポリシー(施行する版 2026-12-07-3) | `/privacy-policy/2026-12-07-3` | `src/routes/PrivacyPolicyRevised.jsx` |
+| 事前にお知らせしたプライバシーポリシー(版 2026-12-07-2。施行しない・URL と本文を維持) | `/privacy-policy/2026-12-07-2` | `src/routes/PrivacyPolicyAnnounced.jsx` |
 
 - 版数・URL・適用開始の日時・ページ先頭の案内文は `src/lib/legalRevised.js` で管理する。
 - これらのページは閲覧専用。現行の版数(`src/lib/legal.js`)、同意の判定・同意の記録には一切関係しない(開いても同意したことにはならない)。

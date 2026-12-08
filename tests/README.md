@@ -44,4 +44,5 @@ Stripeのテストモードで実際の連携を確認する手順は `tests/bil
   (`tests/db/test_announcement_likes.sh`、`VITE_ANNOUNCEMENT_LIKES=enabled` でビルドする `tests/announcements/likes_share_*.mjs`)。
 - 共有リンクのセキュリティ: `node tests/security/share_links_api.mjs` → `node tests/security/share_links_ui.mjs`(同じDBで、この順に実行)。
   非公開のチーム情報にアクセスできる問題が検出された場合は、解消するまで正式リリースを保留する。
-- 自動削除の運用SQL: `bash tests/db/test_retention_ops.sh`(supabase/ops/retention/ の R01〜R11)。
+- 自動削除の運用SQL: `bash tests/db/test_retention_ops.sh`(supabase/ops/retention/ の R01〜R11・R08a)。
+- 有料機能利用規約・特定商取引法に基づく表記は既定で非公開。公開時の画面を確かめる場合だけ `VITE_PAID_LEGAL_DOCS=public` でビルドする。

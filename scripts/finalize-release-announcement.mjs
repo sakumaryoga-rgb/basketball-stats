@@ -76,7 +76,8 @@ if (futureWords) fail(`予定の表現が残っています: ${[...new Set(futur
 const services = prose.match(/LINE|Instagram|Facebook|Slack|Discord|Twitter|WhatsApp|Messenger|Gmail/g)
 if (services) fail(`特定のサービス名があります: ${[...new Set(services)].join('、')}`)
 // 検査: 先行提供・アップグレードリクエストの説明を維持
-for (const must of ['一部のチームに先行して提供しています', '開放リクエストのみ受け付けています', '/terms/2026-12-07', '/privacy-policy/2026-12-07-2']) {
+// 施行する版(利用規約 2026-12-07・プライバシーポリシー 2026-12-07-3)のURLと、事前にお知らせした版(2026-12-07-2)へのリンク・変更の説明
+for (const must of ['一部のチームに先行して提供しています', '開放リクエストのみ受け付けています', '](/terms/2026-12-07)', '](/privacy-policy/2026-12-07-3)', '](/privacy-policy/2026-12-07-2)', '未確定の記載']) {
   if (!text.includes(must)) fail(`必要な記載がありません: ${must}`)
 }
 

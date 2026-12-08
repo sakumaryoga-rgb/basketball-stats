@@ -58,6 +58,7 @@ const forbidden = [
   ['テスト用のチーム・選手・ユーザーの ID', /aaaaaaaa-0000-0000-0000|bbbbbbbb-0000-0000-0000|00000000-0000-0000-0000-0000000000[a-e][0-9]/], ['非公開データの目印', 'SECRET-'],
   ['招待リンクのトークン', INVITE], ['データベースの接続文字列', /postgres(ql)?:\/\/[^\s'"]+@/], ['SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_ROLE_KEY'],
   ['管理者のパスワード等の環境変数名の値', /ADMIN_(PASSWORD|SECRET)\s*[:=]\s*['"][^'"]+/],
+  ['未確定の文書(有料機能利用規約・特定商取引法に基づく表記)の本文', /この規約は確定前の案|販売事業者|有料機能は提供開始前です/],
 ]
 for (const [label, pat] of forbidden) {
   const hits = textAll.filter(([, t]) => (typeof pat === 'string' ? t.includes(pat) : pat.test(t))).map(([f]) => f)

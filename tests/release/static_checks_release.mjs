@@ -69,22 +69,28 @@ try {
   // ===== 4. 規約 =====
   const legal = read('src/lib/legal.js')
   const revised = read('src/lib/legalRevised.js')
-  check("規約の版数: 利用規約 2026-12-07・プライバシーポリシー 2026-12-07-2", legal.includes("export const TERMS_VERSION = '2026-12-07'") && legal.includes("export const PRIVACY_VERSION = '2026-12-07-2'"))
-  check('規約の版数: 版ごとのURLの版数が現在の版数と一致', revised.includes("REVISED_TERMS_VERSION = '2026-12-07'") && revised.includes("REVISED_PRIVACY_VERSION = '2026-12-07-2'"))
+  check("規約の版数(再同意の対象): 利用規約 2026-12-07・プライバシーポリシー 2026-12-07-3", legal.includes("export const TERMS_VERSION = '2026-12-07'") && legal.includes("export const PRIVACY_VERSION = '2026-12-07-3'"))
+  check('規約の版数: 版ごとのURLの版数(施行する版)が再同意の対象の版数と一致・事前にお知らせした版は 2026-12-07-2', revised.includes("REVISED_TERMS_VERSION = '2026-12-07'") && revised.includes("REVISED_PRIVACY_VERSION = '2026-12-07-3'") && revised.includes("ANNOUNCED_PRIVACY_VERSION = '2026-12-07-2'"))
+  check('規約の版数: 最終更新日はプライバシーポリシー 2026年12月8日(2026-12-07-3 の更新日)・利用規約 2026年12月7日', legal.includes("export const PRIVACY_UPDATED_LABEL = '2026年12月8日'") && legal.includes("export const TERMS_UPDATED_LABEL = '2026年12月7日'"))
   // 本文(最初の Section から最後まで)を比べる。表示の枠(見出し・案内)は除く
   const body = (src) => src.slice(src.indexOf('<Section'), src.lastIndexOf('</Section>')).replace(/\s+/g, ' ')
   const tBody = body(read('src/routes/Terms.jsx')), tRev = body(read('src/routes/TermsRevised.jsx'))
-  const pBody = body(read('src/routes/PrivacyPolicy.jsx')), pRev = body(read('src/routes/PrivacyPolicyRevised.jsx'))
+  const pBody = body(read('src/routes/PrivacyPolicy.jsx')), pRev = body(read('src/routes/PrivacyPolicyRevised.jsx')), pAnn = body(read('src/routes/PrivacyPolicyAnnounced.jsx'))
   check('規約の本文: /terms と /terms/2026-12-07 の本文が同じ', tBody === tRev && tBody.length > 3000, { a: tBody.length, b: tRev.length })
-  check('規約の本文: /privacy-policy と /privacy-policy/2026-12-07-2 の本文が同じ', pBody === pRev && pBody.length > 3000, { a: pBody.length, b: pRev.length })
+  check('規約の本文: /privacy-policy と /privacy-policy/2026-12-07-3 の本文が同じ', pBody === pRev && pBody.length > 3000, { a: pBody.length, b: pRev.length })
+  check('規約の本文: 2026-12-07-3 は決済(有料機能の契約者の情報・Stripe)の記載と「確定前の案」の注記を含まない', !/Stripe|決済|有料機能の契約|確定前/.test(read('src/routes/PrivacyPolicy.jsx')) && !/Stripe|決済|有料機能の契約|確定前/.test(read('src/routes/PrivacyPolicyRevised.jsx')))
+  check('規約の本文: 2026-12-07-3 はいいね機能の情報の取得を追加していない', !/いいね/.test(read('src/routes/PrivacyPolicy.jsx')))
   const pubT = body(git('show', `${MAIN}:src/routes/TermsRevised.jsx`)), pubP = body(git('show', `${MAIN}:src/routes/PrivacyPolicyRevised.jsx`))
   check('規約の本文: 公開済みの版別文書(本番 main の /terms/2026-12-07)を上書きしていない', tRev === pubT)
-  check('規約の本文: 公開済みの版別文書(本番 main の /privacy-policy/2026-12-07-2)を上書きしていない', pRev === pubP)
+  check('規約の本文: 公開済みの版別文書(本番 main の /privacy-policy/2026-12-07-2)を上書きしていない(PrivacyPolicyAnnounced.jsx の本文が main と同じ)', pAnn === pubP && pAnn.length > 3000)
+  check('規約: /privacy-policy/2026-12-07-2 のURLを維持(App.jsx のルート)・施行されていない版である旨と施行した版へのリンクを表示', read('src/App.jsx').includes('<Route path={ANNOUNCED_PRIVACY_PATH} element={<LazyPage component={PrivacyPolicyAnnounced} />} />') && revised.includes('ANNOUNCED_PRIVACY_PATH = `/privacy-policy/${ANNOUNCED_PRIVACY_VERSION}`') && /superseded \/>/.test(read('src/routes/PrivacyPolicyAnnounced.jsx')) && read('src/components/legal/RevisedLegalNotice.jsx').includes('to={REVISED_PRIVACY_PATH}'))
   check('施行日: 最終更新日と施行日を区別して表示(施行日 2026年12月9日)', legal.includes("export const LEGAL_EFFECTIVE_LABEL = '2026年12月9日'") && /最終更新日: \{TERMS_UPDATED_LABEL\} ・ 施行日: \{LEGAL_EFFECTIVE_LABEL\}/.test(read('src/routes/Terms.jsx')) && /最終更新日: \{PRIVACY_UPDATED_LABEL\} ・ 施行日: \{LEGAL_EFFECTIVE_LABEL\}/.test(read('src/routes/PrivacyPolicy.jsx')))
-  const notice = read('src/components/legal/RevisedLegalNotice.jsx') + revised + read('src/routes/TermsRevised.jsx') + read('src/routes/PrivacyPolicyRevised.jsx')
+  const notice = read('src/components/legal/RevisedLegalNotice.jsx') + revised + read('src/routes/TermsRevised.jsx') + read('src/routes/PrivacyPolicyRevised.jsx') + read('src/routes/PrivacyPolicyAnnounced.jsx')
   const noticeCode = notice.replace(/\/\/.*$/gm, '')
   check('版ごとのページ: 正式リリース後に「適用前」の案内が残らない', !/アップデート実施後から適用|予定しているアップデート|実施前までは|適用開始:/.test(noticeCode) && revised.includes('REVISED_EFFECTIVE_LABEL = LEGAL_EFFECTIVE_LABEL'))
-  check('規約: 実質的な変更の案(新しい版)をアプリに組み込んでいない(承認前)', !/2026-12-07-3|2026-12-09/.test(legal + revised))
+  // 2026-12-07-3 は採用候補として組み込んだ(施行は運営者の承認後の正式リリース)。記事のテンプレートも同じ版に合わせる
+  const tpl = read('docs/release/2026-12-08-update.post-release.md')
+  check('記事(正式リリース後のテンプレート): リンクは施行する版(/privacy-policy/2026-12-07-3)と事前にお知らせした版・比較表に決済の行がない', tpl.includes('"url": "/privacy-policy/2026-12-07-3"') && tpl.includes('](/privacy-policy/2026-12-07-3)') && tpl.includes('](/privacy-policy/2026-12-07-2)') && !/Stripe|有料機能の契約者の情報|契約管理・決済/.test(tpl.split('\n').filter((l) => l.startsWith('|')).join('\n')) && !/Stripe/.test(tpl))
 
   // ===== 5. 再同意 =====
   const gate = read('src/components/legal/ReconsentGate.jsx')
@@ -111,6 +117,11 @@ try {
   check('決済: 有料機能利用規約・プライバシーポリシーの有料機能の記載は確定前(final = false)', /PAID_TERMS_STATUS = \{ final: false \}/.test(legal) && /PRIVACY_PAID_SECTION_STATUS = \{ final: false \}/.test(legal))
   const readiness = read('api/_lib/billing-readiness.js')
   check('決済: サーバーは規約が確定するまで新規の受付を拒否する(billing-readiness)', readiness.includes('PAID_TERMS_STATUS.final === true') && readiness.includes('PRIVACY_PAID_SECTION_STATUS.final === true'))
+  check('未確定の文書: 有料機能利用規約・特定商取引法に基づく表記は既定で非公開(フラグ・ルート・メニュー・リンク)', /export const PAID_LEGAL_DOCS_PUBLIC = import\.meta\.env\.VITE_PAID_LEGAL_DOCS === 'public'/.test(read('src/lib/featureFlags.js'))
+    && read('src/App.jsx').includes("const PAID_LEGAL_DOCS_PUBLIC_BUILD = import.meta.env.VITE_PAID_LEGAL_DOCS === 'public'") && !/^import \{ (PaidTerms|Tokushoho) \}/m.test(read('src/App.jsx'))
+    && read('src/components/HamburgerMenu.jsx').includes('{PAID_LEGAL_DOCS_PUBLIC && <MenuLink icon={Info} label="特定商取引法に基づく表記"') && read('src/routes/Billing.jsx').includes('{PAID_LEGAL_DOCS_PUBLIC && <Link to="/legal/paid-terms"'))
+  check('未確定の文書: 文書の原本(src/routes/legal/)は開発資料として残す', exists('src/routes/legal/PaidTerms.jsx') && exists('src/routes/legal/Tokushoho.jsx'))
+  check('未確定の文書: リポジトリの .env・vercel.json で公開にしていない', envFiles.every((f) => !read(f).includes('VITE_PAID_LEGAL_DOCS')))
   const leaked = grep('-nE', '(sk|rk)_(live|test)_[0-9A-Za-z]{10,}|whsec_[0-9A-Za-z]{10,}', '--', '.', ':!tests', ':!docs').trim()
   check('決済: Stripe の秘密鍵・Webhook の署名鍵をリポジトリに含めない', leaked === '', leaked)
 
@@ -128,8 +139,8 @@ try {
   check('記事: 正式リリース後の文面(テンプレート)と反映スクリプトがある', exists('docs/release/2026-12-08-update.post-release.md') && exists('scripts/finalize-release-announcement.mjs'))
 
   // ===== 11. 自動削除の運用SQL =====
-  const rfiles = ['R01_applied_status_final.sql', 'R04_function_privilege_cron_status.sql', 'R05_expired_counts_readonly.sql', 'R06_dry_run.sql', 'R07_integrity_snapshot.sql', 'R09_post_enable_check.sql']
-  check('自動削除: 運用SQL(R01・R04〜R07・R09)がある', rfiles.every((f) => exists(`supabase/ops/retention/${f}`)))
+  const rfiles = ['R01_applied_status_final.sql', 'R04_function_privilege_cron_status.sql', 'R05_expired_counts_readonly.sql', 'R06_dry_run.sql', 'R07_integrity_snapshot.sql', 'R08a_pre_enable_guard.sql', 'R09_post_enable_check.sql']
+  check('自動削除: 運用SQL(R01・R04〜R07・R08a・R09)がある', rfiles.every((f) => exists(`supabase/ops/retention/${f}`)))
   const readOnly = rfiles.filter((f) => f !== 'R09_post_enable_check.sql').concat(['R09_post_enable_check.sql']).every((f) => !/\b(delete|update|insert|truncate|drop|alter|create|grant|revoke)\b|cron\.schedule|purge_expired_schedule_data\(\s*\)/i.test(read(`supabase/ops/retention/${f}`).replace(/--.*$/gm, '').replace(/'[^']*'/g, "''")))
   check('自動削除: 確認・dry_run の SQL は読み取りのみ(削除・変更・ジョブの登録・削除関数の実行をしない)', readOnly)
   check('自動削除: Migration・アプリに自動削除ジョブの登録がない(有効化は運用SQLだけ)', grep('-lE', 'cron\\.schedule', '--', 'supabase/migrations', 'src', 'api').trim() === '')

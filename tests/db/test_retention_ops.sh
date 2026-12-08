@@ -102,6 +102,13 @@ check '(ローカル)削除対象の4テーブルは削除件数の分だけ減�
 check '(ローカル)将来の予定の出欠・参加できる日時・有効な共有リンクは残る' "$($T -c "select (select count(*) from event_attendance where tournament_id = '$TNEW' or session_id = '$SNEW') || '|' || (select count(*) from player_availability where date > current_date) || '|' || (select count(*) from schedule_shares)")" '2|1|1'
 check '(ローカル)削除後の R05 はすべて0' "$(col $R/R05_expired_counts_readonly.sql "expired_availability || '|' || expired_attendance || '|' || expired_shares")" '0|0|0'
 
+# R08a: 登録直前の確認(施行前に初回の実行が起きないこと・cron のタイムゾーン)
+G=$(col $R/R08a_pre_enable_guard.sql "after_effective || '|' || cron_timezone_ok || '|' || job_already_registered || '|' || first_run_after_effective")
+EXP_AFTER=$($T -c "select (now() >= timestamptz '2026-12-09 00:00+09')::text")
+check 'R08a: 施行日時との比較(現在時刻どおり)・cron のタイムゾーン既定(GMT)・未登録・初回の実行は施行日時より後' "$G" "$EXP_AFTER|true|false|true"
+check 'R08a: 初回の実行日時は、登録後の最初の 03:30(日本時間。24時間以内)' "$(col $R/R08a_pre_enable_guard.sql "(first_run_jst like '% 03:30') || '|' || (to_timestamp(first_run_jst, 'YYYY-MM-DD HH24:MI') at time zone 'Asia/Tokyo' > now() - interval '1 minute') || '|' || (to_timestamp(first_run_jst, 'YYYY-MM-DD HH24:MI') at time zone 'Asia/Tokyo' <= now() + interval '24 hours')" | tr -d ' ')" 'true|true|true'
+check 'R08a: cron のタイムゾーンが日本時間に変えられている場合は false(登録しない)' "$(PGOPTIONS='-c cron.timezone=Asia/Tokyo' col $R/R08a_pre_enable_guard.sql "cron_timezone_ok::text")" 'false'
+
 # ジョブの有効化・確認・停止・実行履歴(pg_cron の代用)
 $P <<'SQL'
 create schema cron;
@@ -118,6 +125,7 @@ echo "$ENABLE" | $P >/dev/null
 echo "$ENABLE" | $P >/dev/null
 check 'R08 有効化(2回実行)→ R09: ジョブ1件・有効・毎日 18:30 UTC(03:30 JST)・削除関数を実行' "$(col $R/R09_post_enable_check.sql "job_count || '|' || job_active || '|' || job_schedule || '|' || job_command || '|' || purge_exec_anon || '|' || purge_exec_authenticated")" '1|true|30 18 * * *|select app_private.purge_expired_schedule_data()|false|false'
 $P -c "insert into cron.job_run_details select jobid, now(), 'succeeded', '1 row' from cron.job where jobname = 'purge-expired-schedule-data'"
+check 'R08a: 登録後は job_already_registered = true(二重登録の確認)' "$(col $R/R08a_pre_enable_guard.sql "job_already_registered::text")" 'true'
 check 'R09: 実行後の状態(最後の実行記録 ok・cron succeeded)' "$(col $R/R09_post_enable_check.sql "last_run_status || '|' || last_cron_status")" 'ok|succeeded'
 check 'R11 実行履歴(038_retention_status.sql)がエラーなく実行できる' "$($T -f supabase/ops/038_retention_status.sql 2>&1 | grep -c ERROR)" '0'
 check 'R11 状況確認(040_retention_status.sql)' "$($T -f supabase/ops/040_retention_status.sql | cut -d'|' -f2-3,6)" '1|succeeded|ok'

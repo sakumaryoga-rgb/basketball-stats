@@ -223,11 +223,13 @@ try {
   // ===== 6. 規約・表記の画面(ログイン不要の画面を含む) =====
   {
     const { ctx, page } = await device()
+    // 有料機能利用規約・特定商取引法に基づく表記は、決済の提供開始まで非公開(lib/featureFlags.js の PAID_LEGAL_DOCS_PUBLIC。既定のビルド)
     for (const [url, heading] of [['/legal/paid-terms', '有料機能利用規約'], ['/legal/tokushoho', '特定商取引法に基づく表記']]) {
       await page.goto(BASE + url)
-      await page.getByRole('heading', { name: heading }).first().waitFor({ timeout: 15000 })
+      await page.getByRole('heading', { name: 'このページは現在公開していません' }).waitFor({ timeout: 15000 })
       const t = await page.locator('body').textContent()
-      check(`${heading}: 旧料金(200円)を表示せず、確定前・提供開始前・料金未定と示す`, !/200円|200\(/.test(t) && t.includes('確定前') && t.includes('未定'), t.slice(0, 300))
+      check(`${heading}(未確定の文書): URL を直接開いても本文を表示しない・公開していない旨と利用規約・プライバシーポリシーへのリンク`, !t.includes('確定前') && !t.includes('月額') && !t.includes('販売') && t.includes('現在公開していません') && (await page.locator('a[href="/terms"]').count()) >= 1, t.slice(0, 300))
+      check(`${heading}(未確定の文書): 開いても匿名アカウントを作らない`, !(await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('sb-')))))
     }
     await page.goto(`${BASE}/legal/terms`)
     await page.getByRole('heading', { name: '利用規約', exact: true }).waitFor({ timeout: 15000 })
