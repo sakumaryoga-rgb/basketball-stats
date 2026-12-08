@@ -1,0 +1,32 @@
+-- Migration 046(お知らせのいいね)の適用後確認(読み取りのみ。何も変更しない。個別のいいね・user_id は表示しない)
+-- 期待値:
+--   targets_table = true、likes_table = true、rls_targets = true、rls_likes = true
+--   table_privs_anon_auth = 0(anon・authenticated はテーブルを直接読み書きできない)
+--   get_anon = true、get_auth = true、get_public = false、get_service = false
+--   set_auth = true、set_anon = false、set_public = false、set_service = false
+--   functions_definer_empty_path = 2(2つの関数とも SECURITY DEFINER・search_path = '')
+--   registered_targets = 1(2026-12-08-update)、like_rows = 0(適用直後)、in_realtime_publication = false
+select
+  to_regclass('public.announcement_like_targets') is not null                                as targets_table,
+  to_regclass('public.announcement_likes') is not null                                       as likes_table,
+  (select relrowsecurity from pg_class where oid = 'public.announcement_like_targets'::regclass) as rls_targets,
+  (select relrowsecurity from pg_class where oid = 'public.announcement_likes'::regclass)     as rls_likes,
+  (select count(*) from information_schema.role_table_grants
+    where table_schema = 'public' and table_name in ('announcement_like_targets', 'announcement_likes')
+      and grantee in ('anon', 'authenticated', 'PUBLIC'))                                     as table_privs_anon_auth,
+  has_function_privilege('anon', 'public.get_announcement_like(text)', 'execute')            as get_anon,
+  has_function_privilege('authenticated', 'public.get_announcement_like(text)', 'execute')   as get_auth,
+  exists (select 1 from aclexplode((select proacl from pg_proc where oid = 'public.get_announcement_like(text)'::regprocedure)) a
+           where a.grantee = 0)                                                               as get_public,
+  has_function_privilege('service_role', 'public.get_announcement_like(text)', 'execute')    as get_service,
+  has_function_privilege('authenticated', 'public.set_announcement_like(text, boolean)', 'execute') as set_auth,
+  has_function_privilege('anon', 'public.set_announcement_like(text, boolean)', 'execute')   as set_anon,
+  exists (select 1 from aclexplode((select proacl from pg_proc where oid = 'public.set_announcement_like(text, boolean)'::regprocedure)) a
+           where a.grantee = 0)                                                               as set_public,
+  has_function_privilege('service_role', 'public.set_announcement_like(text, boolean)', 'execute') as set_service,
+  (select count(*) from pg_proc
+    where oid in ('public.get_announcement_like(text)'::regprocedure, 'public.set_announcement_like(text, boolean)'::regprocedure)
+      and prosecdef and proconfig @> array['search_path=""'])                                as functions_definer_empty_path,
+  (select count(*) from public.announcement_like_targets)                                   as registered_targets,
+  (select count(*) from public.announcement_likes)                                          as like_rows,
+  exists (select 1 from pg_publication_tables where tablename in ('announcement_like_targets', 'announcement_likes')) as in_realtime_publication;

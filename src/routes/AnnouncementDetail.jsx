@@ -6,6 +6,7 @@ import { getAnnouncement, loadAnnouncementBody } from '@/lib/announcements'
 import { markAnnouncementRead, useNow } from '@/lib/announcementReadState'
 import { AnnouncementBody } from '@/components/announcements/AnnouncementBody'
 import { AnnouncementMetaLine } from '@/components/announcements/AnnouncementMeta'
+import { AnnouncementActions } from '@/components/announcements/AnnouncementActions'
 
 function BackToList() {
   return (
@@ -94,6 +95,9 @@ export function AnnouncementDetail() {
           <LoadingState />
         )}
       </div>
+
+      {/* いいね・共有(本文を表示できてから) */}
+      {loaded && <AnnouncementActions announcement={announcement} />}
 
       {loaded && announcement.links.length > 0 && (
         <section className="flex flex-col gap-2 border-t pt-5">

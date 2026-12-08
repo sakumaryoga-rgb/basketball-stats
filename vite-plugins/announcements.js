@@ -136,6 +136,33 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
         this.emitFile({ type: 'asset', fileName: `announcements/_fixtures/${name}`, source: fs.readFileSync(path.join(dir, 'images', name)) })
       }
     },
+    // 記事ごとの OGP(共有されたURLのリンクプレビュー用)。ビルドした index.html の title・description・OGP・Twitter カードを記事の内容に
+    // 置き換えたコピーを announcements/<id>/index.html に出力する。Vercel は静的ファイルを書き換え(SPA の index.html)より先に返すため、
+    // 外部サービスのクローラーには記事のタイトル・概要・画像が届く。アプリとしての動作は index.html と同じ(同じスクリプトを読み込む)。
+    // 対象: 本番用の記事のうち、ビルドの時点で公開日時を過ぎたもの(公開前の記事のタイトルを先に出さない。下書き・テスト記事は対象外)
+    writeBundle(options) {
+      const outDir = options.dir
+      const indexFile = outDir && path.join(outDir, 'index.html')
+      if (!indexFile || !fs.existsSync(indexFile)) return
+      const html = fs.readFileSync(indexFile, 'utf8')
+      const contentRoot = path.resolve(root, contentDir)
+      const now = Date.now()
+      for (const it of load().items) {
+        if (it.status === 'draft' || !path.resolve(root, it.source).startsWith(contentRoot) || !(it.publishedTime <= now)) continue
+        const dir = path.join(outDir, 'announcements', it.id)
+        fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(path.join(dir, 'index.html'), articleHtml(html, it, ogImageFor(it.id)))
+      }
+
+      function ogImageFor(id) {
+        const ogDir = path.join(root, publicDir, 'og', 'announcements')
+        const files = fs.existsSync(ogDir) ? fs.readdirSync(ogDir).filter((f) => f.startsWith(`${id}-v`) && /\.jpe?g$/.test(f)).sort() : []
+        const file = files.at(-1)
+        if (!file) return null
+        const size = readImageSize(fs.readFileSync(path.join(ogDir, file)))
+        return { url: `${OG_ORIGIN}/og/announcements/${file}`, width: size?.width, height: size?.height }
+      }
+    },
     configureServer(server) {
       const dirs = [path.resolve(root, contentDir), extraDir()].filter(Boolean)
       for (const d of dirs) server.watcher.add(d)
@@ -163,6 +190,37 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
       })
     },
   }
+}
+
+// 共有・OGP に使う本番の正規のURL(src/lib/announcementShare.js の CANONICAL_ORIGIN と同じ)
+const OG_ORIGIN = 'https://basketball-stats-mu.vercel.app'
+
+const escapeAttr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+// index.html の meta を記事の内容に置き換える(該当の meta が無ければ何もしない。画像が無い記事はサイト共通の画像のまま)
+export function articleHtml(html, item, ogImage) {
+  const title = `${item.title} | BASKETBALL STATS`
+  const description = item.description || item.title
+  const url = `${OG_ORIGIN}/announcements/${item.id}`
+  const setMeta = (src, attr, key, value) =>
+    src.replace(new RegExp(`(<meta\\s+${attr}="${key.replace(/[.:]/g, '\\$&')}"\\s+content=")[^"]*(")`), `$1${escapeAttr(value)}$2`)
+  let out = html.replace(/<title>[^<]*<\/title>/, `<title>${escapeAttr(title)}</title>`)
+  out = setMeta(out, 'name', 'description', description)
+  out = setMeta(out, 'property', 'og:type', 'article')
+  out = setMeta(out, 'property', 'og:title', item.title)
+  out = setMeta(out, 'property', 'og:description', description)
+  out = setMeta(out, 'property', 'og:url', url)
+  out = setMeta(out, 'name', 'twitter:title', item.title)
+  out = setMeta(out, 'name', 'twitter:description', description)
+  if (ogImage) {
+    out = setMeta(out, 'property', 'og:image', ogImage.url)
+    out = setMeta(out, 'property', 'og:image:type', 'image/jpeg')
+    if (ogImage.width) out = setMeta(out, 'property', 'og:image:width', String(ogImage.width))
+    if (ogImage.height) out = setMeta(out, 'property', 'og:image:height', String(ogImage.height))
+    out = setMeta(out, 'property', 'og:image:alt', item.coverAlt || item.title)
+    out = setMeta(out, 'name', 'twitter:image', ogImage.url)
+  }
+  return out
 }
 
 // 画像の縦横の大きさ(PNG・JPEG・WebP・GIF・AVIF のヘッダーだけを読む。外部のライブラリは使わない)
