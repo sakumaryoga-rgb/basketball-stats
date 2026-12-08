@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowUpRight, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import { ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react'
+import { LoadingState } from '@/components/fun/LoadingState'
 import { getAnnouncement, loadAnnouncementBody } from '@/lib/announcements'
 import { markAnnouncementRead, useNow } from '@/lib/announcementReadState'
 import { AnnouncementBody } from '@/components/announcements/AnnouncementBody'
@@ -90,9 +91,7 @@ export function AnnouncementDetail() {
             </button>
           </div>
         ) : (
-          <div className="flex justify-center py-10">
-            <Loader2 className="size-5 animate-spin text-muted-foreground" />
-          </div>
+          <LoadingState />
         )}
       </div>
 
