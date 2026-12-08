@@ -46,7 +46,7 @@ try {
   for (const suffix of ['', '/', '?utm_source=line']) {
     const a = await get(`/announcements/${AID}${suffix}`)
     const img = meta(a.text, 'og:image')
-    check(`記事のURL(${suffix || 'そのまま'}): 記事固有の og:title・og:description・og:url・og:type`, a.status === 200 && meta(a.text, 'og:title') === 'プロ版リリースおよびアプリアップデートのお知らせ' && meta(a.text, 'og:description')?.startsWith('12月9日0:00') && meta(a.text, 'og:url') === `${ORIGIN}/announcements/${AID}` && meta(a.text, 'og:type') === 'article', { status: a.status, t: meta(a.text, 'og:title') })
+    check(`記事のURL(${suffix || 'そのまま'}): 記事固有の og:title・og:description・og:url・og:type`, a.status === 200 && meta(a.text, 'og:title') === 'プロ版リリースおよびアプリアップデートのお知らせ' && /^(12月9日0:00|2026年12月9日)のアップデートで/.test(meta(a.text, 'og:description') ?? '') && meta(a.text, 'og:url') === `${ORIGIN}/announcements/${AID}` && meta(a.text, 'og:type') === 'article', { status: a.status, t: meta(a.text, 'og:title') })
     check(`記事のURL(${suffix || 'そのまま'}): og:image は記事のサムネイルの絶対URL(共通の「はじめよう」の画像ではない)`, new RegExp(`^${ORIGIN.replace(/[.]/g, '\\.')}/og/announcements/${AID}-[0-9a-f]{10}\\.jpg$`).test(img ?? '') && !/og-start|og-invite/.test(a.text.match(/og:image" content="[^"]*/)?.[0] ?? '') && meta(a.text, 'twitter:image') === img, img)
   }
   const a = await get(`/announcements/${AID}`)

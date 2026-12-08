@@ -108,7 +108,9 @@ try {
     const a = A.getAnnouncement('2026-12-08-update', T)
     check('記事: タイトル・カバー画像(WebP)と画像の大きさ(縦横比を保つための幅・高さ)', a?.title === 'プロ版リリースおよびアプリアップデートのお知らせ' && a?.coverImage === '/announcements/2026-12-08-update/cover.webp' && JSON.stringify(a?.images?.[a.coverImage]) === '[1733,907]' && !!a?.coverAlt, a?.images)
     check('記事: 本文の画像4枚の大きさをビルド時に読み取る', ['pro-schedule-calendar', 'pro-schedule-list', 'pro-attendance', 'pro-team-availability'].every((n) => a?.images?.[`/announcements/2026-12-08-update/${n}.webp`]?.[0] === 1200), a?.images)
-    check('記事: 関連リンクは改定後(版ごとのURL)と現行の利用規約・プライバシーポリシー', JSON.stringify(a?.links?.map((l) => l.url)) === JSON.stringify(['/terms/2026-12-07', '/privacy-policy/2026-12-07-2', '/terms', '/privacy-policy']))
+    // 事前のお知らせ(改定後 = 2026-12-07-2)と、実施済みの文面(施行した版 = 2026-12-07-3。scripts/finalize-release-announcement.mjs)のどちらか
+    const links = JSON.stringify(a?.links?.map((l) => l.url))
+    check('記事: 関連リンクは改定後/施行した版(版ごとのURL)と現行の利用規約・プライバシーポリシー', [['/terms/2026-12-07', '/privacy-policy/2026-12-07-2', '/terms', '/privacy-policy'], ['/terms/2026-12-07', '/privacy-policy/2026-12-07-3', '/terms', '/privacy-policy']].some((x) => JSON.stringify(x) === links), links)
   }
   check('初回記事: 公開日時(2026-12-08 17:02)より前は表示せず、公開日時から表示する', !A.getPublishedAnnouncements(Date.parse('2026-12-08T17:01:59+09:00')).some((a) => a.id === '2026-12-08-update') && A.getPublishedAnnouncements(Date.parse('2026-12-08T17:02:00+09:00')).some((a) => a.id === '2026-12-08-update'))
   check('存在しない記事: null', A.getAnnouncement('no-such-article') === null && A.getAnnouncement(undefined) === null && A.getAnnouncement('__proto__') === null && (await A.loadAnnouncementBody('constructor')) === null)
