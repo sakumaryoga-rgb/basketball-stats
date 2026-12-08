@@ -1,8 +1,8 @@
-// お知らせ機能・予告版の画面の確認(実際のブラウザ。ローカルの PostgreSQL・PostgREST だけを使い、本番には接続しない)
+// お知らせ機能・改定後の利用規約/プライバシーポリシーの画面の確認(実際のブラウザ。ローカルの PostgreSQL・PostgREST だけを使い、本番には接続しない)
 //   前提: ローカルの PostgREST(127.0.0.1:3901)・PostgreSQL(127.0.0.1:55432、DB stack)が動いていること
 //   実行: node tests/announcements/e2e.mjs <スクリーンショットの保存先>
 //   内容: 本番用・Preview 用のビルド(テスト記事を含む)を作り、メニューの赤いドット・一覧・詳細・未読/既読・再起動後の維持・
-//         チームの切り替え・公開予定/下書き・画像・リンク・不正な HTML/URL・予告版と現行の規約の分離・同意の記録への影響・
+//         チームの切り替え・公開予定/下書き・画像・リンク・不正な HTML/URL・改定後の規約(版ごとのURL)と現行の規約の分離・同意の記録への影響・
 //         ページ表示の記録(本番用は記録、Preview は記録しない)・スマートフォン/PC/ダークモードの表示・既存の画面 を確かめる
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
@@ -121,7 +121,8 @@ async function shotFull(page, name) {
 const readIds = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('announcementsRead.v1') ?? '[]'))
 const menuButton = (page) => page.locator('header button[aria-label^="メニュー"]')
 const unreadCards = (page) => page.locator('main ul li a:has(.bg-primary.rounded-full)')
-const ORDER = ['アプリアップデートのお知らせ', '【テスト記事】Markdownの表示確認(画像あり)', '【テスト記事】メンテナンスのお知らせ(画像なし)', '【テスト記事】セキュリティ情報の表示確認', '【テスト記事】不正なHTML・URLの無害化の確認']
+const TITLE = 'プロ版リリースおよびアプリアップデートのお知らせ'
+const ORDER = [TITLE, '【テスト記事】Markdownの表示確認(画像あり)', '【テスト記事】メンテナンスのお知らせ(画像なし)', '【テスト記事】セキュリティ情報の表示確認', '【テスト記事】不正なHTML・URLの無害化の確認']
 
 try {
   // ===== 1. スマートフォン(本番用のビルド・チームに所属している利用者) =====
@@ -153,22 +154,40 @@ try {
     check('一覧: 下書き・公開予定の記事は表示しない', !titles.some((t) => /下書き|公開予定/.test(t)))
     check('一覧: すべて未読(5件に赤いドット)', (await unreadCards(page).count()) === 5)
     const cardImgs = await page.locator('main ul li').evaluateAll((lis) => lis.map((li) => li.querySelectorAll('img').length))
-    check('一覧: 画像のない記事は画像の枠を出さず、画像のある記事だけサムネイルを表示する', JSON.stringify(cardImgs) === '[0,1,0,0,1]', cardImgs)
-    const cats = await page.locator('main ul li a > div > div > span:first-child').allInnerTexts()
+    check('一覧: 画像のない記事は画像の枠を出さず、画像のある記事だけサムネイルを表示する', JSON.stringify(cardImgs) === '[1,1,0,0,1]', cardImgs)
+    await page.evaluate(async () => { for (const img of document.querySelectorAll('main ul li img')) { img.loading = 'eager'; if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r }) } })
+    const thumb = await page.locator('main ul li').first().locator('img').evaluate((img) => ({ src: img.getAttribute('src'), nw: img.naturalWidth, nh: img.naturalHeight, w: img.getBoundingClientRect().width, h: img.getBoundingClientRect().height, fit: getComputedStyle(img).objectFit, cardW: img.closest('a').getBoundingClientRect().width }))
+    check('一覧: 記事のカバー画像(WebP)を、切り抜かずに元の縦横比のまま、カードの幅いっぱいに表示する', thumb.src === '/announcements/2026-12-08-update/cover.webp' && thumb.nw === 1733 && thumb.fit !== 'cover' && Math.abs(thumb.w / thumb.h - thumb.nw / thumb.nh) < 0.01 * (thumb.nw / thumb.nh) && thumb.w >= thumb.cardW - 3, thumb)
+    const cats = await page.locator('main ul li a > div > div > div > span:first-child').allInnerTexts()
     check('一覧: カテゴリ(UPDATE・NEWS・MAINTENANCE・SECURITY・IMPORTANT)と公開日を表示する', cats.join(',') === 'UPDATE,NEWS,MAINTENANCE,SECURITY,IMPORTANT' && (await page.locator('main ul li time').first().innerText()) === '2026年12月8日', cats)
     await shotFull(page, '03_スマホ_一覧_未読.png')
 
-    // 初回記事(画像なし)
-    await page.getByText('アプリアップデートのお知らせ').tap()
-    await page.getByRole('heading', { name: 'アプリアップデートのお知らせ', level: 1 }).waitFor()
-    await page.getByText('主なアップデート内容').waitFor()
+    // 記事(プロ版リリースおよびアプリアップデートのお知らせ)
+    await page.getByText(TITLE).tap()
+    await page.getByRole('heading', { name: TITLE, level: 1 }).waitFor()
+    await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor()
     await sleep(500)
     check('詳細: 本文を表示した時点でその記事を既読にする', JSON.stringify(await readIds(page)) === '["2026-12-08-update"]')
     check('詳細: 戻るボタン・カテゴリ・公開日・タイトル・本文・関連リンク', (await page.getByRole('link', { name: 'お知らせ一覧' }).count()) === 1 && (await page.locator('article header').innerText()).includes('UPDATE') && (await page.locator('article header').innerText()).includes('2026年12月8日') && (await page.getByRole('heading', { name: '関連リンク' }).count()) === 1)
-    check('詳細: 画像のない記事はメインビジュアルを出さない', (await page.locator('article img').count()) === 0)
-    check('詳細: 予告版へのリンク(利用規約・プライバシーポリシー)', (await page.locator('article a[href="/terms/upcoming"]').count()) === 1 && (await page.locator('article a[href="/privacy-policy/upcoming"]').count()) === 1)
+    await page.evaluate(async () => { for (const img of document.querySelectorAll('article img')) { img.loading = 'eager'; if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r }) } })
+    await sleep(300)
+    const art = await page.locator('article img').evaluateAll((list) => list.map((img) => ({ src: img.getAttribute('src'), nw: img.naturalWidth, nh: img.naturalHeight, w: img.getBoundingClientRect().width, h: img.getBoundingClientRect().height, alt: img.alt, parentW: img.closest('article').getBoundingClientRect().width })))
+    check('詳細: メインビジュアル(カバー画像)と機能紹介の画像4枚を表示する', art.length === 5 && art[0].src === '/announcements/2026-12-08-update/cover.webp' && art[0].alt === 'BASKETBALL STATS UPDATE アップデートのお知らせ' && art.every((i) => i.nw > 0 && i.alt), art)
+    check('詳細: 画像は元の縦横比のまま・記事の幅に収まる', art.every((i) => Math.abs(i.w / i.h - i.nw / i.nh) < 0.02 * (i.nw / i.nh) && i.w <= i.parentW + 0.5), art)
+    check('詳細: 機能紹介の画像のキャプション(開発中の画面イメージ)', (await page.locator('article figcaption').allInnerTexts()).filter((t) => t.includes('開発中の画面イメージ')).length === 4)
+    check('詳細: 改定後の利用規約・プライバシーポリシー(版ごとのURL)へのリンク', (await page.locator('article a[href="/terms/2026-12-07"]').count()) >= 2 && (await page.locator('article a[href="/privacy-policy/2026-12-07-2"]').count()) >= 2 && (await page.locator('article a[href*="upcoming"]').count()) === 0)
+    const tables = await page.locator('article table').evaluateAll((list) => list.map((t) => ({ tw: t.scrollWidth, ww: t.parentElement.clientWidth, heads: [...t.querySelectorAll('th')].map((th) => th.innerText.trim()).join('/') })))
+    check('詳細: 表(日時・利用規約・プライバシーポリシーの比較表)はスマートフォンの幅に収まる(横スクロールなし)', tables.length === 3 && tables.every((t) => t.tw <= t.ww + 1) && tables[1].heads === '改定項目/改定前/改定後' && tables[2].heads === '改定項目/改定前/改定後', tables)
+    const articleText = await page.locator('article').innerText()
+    check('詳細: 指定の文言・日時(12/8 23:59まで・12/9 0:00から)を表示し、「予告版」「本日夜」の表記がない', articleText.includes('改定後の利用規約およびプライバシーポリシーは、2026年12月9日0:00に予定しているアップデートの実施後から適用されます。アップデート実施前までは、現行の利用規約およびプライバシーポリシーが適用されます。') && articleText.includes('2026年12月8日23:59まで') && articleText.includes('2026年12月9日0:00から') && !/予告版|本日夜/.test(articleText))
+    check('詳細: 横にはみ出さない(横スクロールが出ない)', (await page.evaluate(() => document.documentElement.scrollWidth)) <= 390)
     check('詳細: 更新日は updatedAt がないときは表示しない', !(await page.locator('article header').innerText()).includes('更新'))
-    await shotFull(page, '04_スマホ_詳細_初回記事_画像なし.png')
+    await shotFull(page, '04_スマホ_詳細_記事_プロ版リリース.png')
+    // 全体のスクリーンショットは高さに上限があるため、記事の後半(規約の改定・料金)と比較表は別に撮る
+    await page.getByRole('heading', { name: '利用規約・プライバシーポリシーの改定' }).scrollIntoViewIfNeeded()
+    await page.locator('article table').nth(1).screenshot({ path: path.join(SHOTS, '04b_スマホ_比較表_利用規約.png') })
+    await page.locator('article table').nth(2).screenshot({ path: path.join(SHOTS, '04c_スマホ_比較表_プライバシーポリシー.png') })
+    await page.locator('.announcement-body').screenshot({ path: path.join(SHOTS, '04d_スマホ_記事本文_全体.png') })
 
     await page.getByRole('link', { name: 'お知らせ一覧' }).tap()
     await page.getByRole('heading', { name: 'お知らせ', level: 1 }).waitFor()
@@ -198,27 +217,33 @@ try {
 
     // アプリ内リンク(画面を読み込み直さずに移動する)
     await page.evaluate(() => { window.__spa = 1 })
-    await page.locator('article a[href="/terms/upcoming"]').first().tap()
-    await page.getByText('予告版(まだ効力は発生していません)').waitFor()
+    await page.locator('article a[href="/terms/2026-12-07"]').first().tap()
+    await page.getByText('改定後の利用規約(アップデート実施後から適用)').waitFor()
     check('リンク: アプリ内リンクは画面を読み込み直さずに移動する', (await page.evaluate(() => window.__spa)) === 1)
     const termsText = await page.locator('main').innerText()
-    check('予告版の利用規約: まだ効力がないこと・施行予定日・現行の規約が適用されることを明記', termsText.includes('まだ効力は発生していません') && termsText.includes('施行予定日: 2026年12月8日(予定)') && termsText.includes('現行の利用規約') && termsText.includes('同意したことにはなりません'))
-    check('予告版の利用規約: 改定後の条文(第5条の2・スケジュール共有リンク)を表示する', termsText.includes('第5条の2(利用条件のある機能)') && termsText.includes('スケジュール共有リンク'))
-    await shot(page, '06_スマホ_予告版_利用規約.png')
+    check('改定後の利用規約: アップデート実施後から適用・それまでは現行の規約・同意が必要になること・現行の規約へのリンクを明記', termsText.includes('改定後の利用規約およびプライバシーポリシーは、2026年12月9日0:00に予定しているアップデートの実施後から適用されます。アップデート実施前までは、現行の利用規約およびプライバシーポリシーが適用されます。') && termsText.includes('版: 2026-12-07') && termsText.includes('適用開始: 2026年12月9日0:00') && termsText.includes('同意をお願いします') && termsText.includes('同意したことにはなりません') && (await page.locator('main a[href="/terms"]').count()) >= 1 && !/予告版|施行予定/.test(termsText))
+    check('改定後の利用規約: 改定後の条文(第5条の2・スケジュール共有リンク)を表示する', termsText.includes('第5条の2(利用条件のある機能)') && termsText.includes('スケジュール共有リンク'))
+    await shot(page, '06_スマホ_改定後_利用規約.png')
     const ss = await page.evaluate(() => ({ t: sessionStorage.getItem('viewedTermsVersion'), p: sessionStorage.getItem('viewedPrivacyVersion'), c: localStorage.getItem('termsAndPrivacyConsent') }))
-    check('予告版: 開いても同意ポップアップの「確認済み」の印を付けない・同意の保存を変えない', ss.t === null && ss.p === null && JSON.parse(ss.c).termsVersion === TERMS_VERSION, ss)
-    await page.goto(`${PROD}/privacy-policy/upcoming`)
-    await page.getByText('予告版(まだ効力は発生していません)').waitFor()
+    check('改定後の規約のページ: 開いても同意ポップアップの「確認済み」の印を付けない・同意の保存を変えない', ss.t === null && ss.p === null && JSON.parse(ss.c).termsVersion === TERMS_VERSION, ss)
+    await page.goto(`${PROD}/privacy-policy/2026-12-07-2`)
+    await page.getByText('改定後のプライバシーポリシー(アップデート実施後から適用)').waitFor()
     const privText = await page.locator('main').innerText()
-    check('予告版のプライバシーポリシー: まだ効力がないことを明記し、改定後の内容を表示する', privText.includes('まだ効力は発生していません') && privText.includes('現行のプライバシーポリシー') && privText.includes('有料機能の契約者に関する記載'))
-    await shot(page, '07_スマホ_予告版_プライバシーポリシー.png')
+    check('改定後のプライバシーポリシー: アップデート実施後から適用されることを明記し、改定後の内容を表示する', privText.includes('改定後の利用規約およびプライバシーポリシーは、2026年12月9日0:00に予定しているアップデートの実施後から適用されます。アップデート実施前までは、現行の利用規約およびプライバシーポリシーが適用されます。') && privText.includes('版: 2026-12-07-2') && privText.includes('現行のプライバシーポリシー') && privText.includes('有料機能の契約者に関する記載') && privText.includes('(7) スケジュール調整・出欠管理の機能に関する情報') && !/予告版|施行予定/.test(privText))
+    await shot(page, '07_スマホ_改定後_プライバシーポリシー.png')
+    for (const old of ['/terms/upcoming', '/privacy-policy/upcoming']) {
+      await page.goto(`${PROD}${old}`)
+      await sleep(1500)
+      const t = await page.locator('body').innerText()
+      check(`旧URL ${old}: 予告版・改定後のページを表示しない(ルートを削除済み)`, !t.includes('予告版') && !t.includes('アップデート実施後から適用') && !t.includes('第5条の2'), t.slice(0, 120))
+    }
     await page.goto(`${PROD}/terms`)
     await page.getByRole('heading', { name: '利用規約' }).waitFor()
     const cur = await page.locator('main').innerText()
-    check('現行の利用規約: 現行の版(最終更新日 2026年9月8日)のまま・予告版の条文を含まない', cur.includes('最終更新日: 2026年9月8日') && !cur.includes('第5条の2') && !cur.includes('予告版'))
+    check('現行の利用規約: 現行の版(最終更新日 2026年9月8日)のまま・改定後の条文や案内を含まない', cur.includes('最終更新日: 2026年9月8日') && !cur.includes('第5条の2') && !cur.includes('予告版') && !cur.includes('アップデート実施後から適用'))
     await page.goto(`${PROD}/privacy-policy`)
     await page.getByRole('heading', { name: 'プライバシーポリシー' }).waitFor()
-    check('現行のプライバシーポリシー: 予告版の案内を含まない', !(await page.locator('main').innerText()).includes('予告版'))
+    { const t = await page.locator('main').innerText(); check('現行のプライバシーポリシー: 現行の版(最終更新日 2026年9月8日)のまま・改定後の内容や案内を含まない', t.includes('最終更新日: 2026年9月8日') && !t.includes('予告版') && !t.includes('アップデート実施後から適用') && !t.includes('(7) スケジュール調整')) }
 
     // 不正な HTML・URL
     await page.goto(`${PROD}/announcements/test-unsafe-content`)
@@ -317,8 +342,8 @@ try {
     const after = counts(users.member)
     const paths = sql(`select string_agg(distinct path, ',' order by path) from page_views where user_id = '${users.member}'`)
     info('ページ表示の記録(本番用のビルド)', paths)
-    check('記録: 本番用のビルドではお知らせの表示もページ表示として記録する(パスは /announcements/:id の形。記事ID・予告版のパスもまとめる)', paths.includes('/announcements') && paths.includes('/announcements/:id') && paths.includes('/terms/upcoming') && !/test-|2026-12-08-update|no-such/.test(paths), paths)
-    check('同意の記録: お知らせ・予告版の閲覧で user_consents を作らない', after.uc === before.uc, { before, after })
+    check('記録: 本番用のビルドではお知らせの表示もページ表示として記録する(パスは /announcements/:id の形。記事IDを含めない。改定後の規約は版ごとのパス)', paths.includes('/announcements') && paths.includes('/announcements/:id') && paths.includes('/terms/2026-12-07') && paths.includes('/privacy-policy/2026-12-07-2') && !/test-|2026-12-08-update|no-such/.test(paths), paths)
+    check('同意の記録: お知らせ・改定後の規約のページの閲覧で user_consents を作らない', after.uc === before.uc, { before, after })
     check('エラーの記録: client_errors を作らない', after.ce === before.ce, { before, after })
   }
 
@@ -327,23 +352,23 @@ try {
     const { ctx, page, pageErrors } = await device(users.noTeam, { team: null })
     await page.goto(`${PROD}/announcements`)
     await page.getByRole('heading', { name: 'お知らせ', level: 1 }).waitFor({ timeout: 15000 })
-    await page.getByText('アプリアップデートのお知らせ').tap()
-    await page.getByText('主なアップデート内容').waitFor()
+    await page.getByText(TITLE).tap()
+    await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor()
     check('チームに所属していなくてもお知らせを閲覧できる(新たな認証・チームへの所属は不要)', pageErrors.length === 0, pageErrors)
     await ctx.close()
   }
   {
     const { ctx, page } = await device(users.noConsent, { team: null, consent: false })
     await page.goto(`${PROD}/announcements/2026-12-08-update`)
-    await page.getByText('主なアップデート内容').waitFor({ timeout: 15000 })
-    await page.goto(`${PROD}/terms/upcoming`)
-    await page.getByText('予告版(まだ効力は発生していません)').waitFor()
-    await page.goto(`${PROD}/privacy-policy/upcoming`)
-    await page.getByText('予告版(まだ効力は発生していません)').waitFor()
+    await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor({ timeout: 15000 })
+    await page.goto(`${PROD}/terms/2026-12-07`)
+    await page.getByText('改定後の利用規約(アップデート実施後から適用)').waitFor()
+    await page.goto(`${PROD}/privacy-policy/2026-12-07-2`)
+    await page.getByText('改定後のプライバシーポリシー(アップデート実施後から適用)').waitFor()
     await sleep(1500)
     const c = counts(users.noConsent)
     const ls = await page.evaluate(() => ({ consent: localStorage.getItem('termsAndPrivacyConsent'), t: sessionStorage.getItem('viewedTermsVersion') }))
-    check('同意前の利用者: お知らせ・予告版を開いても同意の記録(user_consents・端末の同意)を作らない', c.uc === 0 && ls.consent === null && ls.t === null, { c, ls })
+    check('同意前の利用者: お知らせ・改定後の規約のページを開いても同意の記録(user_consents・端末の同意)を作らない', c.uc === 0 && ls.consent === null && ls.t === null, { c, ls })
     await ctx.close()
   }
 
@@ -355,13 +380,13 @@ try {
     await page.getByRole('link', { name: 'GAMES' }).waitFor()
     await page.goto(`${PV}/announcements`)
     await page.getByRole('heading', { name: 'お知らせ', level: 1 }).waitFor()
-    await page.getByText('アプリアップデートのお知らせ').tap()
-    await page.getByText('主なアップデート内容').waitFor()
-    await page.goto(`${PV}/terms/upcoming`)
-    await page.getByText('予告版(まだ効力は発生していません)').waitFor()
+    await page.getByText(TITLE).tap()
+    await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor()
+    await page.goto(`${PV}/terms/2026-12-07`)
+    await page.getByText('改定後の利用規約(アップデート実施後から適用)').waitFor()
     await sleep(1500)
     const a = counts(users.pv)
-    check('Preview: お知らせ・予告版を開いてもページ表示・同意・エラーを本番DBに記録しない', a.pv === b.pv && a.uc === b.uc && a.ce === b.ce, { b, a })
+    check('Preview: お知らせ・改定後の規約のページを開いてもページ表示・同意・エラーを本番DBに記録しない', a.pv === b.pv && a.uc === b.uc && a.ce === b.ce, { b, a })
     check('Preview: 記録しないことをコンソールに出す(既存の処理のまま)', logs.some((l) => l.includes('[preview]')), logs.slice(-5))
     await ctx.close()
   }
@@ -380,8 +405,11 @@ try {
     check('PC: 本文が横に広がりすぎない(本文の幅 520px 以下)', w <= 520, w)
     await shotFull(page, '13_PC_詳細_画像あり.png')
     await page.goto(`${PROD}/announcements/2026-12-08-update`)
-    await page.getByText('主なアップデート内容').waitFor()
-    await shotFull(page, '14_PC_詳細_初回記事.png')
+    await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor()
+    await page.evaluate(async () => { for (const img of document.querySelectorAll('article img')) { img.loading = 'eager'; if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r }) } })
+    const pc = await page.evaluate(() => ({ body: document.querySelector('.announcement-body').getBoundingClientRect().width, cover: document.querySelector('article > img').getBoundingClientRect().width, doc: document.documentElement.scrollWidth, vw: innerWidth, tables: [...document.querySelectorAll('article table')].every((t) => t.scrollWidth <= t.parentElement.clientWidth + 1) }))
+    check('PC: 記事の本文・カバー画像は読みやすい幅に収まり、表も横にはみ出さない', pc.body <= 520 && pc.cover <= 560 && pc.doc <= pc.vw && pc.tables, pc)
+    await shotFull(page, '14_PC_詳細_記事_プロ版リリース.png')
     await ctx.close()
   }
   {
@@ -397,9 +425,14 @@ try {
     await page.getByText('本文の終わりです。').waitFor()
     await page.evaluate(async () => { for (const img of document.querySelectorAll('article img')) { img.loading = 'eager'; if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r }) } })
     await shotFull(page, '16_ダーク_詳細_画像あり.png')
-    await page.goto(`${PROD}/terms/upcoming`)
-    await page.getByText('予告版(まだ効力は発生していません)').waitFor()
-    await shot(page, '17_ダーク_予告版_利用規約.png')
+    await page.goto(`${PROD}/terms/2026-12-07`)
+    await page.getByText('改定後の利用規約(アップデート実施後から適用)').waitFor()
+    await shot(page, '17_ダーク_改定後_利用規約.png')
+    await page.goto(`${PROD}/announcements/2026-12-08-update`)
+    await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor()
+    await page.evaluate(async () => { for (const img of document.querySelectorAll('article img')) { img.loading = 'eager'; if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r }) } })
+    await shotFull(page, '18_ダーク_詳細_記事_プロ版リリース.png')
+    await page.locator('article table').nth(2).screenshot({ path: path.join(SHOTS, '18b_ダーク_比較表_プライバシーポリシー.png') })
     await ctx.close()
   }
   check('画像: 外部の画像は読み込まない(このサーバー以外への画像の取得なし)', !requested.some((p) => /evil/.test(p)))

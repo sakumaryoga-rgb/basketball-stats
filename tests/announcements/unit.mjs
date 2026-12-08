@@ -77,7 +77,7 @@ try {
 
   // ===== リンク・画像の判定 =====
   const linkCases = [
-    ['/terms', 'internal'], ['/terms/upcoming?x=1#a', 'internal'], ['https://example.com/a?b=1', 'external'], ['http://example.com/', 'external'],
+    ['/terms', 'internal'], ['/terms/2026-12-07?x=1#a', 'internal'], ['https://example.com/a?b=1', 'external'], ['http://example.com/', 'external'],
     ['mailto:a@example.com', 'mailto'], ['#section-1', 'anchor'],
     ['javascript:alert(1)', null], ['JaVaScRiPt:alert(1)', null], [' javascript:alert(1)', null], ['java\tscript:alert(1)', null], ['java\nscript:alert(1)', null],
     ['vbscript:msgbox', null], ['data:text/html,<script>', null], ['//evil.example.com', null], ['/\\evil.example.com', null], ['/%5Cevil.example.com', null], ['/%5cevil', null], ['\\\\evil', null],
@@ -104,10 +104,16 @@ try {
   check('公開の判定: 公開日時を過ぎると表示する(時刻を 2099年にして確認)', A.getPublishedAnnouncements(Date.parse('2099-01-01T00:00:00+09:00')).some((a) => a.id === 'test-scheduled'))
   check('公開の判定: 公開日時ちょうど(JST)から表示する', !A.getPublishedAnnouncements(Date.parse('2099-01-01T00:00:00+09:00') - 1).some((a) => a.id === 'test-scheduled'))
   check('並び順: 新しい順', JSON.stringify(ids) === JSON.stringify(['2026-12-08-update', 'test-markdown-showcase', 'test-text-only', 'test-security-notice', 'test-unsafe-content']), ids)
+  {
+    const a = A.getAnnouncement('2026-12-08-update', T)
+    check('記事: タイトル・カバー画像(WebP)と画像の大きさ(縦横比を保つための幅・高さ)', a?.title === 'プロ版リリースおよびアプリアップデートのお知らせ' && a?.coverImage === '/announcements/2026-12-08-update/cover.webp' && JSON.stringify(a?.images?.[a.coverImage]) === '[1733,907]' && !!a?.coverAlt, a?.images)
+    check('記事: 本文の画像4枚の大きさをビルド時に読み取る', ['pro-schedule-calendar', 'pro-schedule-list', 'pro-attendance', 'pro-team-availability'].every((n) => a?.images?.[`/announcements/2026-12-08-update/${n}.webp`]?.[0] === 1200), a?.images)
+    check('記事: 関連リンクは改定後(版ごとのURL)と現行の利用規約・プライバシーポリシー', JSON.stringify(a?.links?.map((l) => l.url)) === JSON.stringify(['/terms/2026-12-07', '/privacy-policy/2026-12-07-2', '/terms', '/privacy-policy']))
+  }
   check('初回記事: 2026-12-08 15:30 より前は表示しない', !A.getPublishedAnnouncements(Date.parse('2026-12-08T15:29:59+09:00')).some((a) => a.id === '2026-12-08-update'))
   check('存在しない記事: null', A.getAnnouncement('no-such-article') === null && A.getAnnouncement(undefined) === null && A.getAnnouncement('__proto__') === null && (await A.loadAnnouncementBody('constructor')) === null)
   check('表示用の日付は JST(UTC では前日の 15:00 → 12月8日)', A.formatAnnouncementDate(Date.parse('2026-12-07T15:00:00Z')) === '2026年12月8日')
-  check('本文の取得: 公開中の記事の Markdown を取得できる', (await A.loadAnnouncementBody('2026-12-08-update', T))?.includes('主なアップデート内容'))
+  check('本文の取得: 公開中の記事の Markdown を取得できる', (await A.loadAnnouncementBody('2026-12-08-update', T))?.includes('## アップデート実施日時'))
   check('画像の大きさ: ビルド時に縦横の大きさを記録する', JSON.stringify(A.getAnnouncement('test-markdown-showcase').images['/announcements/_fixtures/test-portrait.png']) === '[800,1000]')
 
   // ===== 既読状態 =====
@@ -157,7 +163,7 @@ try {
     check('Markdown: 画像は figure・figcaption(キャプション)・遅延読み込み・縦横の大きさ', has('<figure') && has('<figcaption') && has('loading="lazy"') && has('width="800" height="1000"'))
     check('Markdown: キャプションのない画像には figcaption を付けない', (html.match(/<figure/g) ?? []).length === 3 && (html.match(/<figcaption/g) ?? []).length === 2)
     check('Markdown: 画像だけの段落を p で囲まない(不正な入れ子を作らない)', !/<p[^>]*><figure/.test(html))
-    check('Markdown: アプリ内リンクは同じタブ(target なし)', ((t) => !!t && !t.includes('target='))(html.match(/<a [^>]*href="\/terms\/upcoming"[^>]*>/)?.[0]))
+    check('Markdown: アプリ内リンクは同じタブ(target なし)', ((t) => !!t && !t.includes('target='))(html.match(/<a [^>]*href="\/terms\/2026-12-07"[^>]*>/)?.[0]))
     check('Markdown: 外部リンクは新しいタブ・rel="noopener noreferrer"', ((t) => !!t && t.includes('target="_blank"') && t.includes('rel="noopener noreferrer"'))(html.match(/<a [^>]*href="https:\/\/example\.com\/"[^>]*>/)?.[0]))
     check('Markdown: mailto のリンク', has('href="mailto:basketballstats.help@gmail.com"'))
     check('Markdown: タスクリストのチェックボックスは操作できない', has('disabled') && has('type="checkbox"'))

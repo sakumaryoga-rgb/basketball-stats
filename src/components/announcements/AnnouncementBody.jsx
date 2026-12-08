@@ -50,12 +50,21 @@ function makeComponents(images) {
     code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.875em]">{children}</code>,
     pre: ({ children }) => <pre className="my-5 overflow-x-auto rounded-lg bg-muted p-3 text-sm leading-relaxed [&_code]:bg-transparent [&_code]:p-0">{children}</pre>,
     table: ({ children }) => (
-      <div className="my-5 overflow-x-auto rounded-lg border">
-        <table className="w-full border-collapse text-sm">{children}</table>
+      // スマートフォンでもページが横にはみ出さないよう、表の幅は本文の幅に収め、セルの中で折り返す。
+      // 3列の表(新旧の比較表など)は列の幅を 1/4・1/4・1/2 に固定し、説明の長い列が細くならないようにする。
+      // それ以外の表は内容に合わせた列の幅のままで、列が非常に多い表だけ表の枠の中で横にスクロールする
+      <div className="my-5 max-w-full overflow-x-auto rounded-lg border">
+        <table className="w-full border-collapse text-[13px] leading-relaxed sm:text-sm [&:has(th:nth-child(3):last-child)]:table-fixed [&:has(th:nth-child(3):last-child)_th:nth-child(-n+2)]:w-1/4">
+          {children}
+        </table>
       </div>
     ),
-    th: ({ children, style }) => <th style={style} className="border-b bg-muted/60 px-3 py-2 text-left font-bold whitespace-nowrap">{children}</th>,
-    td: ({ children, style }) => <td style={style} className="min-w-[6.5rem] border-b px-3 py-2 align-top [tr:last-child>&]:border-b-0">{children}</td>,
+    th: ({ children, style }) => <th style={style} className="border-b bg-muted/60 px-2.5 py-2 text-left align-bottom font-bold break-words sm:px-3">{children}</th>,
+    td: ({ children, style }) => (
+      <td style={style} className="border-b px-2.5 py-2 align-top break-words first:font-medium first:text-foreground [tr:last-child>&]:border-b-0 sm:px-3">
+        {children}
+      </td>
+    ),
     section: ({ children }) => <section className="mt-10 border-t pt-4 text-sm text-muted-foreground [&_h2]:sr-only">{children}</section>,
     a: ({ href, children }) => <SafeLink href={href}>{children}</SafeLink>,
     img: ({ src, alt, title }) => {

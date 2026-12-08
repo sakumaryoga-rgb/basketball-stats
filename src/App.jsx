@@ -24,6 +24,7 @@ import { Layout } from '@/components/Layout'
 import { InAppBrowserBanner } from '@/components/InAppBrowserBanner'
 import { ExternalBrowserGate } from '@/components/ExternalBrowserGate'
 import { UpdatePrompt } from '@/components/UpdatePrompt'
+import { REVISED_PRIVACY_PATH, REVISED_TERMS_PATH } from '@/lib/legalRevised'
 import { LazyPage } from '@/components/announcements/LazyPage'
 
 function FullScreenLoader() {
@@ -42,12 +43,12 @@ const AdminDashboard = lazy(() => import('@/routes/AdminDashboard').then((m) => 
 // 必要な機能のため、通常バンドルには含めずlazyで分割する。
 const ScoreSheet = lazy(() => import('@/routes/ScoreSheet').then((m) => ({ default: m.ScoreSheet })))
 
-// お知らせ(記事の本文の表示に使う Markdown のライブラリを含む)と、改定予定の利用規約・プライバシーポリシー(予告版)は、
+// お知らせ(記事の本文の表示に使う Markdown のライブラリを含む)と、改定後の利用規約・プライバシーポリシー(版ごとのURLで公開する全文)は、
 // 開いた時だけ読み込む(通常の画面の読み込み量を増やさないため)
 const Announcements = lazy(() => import('@/routes/Announcements').then((m) => ({ default: m.Announcements })))
 const AnnouncementDetail = lazy(() => import('@/routes/AnnouncementDetail').then((m) => ({ default: m.AnnouncementDetail })))
-const TermsUpcoming = lazy(() => import('@/routes/TermsUpcoming').then((m) => ({ default: m.TermsUpcoming })))
-const PrivacyPolicyUpcoming = lazy(() => import('@/routes/PrivacyPolicyUpcoming').then((m) => ({ default: m.PrivacyPolicyUpcoming })))
+const TermsRevised = lazy(() => import('@/routes/TermsRevised').then((m) => ({ default: m.TermsRevised })))
+const PrivacyPolicyRevised = lazy(() => import('@/routes/PrivacyPolicyRevised').then((m) => ({ default: m.PrivacyPolicyRevised })))
 
 // 運営者専用の/adminは、匿名認証・チームセッション(useSession/useTeams)を一切使わない
 // 完全に独立した画面のため、それらのフックを呼び出すMainAppとはRoutesの段階で分離する
@@ -156,9 +157,9 @@ function MainApp() {
           {/* お知らせ(運営からの公式のお知らせ)。チームへの所属は不要 */}
           <Route path="/announcements" element={<LazyPage component={Announcements} />} />
           <Route path="/announcements/:id" element={<LazyPage component={AnnouncementDetail} />} />
-          {/* 改定予定の利用規約・プライバシーポリシー(予告版。まだ効力はなく、同意の判定には使わない) */}
-          <Route path="/terms/upcoming" element={<LazyPage component={TermsUpcoming} />} />
-          <Route path="/privacy-policy/upcoming" element={<LazyPage component={PrivacyPolicyUpcoming} />} />
+          {/* 改定後の利用規約・プライバシーポリシー(版ごとのURL。アップデート実施後から適用。同意の判定には使わない) */}
+          <Route path={REVISED_TERMS_PATH} element={<LazyPage component={TermsRevised} />} />
+          <Route path={REVISED_PRIVACY_PATH} element={<LazyPage component={PrivacyPolicyRevised} />} />
 
           {activeTeam && (
             <>

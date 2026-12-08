@@ -122,8 +122,8 @@ links: [{"label": "利用規約", "url": "/terms"}]
 ```sh
 node tests/announcements/unit.mjs              # 形式の検査・公開の判定・既読・Markdown の表示と無害化
 node tests/announcements/build_validation.mjs  # ビルド時の検査・下書きの除外・本番用のビルドにテスト記事が入らないこと
-node tests/announcements/static_checks.mjs     # main との差分・変更してはいけないファイル・予告版の文面
-node tests/announcements/e2e.mjs               # 実際のブラウザでの表示・未読/既読・予告版・記録(ローカルの PostgREST が必要)
+node tests/announcements/static_checks.mjs     # main との差分・変更してはいけないファイル・改定後の規約の文面・記事の内容と新旧比較表
+node tests/announcements/e2e.mjs               # 実際のブラウザでの表示・未読/既読・改定後の規約のページ・記録(ローカルの PostgREST が必要)
 ```
 
 テスト記事(`tests/announcements/fixtures/`)は `ANNOUNCEMENTS_EXTRA_DIR` を指定したときだけ読み込まれ、通常のビルドには含まれない。
@@ -133,3 +133,27 @@ node tests/announcements/e2e.mjs               # 実際のブラウザでの表�
 記事の取得は `src/lib/announcements.js` の `loadAnnouncementIndex`・`loadAnnouncementBody` に集めてある。
 DB から取得する方式に移すときは、この2つを差し替え(取得したデータも `validateAnnouncementMeta` で検査する)、
 画面(`routes/Announcements*.jsx`)・本文の表示・既読の管理はそのまま使う。既読は記事IDで管理しているため、同じ ID を引き継げば既読の状態も引き継がれる。
+
+## 10. 改定後の利用規約・プライバシーポリシー(版ごとのURL)
+
+改定を予定している利用規約・プライバシーポリシーは、現行の文書(`/terms`・`/privacy-policy`)を上書きせず、版ごとのURLで全文を公開する。
+
+| 文書 | URL | 画面 |
+| --- | --- | --- |
+| 改定後の利用規約(版 2026-12-07) | `/terms/2026-12-07` | `src/routes/TermsRevised.jsx` |
+| 改定後のプライバシーポリシー(版 2026-12-07-2) | `/privacy-policy/2026-12-07-2` | `src/routes/PrivacyPolicyRevised.jsx` |
+
+- 版数・URL・適用開始の日時・ページ先頭の案内文は `src/lib/legalRevised.js` で管理する。
+- これらのページは閲覧専用。現行の版数(`src/lib/legal.js`)、同意の判定・同意の記録には一切関係しない(開いても同意したことにはならない)。
+- 本文は feature/practice-schedule のレビュー済みの文面と同じであることを `tests/announcements/static_checks.mjs` で確認する。改定後の文面を直す場合は、feature/practice-schedule 側とあわせて直す。
+
+### アップデートの日時が変わった(延期した)場合
+
+1. `src/lib/legalRevised.js` の `REVISED_EFFECTIVE_LABEL`・`REVISED_EFFECTIVE_NOTE` を新しい日時に合わせる。
+2. お知らせの記事(`src/content/announcements/2026-12-08-update.md`)の日時を新しい日時に合わせ、`updatedAt` を設定する。
+3. 実施されるまでは現行の利用規約・プライバシーポリシーが適用される(記事・案内文に記載済み)。
+
+### 正式リリース(feature/practice-schedule の取り込み)後
+
+- `/terms`・`/privacy-policy` が改定後の版になり、再同意の画面で同意を求める(feature/practice-schedule の実装)。
+- 版ごとのURL(`/terms/2026-12-07` など)は、お知らせの記事のリンク先として残す。ページ先頭の案内文(「アップデート実施後から適用」)は、正式リリース後に「適用中」の表現へ変えるか、現行のページへの移動に置き換える(別途判断)。

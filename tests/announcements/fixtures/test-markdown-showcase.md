@@ -57,7 +57,7 @@ links: [{"label": "お問い合わせ", "url": "/contact"}, {"label": "外部サ
 
 ## リンク
 
-- アプリ内のリンク: [利用規約(予告版)](/terms/upcoming)
+- アプリ内のリンク: [改定後の利用規約](/terms/2026-12-07)
 - アプリ内のリンク: [お知らせ一覧](/announcements)
 - 外部リンク: [example.com](https://example.com/)
 - メール: [お問い合わせ先](mailto:basketballstats.help@gmail.com)

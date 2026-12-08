@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { ChevronLeft } from 'lucide-react'
-import { UPCOMING_EFFECTIVE_LABEL, UPCOMING_PRIVACY_PAID_SECTION_FINAL } from '@/lib/legalUpcoming'
-import { UpcomingLegalNotice } from '@/components/legal/UpcomingLegalNotice'
+import { REVISED_EFFECTIVE_LABEL, REVISED_PRIVACY_PAID_SECTION_FINAL, REVISED_PRIVACY_VERSION } from '@/lib/legalRevised'
+import { RevisedLegalNotice } from '@/components/legal/RevisedLegalNotice'
 
 const CONTACT_EMAIL = 'basketballstats.help@gmail.com'
 
@@ -14,9 +14,9 @@ function Section({ title, children }) {
   )
 }
 
-// 改定予定のプライバシーポリシー(予告版)。文面は feature/practice-schedule のレビュー済みのプライバシーポリシー(版 2026-12-07-2)と同じ。
+// 改定後のプライバシーポリシー(版ごとのURLで公開する全文)。文面は feature/practice-schedule のレビュー済みのプライバシーポリシー(版 2026-12-07-2)と同じ。
 // 現行のプライバシーポリシー(routes/PrivacyPolicy.jsx)・版数・同意処理とは分けている(このページは同意の判定に一切使わない)
-export function PrivacyPolicyUpcoming() {
+export function PrivacyPolicyRevised() {
   const navigate = useNavigate()
 
   return (
@@ -27,16 +27,16 @@ export function PrivacyPolicyUpcoming() {
       </button>
 
       <div>
-        <h1 className="text-2xl font-heading tracking-wide">プライバシーポリシー<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">予告版</span></h1>
-        <p className="text-xs text-muted-foreground mt-1">施行予定日: {UPCOMING_EFFECTIVE_LABEL}</p>
-        {!UPCOMING_PRIVACY_PAID_SECTION_FINAL && (
+        <h1 className="text-2xl font-heading tracking-wide">プライバシーポリシー<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">改定後</span></h1>
+        <p className="text-xs text-muted-foreground mt-1">版: {REVISED_PRIVACY_VERSION} ・ 適用開始: {REVISED_EFFECTIVE_LABEL}に予定しているアップデートの実施後</p>
+        {!REVISED_PRIVACY_PAID_SECTION_FINAL && (
           <p className="mt-2 rounded-xl border border-dashed border-amber-500 bg-amber-400/10 px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-300">
             有料機能の契約者に関する記載((8)、Stripeへの提供など)は、有料機能の提供開始に向けた確定前の案です。現在、有料機能のお申し込み・お支払いはできません。
           </p>
         )}
       </div>
 
-      <UpcomingLegalNotice currentPath="/privacy-policy" currentLabel="プライバシーポリシー" />
+      <RevisedLegalNotice currentPath="/privacy-policy" currentLabel="プライバシーポリシー" />
 
       <Section title="1. はじめに">
         <p>

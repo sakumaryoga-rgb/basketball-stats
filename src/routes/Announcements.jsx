@@ -38,27 +38,31 @@ export function Announcements() {
               <li key={a.id}>
                 <Link
                   to={`/announcements/${a.id}`}
-                  className="press group flex items-stretch gap-3 rounded-xl border bg-card p-4 transition-colors hover:bg-muted/40"
+                  className="press group flex flex-col overflow-hidden rounded-xl border bg-card transition-colors hover:bg-muted/40"
                 >
-                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                    <AnnouncementMetaLine announcement={a} />
-                    <h2 className="flex items-start gap-2 text-[15px] font-bold leading-snug">
-                      {unread && <UnreadDot className="mt-[0.45em]" />}
-                      <span className="line-clamp-2">{a.title}</span>
-                    </h2>
-                    <p className="line-clamp-2 text-[13px] leading-relaxed text-muted-foreground">{a.description}</p>
-                  </div>
-                  {a.coverImage ? (
+                  {a.coverImage && (
+                    // 記事のメインビジュアル。文字やロゴが切れないよう、切り抜かずに元の縦横比のまま表示する
                     <img
                       src={a.coverImage}
                       alt=""
+                      width={a.images?.[a.coverImage]?.[0]}
+                      height={a.images?.[a.coverImage]?.[1]}
                       loading="lazy"
                       decoding="async"
-                      className="size-[72px] shrink-0 self-center rounded-lg border bg-muted/40 object-cover"
+                      className="h-auto w-full border-b bg-muted/40"
                     />
-                  ) : (
-                    <ChevronRight className="size-4 shrink-0 self-center text-muted-foreground transition-transform group-hover:translate-x-0.5" />
                   )}
+                  <div className="flex items-stretch gap-3 p-4">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <AnnouncementMetaLine announcement={a} />
+                      <h2 className="flex items-start gap-2 text-[15px] font-bold leading-snug">
+                        {unread && <UnreadDot className="mt-[0.45em]" />}
+                        <span className="line-clamp-2">{a.title}</span>
+                      </h2>
+                      <p className="line-clamp-2 text-[13px] leading-relaxed text-muted-foreground">{a.description}</p>
+                    </div>
+                    <ChevronRight className="size-4 shrink-0 self-center text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+                  </div>
                 </Link>
               </li>
             )

@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom'
 import { ChevronLeft } from 'lucide-react'
-import { UPCOMING_EFFECTIVE_LABEL } from '@/lib/legalUpcoming'
-import { UpcomingLegalNotice } from '@/components/legal/UpcomingLegalNotice'
+import { REVISED_EFFECTIVE_LABEL, REVISED_TERMS_VERSION } from '@/lib/legalRevised'
+import { RevisedLegalNotice } from '@/components/legal/RevisedLegalNotice'
 
 const CONTACT_EMAIL = 'basketballstats.help@gmail.com'
 
@@ -14,9 +14,9 @@ function Section({ title, children }) {
   )
 }
 
-// 改定予定の利用規約(予告版)。文面は feature/practice-schedule のレビュー済みの利用規約(版 2026-12-07)と同じ。
+// 改定後の利用規約(版ごとのURLで公開する全文)。文面は feature/practice-schedule のレビュー済みの利用規約(版 2026-12-07)と同じ。
 // 現行の利用規約(routes/Terms.jsx)・版数・同意処理とは分けている(このページは同意の判定に一切使わない)
-export function TermsUpcoming() {
+export function TermsRevised() {
   const navigate = useNavigate()
 
   return (
@@ -27,11 +27,11 @@ export function TermsUpcoming() {
       </button>
 
       <div>
-        <h1 className="text-2xl font-heading tracking-wide">利用規約<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">予告版</span></h1>
-        <p className="text-xs text-muted-foreground mt-1">施行予定日: {UPCOMING_EFFECTIVE_LABEL}</p>
+        <h1 className="text-2xl font-heading tracking-wide">利用規約<span className="ml-2 align-middle text-sm font-sans font-bold text-primary">改定後</span></h1>
+        <p className="text-xs text-muted-foreground mt-1">版: {REVISED_TERMS_VERSION} ・ 適用開始: {REVISED_EFFECTIVE_LABEL}に予定しているアップデートの実施後</p>
       </div>
 
-      <UpcomingLegalNotice currentPath="/terms" currentLabel="利用規約" />
+      <RevisedLegalNotice currentPath="/terms" currentLabel="利用規約" />
 
       <p className="text-sm text-muted-foreground leading-relaxed">
         本利用規約(以下「本規約」といいます)は、BASKETBALL STATS(以下「本サービス」といいます)の利用条件を定めるものです。本サービスを利用する方(以下「利用者」といいます)は、本規約に同意したうえで本サービスをご利用ください。

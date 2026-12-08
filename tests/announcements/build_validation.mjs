@@ -105,7 +105,10 @@ check('画像の大きさ: JPEG', JSON.stringify(readImageSize(fs.readFileSync(p
   delete process.env.ANNOUNCEMENTS_EXTRA_DIR
   await build({ root: ROOT, configFile: path.join(ROOT, 'vite.config.js'), logLevel: 'error', build: { outDir, emptyOutDir: true } })
   const all = fs.readdirSync(path.join(outDir, 'assets')).map((f) => fs.readFileSync(path.join(outDir, 'assets', f), 'utf8')).join('\n')
-  check('本番用のビルド: 初回記事(2026-12-08-update)を含む', all.includes('2026-12-08-update') && all.includes('主なアップデート内容'))
+  check('本番用のビルド: 記事(2026-12-08-update)を含む', all.includes('2026-12-08-update') && all.includes('プロ版リリースおよびアプリアップデートのお知らせ') && all.includes('## アップデート実施日時'))
+  const imgs = ['cover', 'pro-schedule-calendar', 'pro-schedule-list', 'pro-attendance', 'pro-team-availability'].map((n) => `announcements/2026-12-08-update/${n}.webp`)
+  check('本番用のビルド: 記事の画像(WebP)を出力する', imgs.every((f) => fs.existsSync(path.join(outDir, f))), imgs.filter((f) => !fs.existsSync(path.join(outDir, f))))
+  check('本番用のビルド: 旧URL(/terms/upcoming)・「予告版」を含まない', !all.includes('/terms/upcoming') && !all.includes('/privacy-policy/upcoming') && !all.includes('予告版'))
   check('本番用のビルド: テスト記事(【テスト記事】・test-*)を含まない', !all.includes('テスト記事') && !all.includes('test-markdown-showcase') && !all.includes('DRAFT_SECRET_MARKER') && !all.includes('SCHEDULED_MARKER'))
   check('本番用のビルド: テスト用の画像を含まない', !fs.existsSync(path.join(outDir, 'announcements/_fixtures')))
   const sw = fs.readFileSync(path.join(outDir, 'sw.js'), 'utf8')
