@@ -353,8 +353,8 @@ try {
   {
     const html = await (await fetch(`${PROD}/announcements/${AID}`)).text()
     const meta = (p) => html.match(new RegExp(`<meta (?:property|name)="${p}" content="([^"]*)"`))?.[1]
-    check('記事のURLへの直接アクセス: 記事ごとの OGP(タイトル・概要・URL・画像)を返す', meta('og:title') === TITLE && meta('og:url') === CANONICAL && meta('og:type') === 'article' && meta('og:description')?.startsWith('12月9日0:00') && meta('og:image') === 'https://basketball-stats-mu.vercel.app/og/announcements/2026-12-08-update-v1.jpg' && meta('twitter:title') === TITLE, { t: meta('og:title'), u: meta('og:url'), i: meta('og:image') })
-    const img = await fetch(`${PROD}/og/announcements/2026-12-08-update-v1.jpg`)
+    check('記事のURLへの直接アクセス: 記事ごとの OGP(タイトル・概要・URL・画像)を返す', meta('og:title') === TITLE && meta('og:url') === CANONICAL && meta('og:type') === 'article' && meta('og:description')?.startsWith('12月9日0:00') && /^https:\/\/basketball-stats-mu\.vercel\.app\/og\/announcements\/2026-12-08-update-[0-9a-f]{10}\.jpg$/.test(meta('og:image') ?? '') && meta('twitter:title') === TITLE, { t: meta('og:title'), u: meta('og:url'), i: meta('og:image') })
+    const img = await fetch(`${PROD}${new URL(meta('og:image')).pathname}`)
     check('OGP の画像(JPEG)が配信される', img.status === 200 && (await img.arrayBuffer()).byteLength > 10000, img.status)
     const other = await (await fetch(`${PROD}/announcements/no-such-article`)).text()
     check('記事のない URL は通常の index.html(サイト共通の OGP)を返す', other.includes('<meta property="og:title" content="BASKETBALL STATS"'), null)

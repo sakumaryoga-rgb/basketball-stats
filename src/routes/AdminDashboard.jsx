@@ -410,7 +410,7 @@ export function AdminDashboard() {
         </Button>
       </div>
 
-      <nav className="-mx-1 flex gap-1 overflow-x-auto px-1" aria-label="管理メニュー">
+      <nav className="-mx-1 flex gap-1 overflow-x-auto overscroll-x-contain px-1" aria-label="管理メニュー">
         {TABS.map((t) => (
           <button
             key={t.key}

@@ -30,7 +30,8 @@ export function AnnouncementShareFeedback({ feedback, source, testId, reserveSpa
   )
 }
 
-// 記事の右上の共有アイコン(文字・背景の塗りつぶしなし。タップできる範囲は 44×44px)
+// 記事の右上の共有アイコン(文字・背景の塗りつぶしなし。タップできる範囲は 44×44px)。
+//   右に負の余白を付けない(画面の幅からはみ出し、記事を左右にスワイプしたときにページが横に動く原因になる)
 export function AnnouncementShareIconButton({ feedback, className }) {
   return (
     <button

@@ -166,8 +166,17 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 ## 共有ボタン・記事ごとの OGP
 
 - 記事の詳細ページの「共有」: Web Share API(非対応はURLのコピー)。共有するURLは常に `https://basketball-stats-mu.vercel.app/announcements/<記事ID>`(`src/lib/announcementShare.js`)。
-- ビルド時に `announcements/<記事ID>/index.html`(記事のタイトル・概要・OGP 画像)を出力する(`vite-plugins/announcements.js`)。OGP 画像は
-  `public/og/announcements/<記事ID>-v<番号>.jpg`(1200×630 前後の JPEG。差し替えるときは番号を上げた新しいファイルにする)。
+- ビルド時に `announcements/<記事ID>/index.html`(記事のタイトル・概要・URL・OGP 画像)を出力する(`vite-plugins/announcements.js`)。
+  Vercel は静的ファイルを rewrite(SPA の index.html)より先に返すため、JavaScript を実行しないクローラー(LINE など)にも記事の OGP が届く。
+  記事ごとの OGP の設定・実装は不要。
+- OGP 画像は、記事のカバー画像(`coverImage`)と同じ場所・同じ名前の JPEG(`cover.webp` → `cover.jpg`。1200×630px)。
+  `node scripts/make-announcement-og.mjs <記事ID>` でカバー画像から作れる(macOS の sips を使う)。ビルド時に
+  `og/announcements/<記事ID>-<内容のハッシュ>.jpg` として出力し、絶対URL(`https://basketball-stats-mu.vercel.app/og/...`)で og:image に設定する
+  (画像を差し替えるとURLが変わるので、LINE などのキャッシュに古い画像が残らない)。`/og/` は X-Robots-Tag の対象外(vercel.json)。
+- JPEG が無い記事・カバー画像が無い記事は、アプリ共通の OGP 画像のまま(JPEG が無いときはビルド時に警告する)。
+- チーム招待リンク(`/t/<トークン>`)は `invite.html`(招待用の OGP)のままで、記事の OGP とは別。
+- 共有したURLのプレビューが古いままのときは、まず `curl -s <記事のURL> | grep og:` でアプリが返す OGP を確認する。
+  正しい値が返っていれば外部サービス側のキャッシュ(LINE は URL ごとに一定期間キャッシュする)。
 
 ## いいね(後続リリース。v24.0.0 では無効)
 

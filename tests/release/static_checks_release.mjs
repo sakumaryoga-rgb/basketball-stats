@@ -72,7 +72,7 @@ try {
   const plugin = read('vite-plugins/announcements.js')
   check('OGP: 記事ごとの HTML は公開済みの本番用の記事だけ(下書き・テスト記事・公開前を除く)', /it\.status === 'draft' \|\| !path\.resolve\(root, it\.source\)\.startsWith\(contentRoot\) \|\| !\(it\.publishedTime <= now\)/.test(plugin))
   check('OGP: vercel.json は main から変更なし(書き換え・ヘッダー・robots の設定を維持)', git('diff', '--name-only', MAIN, '--', 'vercel.json', 'public/robots.txt').trim() === '')
-  check('OGP: 記事の OGP 画像(JPEG・1200×628)がある', exists('public/og/announcements/2026-12-08-update-v1.jpg'))
+  check('OGP: 記事の OGP 画像(カバー画像と同じ名前の JPEG)がある', exists('public/announcements/2026-12-08-update/cover.jpg'))
 
   // ===== 4. 規約 =====
   const legal = read('src/lib/legal.js')

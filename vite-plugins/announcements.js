@@ -8,6 +8,7 @@
 // 取得元を Supabase などに移すときは、src/lib/announcements.js の取得部分だけを差し替える。
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import {
   extractBodyImagePaths,
   isSafeImagePath,
@@ -33,6 +34,17 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
 
   const extraDir = () => (process.env.ANNOUNCEMENTS_EXTRA_DIR ? path.resolve(process.env.ANNOUNCEMENTS_EXTRA_DIR) : null)
   const includeDrafts = () => isServe || process.env.ANNOUNCEMENTS_INCLUDE_DRAFTS === '1'
+
+  // カバー画像に対応する OGP 用の JPEG(無ければ null)
+  function ogSourceFor(coverImage) {
+    const rel = ogJpegPathFor(coverImage)
+    const abs = path.join(root, publicDir, rel)
+    if (!fs.existsSync(abs)) return null
+    const buf = fs.readFileSync(abs)
+    const size = readImageSize(buf)
+    if (!size || buf[0] !== 0xff || buf[1] !== 0xd8) return null
+    return { buf, rel, width: size.width, height: size.height }
+  }
 
   function load() {
     if (cache) return cache
@@ -72,6 +84,11 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
           const size = readImageSize(buf)
           if (!size) fileErrors.push(`画像「${p}」の形式を読み取れません(webp・png・jpg・gif・avif にしてください)`)
           else {
+            if (p === value.coverImage && !p.startsWith(FIXTURE_URL_PREFIX) && value.status !== 'draft') {
+              const og = ogSourceFor(p)
+              if (!og) warnings.push(`${rel}: カバー画像の JPEG(${path.join(publicDir, ogJpegPathFor(p))}・1200×630px)がありません。共有時のプレビュー(OGP)はアプリ共通の画像になります(作成: node scripts/make-announcement-og.mjs ${value.id})`)
+              else if (og.width !== OG_WIDTH || og.height !== OG_HEIGHT) warnings.push(`${rel}: OGP 画像「${og.rel}」は ${og.width}×${og.height}px です。${OG_WIDTH}×${OG_HEIGHT}px にしてください`)
+            }
             if (Math.max(size.width, size.height) > WARN_IMAGE_PIXELS) warnings.push(`${rel}: 画像「${p}」は ${size.width}×${size.height}px です。長い辺を ${WARN_IMAGE_PIXELS}px 以下に縮小することを検討してください`)
             images[p] = [size.width, size.height]
           }
@@ -138,8 +155,11 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
     },
     // 記事ごとの OGP(共有されたURLのリンクプレビュー用)。ビルドした index.html の title・description・OGP・Twitter カードを記事の内容に
     // 置き換えたコピーを announcements/<id>/index.html に出力する。Vercel は静的ファイルを書き換え(SPA の index.html)より先に返すため、
-    // 外部サービスのクローラーには記事のタイトル・概要・画像が届く。アプリとしての動作は index.html と同じ(同じスクリプトを読み込む)。
+    // JavaScript を実行しないクローラーにも記事のタイトル・概要・画像が届く。アプリとしての動作は index.html と同じ(同じスクリプトを読み込む)。
     // 対象: 本番用の記事のうち、ビルドの時点で公開日時を過ぎたもの(公開前の記事のタイトルを先に出さない。下書き・テスト記事は対象外)
+    // OGP 画像: 記事のカバー画像(coverImage)と同じ場所・同じ名前の JPEG(cover.webp → cover.jpg。1200×630px)を、
+    //   og/announcements/<id>-<内容のハッシュ>.jpg として出力する(記事ごとの設定は不要。画像を差し替えるとURLが変わり、外部サービスのキャッシュも更新される)。
+    //   JPEG が無い記事は、サイト共通の画像のまま(ビルド時に警告)
     writeBundle(options) {
       const outDir = options.dir
       const indexFile = outDir && path.join(outDir, 'index.html')
@@ -151,16 +171,16 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
         if (it.status === 'draft' || !path.resolve(root, it.source).startsWith(contentRoot) || !(it.publishedTime <= now)) continue
         const dir = path.join(outDir, 'announcements', it.id)
         fs.mkdirSync(dir, { recursive: true })
-        fs.writeFileSync(path.join(dir, 'index.html'), articleHtml(html, it, ogImageFor(it.id)))
+        fs.writeFileSync(path.join(dir, 'index.html'), articleHtml(html, it, ogImageFor(it)))
       }
 
-      function ogImageFor(id) {
-        const ogDir = path.join(root, publicDir, 'og', 'announcements')
-        const files = fs.existsSync(ogDir) ? fs.readdirSync(ogDir).filter((f) => f.startsWith(`${id}-v`) && /\.jpe?g$/.test(f)).sort() : []
-        const file = files.at(-1)
-        if (!file) return null
-        const size = readImageSize(fs.readFileSync(path.join(ogDir, file)))
-        return { url: `${OG_ORIGIN}/og/announcements/${file}`, width: size?.width, height: size?.height }
+      function ogImageFor(it) {
+        const og = it.coverImage && ogSourceFor(it.coverImage)
+        if (!og) return null
+        const file = `${it.id}-${createHash('sha256').update(og.buf).digest('hex').slice(0, 10)}.jpg`
+        fs.mkdirSync(path.join(outDir, 'og', 'announcements'), { recursive: true })
+        fs.writeFileSync(path.join(outDir, 'og', 'announcements', file), og.buf)
+        return { url: `${OG_ORIGIN}/og/announcements/${file}`, width: og.width, height: og.height }
       }
     },
     configureServer(server) {
@@ -191,6 +211,12 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
     },
   }
 }
+
+// OGP 画像の大きさ(LINE・X などの横長のカードの推奨値)
+const OG_WIDTH = 1200
+const OG_HEIGHT = 630
+// カバー画像(/announcements/<id>/cover.webp など)に対応する OGP 用の JPEG のパス(同じ場所・同じ名前で拡張子が .jpg)
+export const ogJpegPathFor = (coverImage) => coverImage.replace(/\.[A-Za-z0-9]+$/, '') + '.jpg'
 
 // 共有・OGP に使う本番の正規のURL(src/lib/announcementShare.js の CANONICAL_ORIGIN と同じ)
 const OG_ORIGIN = 'https://basketball-stats-mu.vercel.app'

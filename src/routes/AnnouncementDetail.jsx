@@ -81,7 +81,7 @@ function AnnouncementArticle({ announcement, state, loaded, onRetry }) {
             <AnnouncementMetaLine announcement={announcement} showUpdated />
             <h1 className="text-[1.5rem] font-bold leading-[1.45] tracking-tight text-balance break-words">{announcement.title}</h1>
           </div>
-          <AnnouncementShareIconButton feedback={feedback} className="-mr-2 -mt-2.5" />
+          <AnnouncementShareIconButton feedback={feedback} className="-mt-2.5" />
         </div>
         <AnnouncementShareFeedback feedback={feedback} source="header" testId="announcement-share-header-message" />
       </header>

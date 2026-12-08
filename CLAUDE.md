@@ -35,6 +35,26 @@ Service Worker関連コード(`src/main.jsx`, `src/lib/swUpdate.js`) / 更新モ
 - セルの選択・ボタンの切り替えなどの軽い操作では、ローディング画面を表示しない(押した結果をその場で反映する)。
 - 新しいページを `lazy` で読み込む場合は、`Suspense fallback={<FullScreenLoader />}`(App.jsx。中身は `FullScreenLoading`)を使う。
 
+## 画面を追加・変更するとき(横方向のスクロール)
+
+- ページ全体は横に動かさない。縦のスクロールだけにする。
+  - `html`・`body` は `overflow-x: hidden`(`src/index.css`)。Layout 配下のスクロール領域(`src/components/PullToRefresh.jsx`)は `overflow-x-hidden`。
+  - `overflow-y-auto` だけを付けた要素は横も `auto` 扱いになり、中身が数pxはみ出すだけで横に動く。縦にスクロールする要素には `overflow-x-hidden` も付ける。
+- 画面の幅を超える要素を作らない。
+  - 負の余白(`-mr-*`・`-mx-*` など)で、スクロール領域の外へはみ出させない。
+  - 固定幅(`w-[480px]` など)は `max-w-full` と組み合わせる。Flexbox・Grid の子で中身が長いものには `min-w-0` を付ける。
+  - 長いURL・英数字は `body` の `overflow-wrap: break-word` で折り返す。Flexbox の中などで折り返らないときは `break-words` / `[overflow-wrap:anywhere]` を付ける。
+  - 画像は `max-w-full`。
+- 横に動かす部品(スタッツの表・タブ・カルーセル・チップの列など)は、その部品自身に `overflow-x-auto overscroll-x-contain` を付け、部品の中だけでスクロールさせる。
+  - 部品の端まで動かしても、ページ全体や戻る操作に横の動きが伝わらない。
+  - 引っ張って更新と競合する場合は `data-no-pull-refresh` も付ける。
+- 次の方法は使わない。
+  - `touch-action` でアプリ全体のタッチ操作をまとめて止める(ピンチでの拡大・アクセシビリティを損なう)。
+  - ページ全体(`html`・`body`)に `overscroll-behavior-x: none` を付ける(ブラウザの戻る/進むのスワイプ操作が効かなくなる)。
+  - `touch-action` は、ドラッグ・なぞり入力などで必要な部品の中だけで使う。
+- 確認: `node tests/layout/horizontal_scroll.mjs`(幅 320/390px・PC で横のはみ出しがないこと、横スクロールの部品が `overscroll-x-contain` を付けていること)。
+  共通のレイアウトを変えたときは、スコアシートの印刷(`/scoresheet/:gameId`)も確認する。
+
 ## 開発・運用方針(環境とリリースの流れ)
 
 ### 環境構成

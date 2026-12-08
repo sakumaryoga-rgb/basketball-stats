@@ -303,7 +303,7 @@ export function ContractsTab() {
       </div>
       {detail && <ContractDetail key={detail} id={detail} onClose={() => setDetail(null)} />}
       <ViewState loading={loading} error={error} data={data}>
-        <div className="overflow-x-auto rounded-lg border">
+        <div className="overflow-x-auto overscroll-x-contain rounded-lg border">
           <table className="w-full min-w-[56rem] text-sm">
             <thead className="bg-muted/50 text-xs text-muted-foreground">
               <tr>
@@ -585,7 +585,7 @@ export function ProRequestsTab() {
               <Switch checked={showTest} onCheckedChange={setShowTest} />
               一覧に開発・テスト専用チームを含める
             </label>
-            <div className="overflow-x-auto rounded-lg border">
+            <div className="overflow-x-auto overscroll-x-contain rounded-lg border">
               <table className="w-full text-left text-xs">
                 <thead className="bg-muted/50">
                   <tr>
@@ -661,7 +661,7 @@ export function WebhooksTab() {
             )}
           </Panel>
           <Panel title="受信したイベント(直近100件)">
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto overscroll-x-contain">
               <table className="w-full min-w-[40rem] text-xs">
                 <thead className="text-muted-foreground"><tr><th className="text-left">受信</th><th className="text-left">種類</th><th className="text-left">状態</th><th className="text-left">回数</th><th className="text-left">ID</th></tr></thead>
                 <tbody>{data.recent.map((e) => (<tr key={e.id} className="border-t"><td>{fmtDate(e.received_at, true)}</td><td>{e.type}</td><td className={cn(e.status === 'failed' && 'text-destructive')}>{e.status}</td><td>{e.attempts}</td><td><code>{e.id}</code></td></tr>))}</tbody>
@@ -689,7 +689,7 @@ export function AuditTab() {
   const { data, error, loading } = useAdminView('audit')
   return (
     <ViewState loading={loading} error={error} data={data}>
-      <div className="overflow-x-auto rounded-lg border">
+      <div className="overflow-x-auto overscroll-x-contain rounded-lg border">
         <table className="w-full min-w-[56rem] text-xs">
           <thead className="bg-muted/50 text-muted-foreground"><tr><th className="p-2 text-left">日時</th><th className="p-2 text-left">操作者</th><th className="p-2 text-left">操作</th><th className="p-2 text-left">対象</th><th className="p-2 text-left">変更前</th><th className="p-2 text-left">変更後</th><th className="p-2 text-left">理由</th></tr></thead>
           <tbody>

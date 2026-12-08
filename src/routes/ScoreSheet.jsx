@@ -118,7 +118,7 @@ function TeamCoachLine({ team }) {
 function TeamRosterTable({ team, periodSystem, blankRowCount }) {
   const rows = team.players.length > 0 ? team.players : Array.from({ length: Math.max(blankRowCount, MIN_BLANK_ROSTER_ROWS) })
   return (
-    <div className="overflow-x-auto -mx-2 px-2">
+    <div className="overflow-x-auto overscroll-x-contain -mx-2 px-2">
       <table className="scoresheet-table scoresheet-roster-table">
         <thead>
           <tr>
@@ -258,7 +258,7 @@ function ScoreTable({ vm }) {
   const { teamA, teamB, game } = vm
   const periods = Array.from({ length: game.lastPeriod }, (_, i) => i + 1)
   return (
-    <div className="overflow-x-auto -mx-2 px-2">
+    <div className="overflow-x-auto overscroll-x-contain -mx-2 px-2">
       <table className="scoresheet-table scoresheet-score-table">
         <thead>
           <tr>
