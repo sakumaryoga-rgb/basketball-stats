@@ -1,0 +1,72 @@
+Migration 041 構成不整合の修復 — 適用手順・期待値・停止条件
+作成: 2026-12-08 / 状態: レビュー待ち(ChatGPT のレビューと運営者の承認の後に、運営者が本番の SQL Editor で実行する)
+Claude Code は本番DBに接続・実行しない。Migration 036〜046 は変更しない。Migration 041 は再実行しない。
+
+■ ファイル(すべて tests/db/repair_041/gen_repair_041.py で生成。手で編集しない)
+  01_修復前確認.sql            読み取りのみ   状態の判定(A: 修復の対象 / B: 正常 / C: 修復済み / X: 想定外)と詳細
+  02_修復前データ整合性確認.sql  読み取りのみ   20テーブルの件数・全列のハッシュ、共有リンクの行ごとのハッシュ
+  03_修復.sql                  変更あり       単一トランザクションの修復(列1・制約1・既定値1・関数5)
+  04_修復後確認.sql            読み取りのみ   修復後の列・制約・既定値・関数の MD5・権限・自己テスト
+  05_修復後データ整合性確認.sql  読み取りのみ   02 と同じ項目 + 修復後だけの項目
+  06_関数ハッシュ・権限確認.sql  読み取りのみ   11関数の MD5・ラベル・所有者・SECURITY DEFINER・search_path・実行権限、権限全体の指紋
+  07_緊急停止と切り戻し手順.txt
+  08_関数の切り戻し.sql         変更あり       関数だけを修復前の定義に戻す(公開範囲を広げない。データは変更しない)
+
+■ 修復する内容(診断の結果どおり。041 の原本と同じ定義)
+  1. schedule_shares.tournament_ids(uuid[]、null 可、既定値なし、CHECK: null または 1〜100件)を追加。既存の行は null のまま
+  2. schedule_shares_event_scope_check を (1, 2) → (1, 2, 3)  3. event_scope の既定値 2 → 3
+  4. app_private.schedule_share_events  5. public.create_schedule_share  6. public.save_shared_attendance
+     … 040 の定義 → 041 の定義(原本と1文字も違わない。MD5 は 041 の原本と同じ)
+  7. app_private.tournament_key(041)  8. app_private.event_attendance_validate(043 の最新版。041 には戻さない)
+     … 正規表現の U+2028・U+2029 の欠落を直す。正規表現の中の Unicode の空白文字はすべて \uXXXX(PostgreSQL の正規表現のエスケープ)で
+       表記するため、ファイルに ASCII 以外の空白文字がなく、貼り付けで欠落しない。正規表現の意味は原本と同じ(全 1,112,063 字で確認)。
+       本体の文字列が変わるため MD5 は原本と異なる(下の期待値)。
+
+■ 期待する MD5(pg_proc.prosrc)
+  修復前(本番の診断の値)                                  修復後
+  tournament_key            7bf5590487fecab5cde0dcea02aa4146 → 96af4d42e78f9d8e1cbcfd2c02547ce4(新しい表記)
+  event_attendance_validate a312df8ce58a21e99a97e7b97b7ae8fa → 1eff237071576e0f757d5ceeae8d01a6(新しい表記。043 の最新版)
+  schedule_share_events     efffedb48b8d54cdbd0abd07137536f7 → af13e382776dabb0ef1f76a2f4f23820(041 の原本)
+  create_schedule_share     82d745b7429c5d99eb4a0ec6dbc3407f → 0805d438c18c0784663e897f99533838(041 の原本)
+  save_shared_attendance    dd1ecb1c423b85b760d2905f7d36631d → cf59b3a5ac23d6c641f988827a628a2f(041 の原本)
+  変更しない: count_expired_schedule_data 4592af2d…、purge_expired_schedule_data c41ff7b1…、event_belongs_to_team 636dac86…、
+              get_shared_schedule c956c6ed…、save_shared_attendance_note 4413d0ae…
+  参考(診断になかった関数): practice_session_key 040 の原本 a28e3075c1c98329b90d0770798f2da1 / U+2028・U+2029 の欠落 2a259ed27dc2f2939a1d679bf4db0963
+    → 練習の識別子にも同じ正規表現がある。01 の practice_session_key で確認する(修復の対象外。欠落していた場合は別途レビュー)
+
+■ 手順(利用の少ない時間帯に、続けて実行する)
+  1. 06 を実行し、結果(11行 + 指紋)を保存する
+  2. 01 を実行する。期待値はファイルの先頭のとおり。特に:
+       state = 'A: 修復の対象(報告された本番の不整合と一致)'、shares_unexpected_scope = 0、tournaments_key_change = 0、
+       function_overloads = 0、retention_job = false、standard_conforming_strings = on
+     参考の項目: practice_session_key、notes_edge_ls、ls_in_space_class、db_locale、share_acl(緊急停止中かどうか)
+  3. 02 を実行し、結果を保存する
+  4. 03 を実行する(全体を1回で実行する。途中だけを選んで実行しない)
+       期待: 最後の結果が state = 'C: 修復済み(修復SQLは適用しない)'、function_labels =
+             tk=repaired val=repaired sse=041 css=041 ssa=041 gss=043 ssan=043 cnt=041 purge=041 ebt=041 psk=(01 と同じ)
+       ロックの時間: 大会・出欠・共有リンクの3テーブルを ACCESS EXCLUSIVE で取得する(通常は1秒未満。その間の読み書きは待たされる)
+  5. 04 を実行する(期待値はファイルの先頭のとおり。share_acl・shares_by_scope・shares_notes_allowed は 01 と同じ)
+  6. 05 を実行し、最初の22列・shares_rows・attendance_by_kind が 02 と同じこと、shares_tids_scope_lt3 = 0 を確かめる
+     (02 と 05 の間に共有リンクの利用があった場合、schedule_shares の列は変わる。shares_rows で修復前からある行が同じことを確かめる)
+  7. 06 を実行し、1 の結果と比べる: 各行の owner・security_definer・search_path_fixed・acl が同じ、fingerprints の行が同じ、
+     label が label_after と同じ
+  8. (任意・運営者)Preview で Tokyo Comets だけを使い、大会を含む共有リンクの発行・回答を確かめる。他チームでは操作しない
+
+■ 停止条件(どれかに当たれば以降を実行せず、結果をそのままレビューに回す)
+  ・01 の state が A 以外(B: 正常 → 修復は不要 / C: 修復済み / X: 想定外)
+  ・01 の shares_unexpected_scope・tournaments_key_change・function_overloads が 0 以外、retention_job = true、
+    standard_conforming_strings が on 以外、practice_session_key が unknown
+  ・03 がエラーで終わった(何も変更されていない。エラーの文言を控える)
+      - 'lock timeout' … 利用中の処理があった。時間をおいて 01 から再実行してよい(1回まで。続く場合はレビューに回す)
+      - そのほか(想定外の状態・MD5 の不一致・権限やデータの変化・識別子の変化)… 再実行しない。レビューに回す
+      - 「修復後の関数の MD5 が期待値と違う」… 貼り付けで文字が変わった可能性。ファイルを開き直して全体を貼り付け直す前にレビューに回す
+  ・04・05・06 の結果が期待値と違う → 07 の手順(まず共有リンクの緊急停止)を検討し、レビューに回す
+
+■ 修復で変更しないもの(03 の中で前後を比べ、違えば中断する)
+  既存の共有リンクの全列(event_scope・notes_allowed・トークンのハッシュ・有効期限・無効化・期間・対象の予定)、公開範囲(リンクごとの
+  対象の予定)、出欠・メモ・大会、関数の所有者・実行権限(緊急停止中の状態を含む)・SECURITY DEFINER・search_path、テーブル・列の権限、
+  RLS のポリシー、トリガー、自動削除の関数、043 のメモ機能・緊急停止、044・045 の権限・マスキング。データの UPDATE・DELETE・TRUNCATE はしない。
+
+■ 二重適用・誤適用の防止
+  03 は 01 と同じ判定で、A(修復の対象)以外では何も変更せずに中断する。041 が正しく適用された環境(B)・修復済み(C)・
+  切り戻しの後・そのほかの状態(X)では実行されない(ローカルで確認済み)。

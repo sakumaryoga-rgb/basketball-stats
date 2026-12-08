@@ -24,6 +24,8 @@
 4. 保護付き Preview で運営者が確認・承認
 5. プライバシーポリシー 2026-12-07-3(決済の未確定の記載を除いた版)の文面のレビュー・運営者の承認(未承認のまま施行しない)
 6. 本番DB: 036〜045 が適用済み・046 が未適用(`supabase/ops/retention/R01_applied_status_final.sql` の期待値)
+   - **2026-12-08 保留中**: 本番の 041 の一部がレビュー済みの定義と一致しない(tournament_ids なし・event_scope の CHECK/既定値・旧関数3件・Unicode の文字の欠落2件)。
+     修復SQL(`supabase/ops/repair_041/`。適用手順は `00_適用手順と期待値.txt`)のレビュー・運営者による適用と、04〜06 の期待値の確認が済むまで正式リリースしない
 7. Vercel の Production の環境変数に `VITE_ANNOUNCEMENT_LIKES`・`VITE_PAID_LEGAL_DOCS` がない・テスト用の値がない
 
 ## 2. 手順

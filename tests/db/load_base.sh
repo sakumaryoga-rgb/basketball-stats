@@ -5,7 +5,8 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 DB=${1:-app}
 PGPORT=${PGPORT:-55432}
 P="psql -h 127.0.0.1 -p $PGPORT -U postgres -v ON_ERROR_STOP=0 -q"
-$P -c "drop database if exists $DB" -c "create database $DB" >/dev/null
+# DB_CREATE_OPTS: 任意(例: "template template0 locale 'C'")。未指定なら従来どおり
+$P -c "drop database if exists $DB" -c "create database $DB ${DB_CREATE_OPTS:-}" >/dev/null
 $P -d $DB -f "$REPO/tests/db/supabase_base.sql" 2>&1 | grep ERROR
 cd "$REPO"
 # schema.sqlは最新の全体像のため、既存オブジェクトの再作成エラーは想定内(表示しない)
