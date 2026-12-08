@@ -475,6 +475,10 @@ try {
     const noOverlap = ib.x >= hb.x + hb.width - 1 || ib.y >= hb.y + hb.height
     check('共有アイコン(右上・スマートフォン): aria-label・44px 以上・タイトルと重ならない', (await page.getByTestId('announcement-share-header').getAttribute('aria-label')) === 'この記事を共有' && ib.width >= 44 && ib.height >= 44 && noOverlap, { ib, hb })
     await page.screenshot({ path: path.join(SHOTS, '19_スマホ_記事の右上の共有アイコン.png') })
+    await page.goto(`${PROD}/announcements`)
+    await page.locator('main li').first().waitFor()
+    await sleep(1200)
+    check('いいね(無効): お知らせの一覧にもハート・件数を表示しない・いいねの RPC を呼ばない', (await page.getByTestId('announcement-list-like').count()) === 0 && (await page.getByTestId('announcement-list-message').count()) === 0 && rpcs.length === 0, rpcs)
     await ctx.close()
   }
   {

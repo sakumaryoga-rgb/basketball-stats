@@ -19,8 +19,9 @@
 -- 権限
 --   ・2つのテーブルは RLS を有効にし、anon・authenticated からの直接の読み書きはできない(service_role のみ)。
 --     他の利用者の user_id・個別のいいねは、どの関数からも返さない
---   ・アプリからは2つの関数だけを使う。どちらも SECURITY DEFINER・search_path = ''(空)に固定。
+--   ・アプリからは3つの関数だけを使う。どちらも SECURITY DEFINER・search_path = ''(空)に固定。
 --       get_announcement_like(p_announcement_id)          … いいね数と、自分がいいね済みか(anon・authenticated。未ログインは liked = false)
+--       get_announcement_likes(p_announcement_ids)        … 一覧用。複数の記事のいいね数と自分の状態を1回で取得(最大50件。同じ権限)
 --       set_announcement_like(p_announcement_id, p_liked) … 自分のいいねを登録/取り消し(authenticated のみ。auth.uid() の行だけを変更)
 --     PUBLIC・service_role の実行権限は外す
 --   ・Realtime の publication には追加しない(画面は表示時と操作時にだけ取得する)
@@ -36,7 +37,8 @@ begin
   if to_regclass('public.announcement_like_targets') is not null
      or to_regclass('public.announcement_likes') is not null
      or to_regprocedure('public.get_announcement_like(text)') is not null
-     or to_regprocedure('public.set_announcement_like(text, boolean)') is not null then
+     or to_regprocedure('public.set_announcement_like(text, boolean)') is not null
+     or to_regprocedure('public.get_announcement_likes(text[])') is not null then
     raise exception '046 はすでに適用されているか、046 の一部が残っています。適用状況の確認SQL(supabase/checks/046_postcheck.sql)で状態を確かめてください';
   end if;
 end;
@@ -84,6 +86,24 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke all on function public.get_announcement_like(text) from public, anon, authenticated, service_role;
 grant execute on function public.get_announcement_like(text) to anon, authenticated;
+
+-- 一覧用: 複数の記事のいいね数と、自分がいいね済みか(記事ごとに呼び出さず、1回で取得する)。
+-- 登録されていない・公開前の記事は返さない。記事IDが51件以上・null のときは何も返さない(大量の指定を受け付けない)
+create or replace function public.get_announcement_likes(p_announcement_ids text[])
+returns table (announcement_id text, like_count bigint, liked boolean)
+language sql stable security definer set search_path = '' as $$
+  select
+    t.announcement_id,
+    (select count(*) from public.announcement_likes l where l.announcement_id = t.announcement_id),
+    coalesce(auth.uid() is not null and exists (
+      select 1 from public.announcement_likes l where l.announcement_id = t.announcement_id and l.user_id = auth.uid()
+    ), false)
+  from public.announcement_like_targets t
+  where cardinality(p_announcement_ids) <= 50
+    and t.announcement_id = any(p_announcement_ids) and t.published_at <= now();
+$$;
+revoke all on function public.get_announcement_likes(text[]) from public, anon, authenticated, service_role;
+grant execute on function public.get_announcement_likes(text[]) to anon, authenticated;
 
 -- 自分のいいねを登録(p_liked = true)/取り消し(false)し、その後のいいね数と状態を返す
 create or replace function public.set_announcement_like(p_announcement_id text, p_liked boolean)

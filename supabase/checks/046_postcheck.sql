@@ -4,8 +4,9 @@
 --   table_privs_anon_auth = 0(anon・authenticated はテーブルを直接読み書きできない)
 --   get_anon = true、get_auth = true、get_public = false、get_service = false
 --   set_auth = true、set_anon = false、set_public = false、set_service = false
---   functions_definer_empty_path = 2(2つの関数とも SECURITY DEFINER・search_path = '')
+--   functions_definer_empty_path = 2(get_announcement_like・set_announcement_like の2つとも SECURITY DEFINER・search_path = '')
 --   registered_targets = 1(2026-12-08-update)、like_rows = 0(適用直後)、in_realtime_publication = false
+--   一覧用の関数 get_announcement_likes: list_anon = true、list_auth = true、list_public = false、list_service = false、list_definer_empty_path = true
 select
   to_regclass('public.announcement_like_targets') is not null                                as targets_table,
   to_regclass('public.announcement_likes') is not null                                       as likes_table,
@@ -29,4 +30,10 @@ select
       and prosecdef and proconfig @> array['search_path=""'])                                as functions_definer_empty_path,
   (select count(*) from public.announcement_like_targets)                                   as registered_targets,
   (select count(*) from public.announcement_likes)                                          as like_rows,
-  exists (select 1 from pg_publication_tables where tablename in ('announcement_like_targets', 'announcement_likes')) as in_realtime_publication;
+  exists (select 1 from pg_publication_tables where tablename in ('announcement_like_targets', 'announcement_likes')) as in_realtime_publication,
+  has_function_privilege('anon', 'public.get_announcement_likes(text[])', 'execute')          as list_anon,
+  has_function_privilege('authenticated', 'public.get_announcement_likes(text[])', 'execute') as list_auth,
+  exists (select 1 from aclexplode((select proacl from pg_proc where oid = 'public.get_announcement_likes(text[])'::regprocedure)) a
+           where a.grantee = 0)                                                               as list_public,
+  has_function_privilege('service_role', 'public.get_announcement_likes(text[])', 'execute')  as list_service,
+  (select prosecdef and proconfig @> array['search_path=""'] from pg_proc where oid = 'public.get_announcement_likes(text[])'::regprocedure) as list_definer_empty_path;

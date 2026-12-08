@@ -260,7 +260,7 @@ try {
   }
   {
     const { ctx, page } = await device(users.other, { team: TEAM_A })
-    await page.route('**/rest/v1/rpc/get_announcement_like', (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.get_announcement_like(p_announcement_id) in the schema cache' }) }))
+    await page.route(/\/rest\/v1\/rpc\/get_announcement_likes?(\?|$)/, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.get_announcement_like(p_announcement_id) in the schema cache' }) }))
     await openArticle(page)
     await sleep(1200)
     check('Migration 046 の適用前: いいねの欄を表示せず、共有ボタンと記事は表示する', (await likeBtn(page).count()) === 0 && (await page.getByTestId('announcement-share').isVisible()), null)
@@ -445,6 +445,82 @@ try {
     await ctx.close()
   }
 
+  // ===== 9. お知らせの一覧のいいね =====
+  {
+    const { ctx, page, pageErrors } = await device(users.other, { team: TEAM_A })
+    const start = rpcCalls.length
+    await page.goto(`${PROD}/announcements`)
+    const card = page.locator(`[data-testid="announcement-list-like"][data-announcement-id="${AID}"]`)
+    await card.waitFor({ timeout: 20000 })
+    await page.waitForFunction(() => document.querySelector('[data-testid="announcement-list-like"]')?.getAttribute('aria-busy') === 'false' && document.querySelector('[data-testid="announcement-list-like-count"]')?.textContent !== '')
+    const calls = rpcCalls.slice(start).filter((c) => c.port === PROD_PORT)
+    const cards = await page.locator('main li').count()
+    const hearts = await page.getByTestId('announcement-list-like').count()
+    check('一覧: いいねの取得は一覧全体で1回(get_announcement_likes)・記事ごとの取得(get_announcement_like)はしない', calls.filter((c) => c.fn === 'get_announcement_likes').length === 1 && calls.filter((c) => c.fn === 'get_announcement_like').length === 0 && cards > 1, { calls: calls.map((c) => c.fn), cards })
+    check('一覧: いいねを受け付ける記事(登録済み)のカードだけにハートを表示する(未登録のテスト記事には出さない)', hearts === 1, hearts)
+    const st = () => page.evaluate((id) => { const b = document.querySelector(`[data-testid="announcement-list-like"][data-announcement-id="${id}"]`); return { count: b.querySelector('[data-testid="announcement-list-like-count"]').textContent, pressed: b.getAttribute('aria-pressed'), filled: b.querySelector('svg').classList.contains('fill-red-500'), outlineGray: b.querySelector('svg').classList.contains('text-muted-foreground') } }, AID)
+    let s0 = await st()
+    const n0 = Number(s0.count)
+    const cb = await card.boundingBox()
+    const lb = await page.locator('main li').first().boundingBox()
+    check('一覧: カードの右下にハートと件数(未登録はグレーのアウトライン)・タップできる範囲 44px 以上', s0.pressed === 'false' && !s0.filled && s0.outlineGray && String(n0) === String(dbCount()) && cb.height >= 44 && cb.x + cb.width > lb.x + lb.width - 24 && cb.y + cb.height > lb.y + lb.height - 24, { s0, cb, lb })
+    await page.screenshot({ path: path.join(SHOTS, '10_スマートフォン_一覧のいいね前.png') })
+    await card.tap()
+    await page.waitForFunction((id) => document.querySelector(`[data-testid="announcement-list-like"][data-announcement-id="${id}"]`)?.getAttribute('aria-busy') === 'false', AID)
+    await sleep(300)
+    const s1 = await st()
+    check('一覧: ハートを押してもページを移動しない・いいね済み(赤の塗りつぶし)・件数 +1・DB に反映', new URL(page.url()).pathname === '/announcements' && s1.pressed === 'true' && s1.filled && Number(s1.count) === n0 + 1 && dbLiked(users.other), { url: page.url(), s1 })
+    await page.screenshot({ path: path.join(SHOTS, '11_スマートフォン_一覧のいいね後.png') })
+    // 一覧 → 詳細: 同じ件数・状態
+    await page.locator(`main li a[href="/announcements/${AID}"]`).click()
+    await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor({ timeout: 20000 })
+    await waitCount(page, n0 + 1)
+    const d1 = await likeState(page)
+    check('一覧 → 詳細: 詳細のいいね数・いいね済みの状態が一覧と同じ', d1.count === String(n0 + 1) && d1.pressed === 'true' && d1.filled, d1)
+    // 詳細で取り消し → 一覧に戻る: 一覧も同じ状態
+    await likeBtn(page).tap()
+    await waitCount(page, n0)
+    await page.goBack()
+    await card.waitFor()
+    await page.waitForFunction((id) => document.querySelector(`[data-testid="announcement-list-like"][data-announcement-id="${id}"]`)?.getAttribute('aria-pressed') === 'false', AID, { timeout: 10000 }).catch(() => {})
+    const s2 = await st()
+    check('詳細 → 一覧: 詳細での取り消しが一覧に反映される(件数・未いいね)', s2.pressed === 'false' && Number(s2.count) === n0 && !dbLiked(users.other), s2)
+    check('一覧: エラーのログがない', pageErrors.length === 0, pageErrors)
+    await ctx.close()
+  }
+  {
+    const { ctx, page } = await device(null, { consent: null })
+    await page.goto(`${PROD}/announcements`)
+    const card = page.locator(`[data-testid="announcement-list-like"][data-announcement-id="${AID}"]`)
+    await card.waitFor({ timeout: 20000 })
+    await page.waitForFunction(() => document.querySelector('[data-testid="announcement-list-like"]')?.disabled === false)
+    await card.tap()
+    await sleep(500)
+    check('一覧(ログインしていない): いいねせず「チームに参加または作成すると利用できます」と案内・ページを移動しない', (await page.getByTestId('announcement-list-message').textContent()).includes('チームに参加または作成すると') && new URL(page.url()).pathname === '/announcements', await page.getByTestId('announcement-list-message').textContent())
+    await ctx.close()
+  }
+  {
+    const { ctx, page } = await device(users.member, { team: TEAM_A })
+    await page.goto(`${PV}/announcements`)
+    const card = page.locator(`[data-testid="announcement-list-like"][data-announcement-id="${AID}"]`)
+    await card.waitFor({ timeout: 20000 })
+    await page.waitForFunction(() => document.querySelector('[data-testid="announcement-list-like"]')?.disabled === false)
+    const before = dbCount()
+    await card.tap()
+    await sleep(500)
+    check('一覧(Preview): いいね数は表示するが保存しない(案内を表示)', dbCount() === before && (await page.getByTestId('announcement-list-message').textContent()).includes('Preview'), dbCount())
+    await ctx.close()
+  }
+  for (const [name, opts] of [['12_PC_一覧のいいね.png', { view: DESKTOP }], ['13_ダークモード_一覧のいいね.png', { dark: true }]]) {
+    const { ctx, page } = await device(users.member, { team: TEAM_A, ...opts })
+    await page.goto(`${PROD}/announcements`)
+    await page.locator(`[data-testid="announcement-list-like"][data-announcement-id="${AID}"]`).waitFor({ timeout: 20000 })
+    await page.waitForFunction(() => document.querySelector('[data-testid="announcement-list-like-count"]')?.textContent !== '')
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    check(`一覧の表示(${opts.view ? 'PC' : 'ダークモード'}): 横にはみ出さない`, overflow)
+    await page.screenshot({ path: path.join(SHOTS, name) })
+    await ctx.close()
+  }
   check('最終: DB のいいね数(2件)と表示が一致し、重複がない', dbCount() === 2 && sql(`select count(distinct user_id) from announcement_likes where announcement_id = '${AID}'`) === '2', dbCount())
 } catch (e) {
   check('テストが最後まで実行できる', false, String(e?.stack ?? e).slice(0, 600))

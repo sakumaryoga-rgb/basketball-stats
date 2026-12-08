@@ -36,11 +36,11 @@ for i in $(seq 1 30); do printf "insert into auth.users(id) values ('00000000-00
 
 # 適用前の確認SQL・既存の関数と権限のスナップショット
 PRE=$($T -f supabase/checks/046_precheck.sql)
-check '適用前の確認SQL: 045 適用済み・046 のオブジェクトなし' "$PRE" 't|f|f|f|f|t'
+check '適用前の確認SQL: 045 適用済み・046 のオブジェクトなし' "$PRE" 't|f|f|f|f|t|f'
 SNAP_SQL="select md5(string_agg(x, E'\n' order by x)) from (
   select n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' || coalesce(p.proacl::text, '') || md5(pg_get_functiondef(p.oid)) as x
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('public', 'app_private') and p.prokind = 'f'
-      and p.proname not in ('get_announcement_like', 'set_announcement_like')
+      and p.proname not in ('get_announcement_like', 'get_announcement_likes', 'set_announcement_like')
   union all select table_schema || '.' || table_name || ':' || grantee || ':' || privilege_type from information_schema.role_table_grants
    where table_schema = 'public' and table_name not in ('announcement_like_targets', 'announcement_likes')
   union all select schemaname || '.' || tablename || ':' || policyname || ':' || coalesce(qual, '') || coalesce(with_check, '') from pg_policies where schemaname = 'public'
@@ -50,7 +50,7 @@ DATA0=$($T -c "select (select count(*) from teams) || '|' || (select count(*) fr
 
 $P -f supabase/migrations/046_announcement_likes.sql 2>&1 | grep -v NOTICE
 POST=$($T -f supabase/checks/046_postcheck.sql)
-check '適用後の確認SQL: RLS 有効・テーブルの権限なし・関数の実行権限・SECURITY DEFINER・記事1件・いいね0件・Realtime なし' "$POST" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f'
+check '適用後の確認SQL: RLS 有効・テーブルの権限なし・関数の実行権限・SECURITY DEFINER・記事1件・いいね0件・Realtime なし' "$POST" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f|t|t|f|f|t'
 check '既存の関数・テーブルの権限・RLS ポリシー・Realtime の対象は 046 の前後で変わらない' "$($T -c "$SNAP_SQL")" "$SNAP0"
 check '既存のデータ(チーム・所属・匿名アカウント)は変わらない' "$($T -c "select (select count(*) from teams) || '|' || (select count(*) from team_members) || '|' || (select count(*) from auth.users)")" "$DATA0"
 check '046 の再実行は止まる(二重適用しない)' "$($P -f supabase/migrations/046_announcement_likes.sql 2>&1 | grep -c 'すでに適用')" '1'
@@ -92,6 +92,10 @@ check '公開前の記事のいいね数は取得できない' "$(as_user $UA "s
 contains '受付を止めた記事にはいいねできない' "$(as_user $UA "select * from set_announcement_like('2026-01-01-closed', true)")" 'このお知らせにはいいねできません'
 check '受付を止めた記事のいいね数は表示できる' "$(as_user $UA "select like_count || ',' || liked from get_announcement_like('2026-01-01-closed')")" '0,false'
 check '不正な記事IDの操作で行は増えない' "$($T -c "select count(*) from announcement_likes")" '2'
+check '一覧用: 複数の記事を1回で取得(登録済み・公開済みだけ。未登録・公開前は返さない)' "$(as_user $UA "select string_agg(announcement_id || ':' || like_count || ':' || liked, ',' order by announcement_id) from get_announcement_likes(array['$AID', '2026-01-01-closed', '2099-01-01-future', 'no-such-article'])")" "2026-01-01-closed:0:false,$AID:$(as_user $UA "select like_count || ':' || liked from get_announcement_like('$AID')")"
+check '一覧用: 1件ずつの取得(get_announcement_like)と同じ値・anon は liked = false' "$(as_anon "select like_count || ',' || liked from get_announcement_likes(array['$AID'])")" "$(as_anon "select like_count || ',' || liked from get_announcement_like('$AID')")"
+check '一覧用: 51件以上・null・空の指定は何も返さない' "$(as_anon "select count(*) from get_announcement_likes((select array_agg('$AID'::text) from generate_series(1, 51)))")|$(as_anon "select count(*) from get_announcement_likes(null)")|$(as_anon "select count(*) from get_announcement_likes('{}')")" '0|0|0'
+check '一覧用: 戻り値は記事ID・いいね数・自分の状態だけ(user_id を返さない)' "$($T -c "select pg_get_function_result('get_announcement_likes(text[])'::regprocedure)")" 'TABLE(announcement_id text, like_count bigint, liked boolean)'
 contains '記事IDの形式の検査(大文字・記号は登録できない)' "$($P -c "insert into announcement_like_targets(announcement_id, published_at) values ('Bad_ID', now())" 2>&1)" 'violates check constraint'
 
 # Preview(Origin)からの変更
@@ -140,11 +144,11 @@ check '件数の確認SQL(記事ごとの件数のみ)' "$($T -f supabase/checks
 
 # 切り戻しと再適用
 RB=$($T -f supabase/rollbacks/046_announcement_likes_rollback.sql | tail -1)
-check '切り戻し: 関数・テーブルが残らない' "$RB" 'f|f|f|f'
+check '切り戻し: 関数・テーブルが残らない' "$RB" 'f|f|f|f|f'
 check '切り戻し後: 既存の関数・権限・ポリシーは適用前と同じ' "$($T -c "$SNAP_SQL")" "$SNAP0"
-check '切り戻し後の適用前の確認SQL' "$($T -f supabase/checks/046_precheck.sql)" 't|f|f|f|f|t'
+check '切り戻し後の適用前の確認SQL' "$($T -f supabase/checks/046_precheck.sql)" 't|f|f|f|f|t|f'
 $P -f supabase/migrations/046_announcement_likes.sql 2>&1 | grep -v NOTICE
-check '再適用: 適用後の確認SQLが期待値どおり' "$($T -f supabase/checks/046_postcheck.sql)" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f'
+check '再適用: 適用後の確認SQLが期待値どおり' "$($T -f supabase/checks/046_postcheck.sql)" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f|t|t|f|f|t'
 
 echo "TOTAL $total / FAIL $fail"
 [ $fail = 0 ]

@@ -52,9 +52,17 @@ try {
   check('いいね: リポジトリの .env・vercel.json で有効にしていない', envFiles.every((f) => !read(f).includes('VITE_ANNOUNCEMENT_LIKES')), envFiles)
   const likesLib = read('src/lib/announcementLikes.js')
   const fnBodies = [...likesLib.matchAll(/export async function (\w+)\([^)]*\) \{\n([^\n]*)/g)].map((m) => [m[1], m[2]])
-  check('いいね: RPC を呼ぶ関数はすべて、最初に無効の判定をして RPC を呼ばない', fnBodies.length === 3 && fnBodies.every(([, first]) => first.includes('!ANNOUNCEMENT_LIKES_ENABLED')), fnBodies)
-  const actions = read('src/components/announcements/AnnouncementActions.jsx')
-  check('いいね: 画面は無効のとき取得しない・ハートを表示しない', /if \(!ANNOUNCEMENT_LIKES_ENABLED\) return undefined/.test(actions) && /const showLike = ANNOUNCEMENT_LIKES_ENABLED &&/.test(actions))
+  check('いいね: RPC を呼ぶ関数はすべて、最初に無効の判定をして RPC を呼ばない', fnBodies.length === 4 && fnBodies.every(([, first]) => first.includes('!ANNOUNCEMENT_LIKES_ENABLED')), fnBodies)
+  // 画面: 取得(一覧・詳細で共通の lib/announcementLikeStore.js)・ハート(AnnouncementLikeButton)・一覧のカードは、すべて無効の判定で止める
+  const store = read('src/lib/announcementLikeStore.js')
+  const likeButton = read('src/components/announcements/AnnouncementLikeButton.jsx')
+  const listPage = read('src/routes/Announcements.jsx')
+  check('いいね: 画面は無効のとき取得しない・ハートを表示しない(一覧・詳細とも)',
+    /export async function loadAnnouncementLikes\(ids\) \{\n  if \(!ANNOUNCEMENT_LIKES_ENABLED/.test(store) &&
+    /export async function toggleAnnouncementLike\(id\) \{\n[^\n]*\n  if \(!ANNOUNCEMENT_LIKES_ENABLED/.test(store) &&
+    /if \(!ANNOUNCEMENT_LIKES_ENABLED \|\| !key\) return/.test(store) &&
+    /if \(!ANNOUNCEMENT_LIKES_ENABLED \|\| \(like\.status/.test(likeButton) &&
+    /useLoadAnnouncementLikes\(ANNOUNCEMENT_LIKES_ENABLED \?/.test(listPage) && /\{ANNOUNCEMENT_LIKES_ENABLED && \(\n\s*<AnnouncementLikeButton/.test(listPage))
   check('いいね: いいねの RPC を呼ぶのは announcementLikes.js だけ', grep('-l', '_announcement_like', '--', 'src').trim() === 'src/lib/announcementLikes.js')
 
   // ===== 3. 共有 =====
