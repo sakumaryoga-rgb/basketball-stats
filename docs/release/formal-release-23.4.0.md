@@ -27,7 +27,7 @@ Vercel のデプロイ `basketball-stats-h8vmik29t-sakumaryoga-rgbs-projects.ver
 
 1. 共有リンクのセキュリティ検証(`tests/security/`)がすべて PASS し、非公開のチーム情報にアクセスできる問題がないこと
 2. 正式リリースの回帰テスト(Migration 036〜045 だけを適用したローカルDB)がすべて PASS
-3. `node tests/release/static_checks_release.mjs` がすべて PASS
+3. `node tests/release/v23.4.0/static_checks_release.mjs` がすべて PASS
 4. 保護付き Preview で運営者が確認・承認
 5. プライバシーポリシー 2026-12-07-3(決済の未確定の記載を除いた版)の文面のレビュー・運営者の承認(未承認のまま施行しない)
 6. 本番DB: 036〜045 が適用済み・046 が未適用(`supabase/ops/retention/R01_applied_status_final.sql` の期待値)

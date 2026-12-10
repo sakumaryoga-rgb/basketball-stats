@@ -15,12 +15,12 @@ import {
   datesShareRequest,
   expiryDate,
   forgetLink,
+  formatIssuedDates,
   maxDeadline,
   planShareDays,
   rememberLink,
   savedLinks,
   shareUrl,
-  shortDate,
   validateDatesShare,
 } from '@/lib/scheduleShare'
 import { cn } from '@/lib/utils'
@@ -85,8 +85,14 @@ function IssuedLinks({ teamId, refreshKey, onNotice }) {
   useEffect(() => {
     if (!open) return
     let cancelled = false
-    supabase.rpc('list_schedule_shares', { p_team_id: teamId }).then(({ data, error }) => {
-      if (!cancelled) setList(error ? [] : (data ?? []))
+    // 047 で発行したリンクの選んだ日付(list_schedule_share_dates。047 の適用前のDBでは関数がないため、従来どおり開始日〜終了日を表示する)
+    Promise.all([
+      supabase.rpc('list_schedule_shares', { p_team_id: teamId }),
+      supabase.rpc('list_schedule_share_dates', { p_team_id: teamId }).then((r) => r, () => ({ data: null })),
+    ]).then(([{ data, error }, dates]) => {
+      if (cancelled) return
+      const byId = new Map((dates?.error ? [] : (dates?.data ?? [])).map((d) => [d.id, d.selected_dates]))
+      setList(error ? [] : (data ?? []).map((s) => ({ ...s, selected_dates: byId.get(s.id) ?? null })))
     })
     return () => {
       cancelled = true
@@ -132,7 +138,7 @@ function IssuedLinks({ teamId, refreshKey, onNotice }) {
                   <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-bold', st.cls)}>{st.label}</span>
                   <span className="min-w-0 flex-1 truncate text-xs font-bold">
                     {s.title ? `${s.title} ` : ''}
-                    {shortDate(s.start_date)}〜{shortDate(s.end_date)}
+                    <span data-testid="issued-link-dates">{formatIssuedDates({ selectedDates: s.selected_dates, startDate: s.start_date, endDate: s.end_date })}</span>
                   </span>
                   <span className="shrink-0 text-[10px] text-muted-foreground">{s.kinds.map((k) => KIND_LABELS[k] ?? k).join('・')}</span>
                 </div>

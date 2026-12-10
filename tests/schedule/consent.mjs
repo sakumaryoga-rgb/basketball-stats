@@ -813,6 +813,43 @@ try {
 
   const realErrors = errors.filter((e) => !e.includes('LOGTEST') && !e.includes('Object'))
   check('画面のエラーがない(記録のテストで意図的に起こしたエラーを除く)', realErrors.length === 0, realErrors)
+  // ===== プライバシーポリシーの新版(いいねの記載。VITE_PRIVACY_NEXT=enabled のビルドだけ) =====
+  //   実行: VITE_PRIVACY_NEXT=enabled node tests/schedule/consent.mjs(046 を適用したDBでは、いいねの同意の条件も確かめる)
+  if (process.env.VITE_PRIVACY_NEXT === 'enabled') {
+    const NX = ['00000000-0000-0000-0000-0000000000f1', '00000000-0000-0000-0000-0000000000f2']
+    sql(`insert into auth.users(id) values ${NX.map((u) => `('${u}')`).join(',')} on conflict do nothing; insert into team_members(team_id, user_id) values ${NX.map((u) => `('${TEAM}', '${u}')`).join(',')} on conflict do nothing;
+         delete from user_consents where user_id in (${NX.map((u) => `'${u}'`).join(',')});
+         insert into user_consents(user_id, terms_version, privacy_version) select u, '2026-12-07', '2026-12-07-3' from unnest(array[${NX.map((u) => `'${u}'::uuid`).join(',')}]) u`)
+    const cur = { termsVersion: '2026-12-07', privacyVersion: '2026-12-07-3', agreedAt: '2026-12-09T00:10:00.000Z' }
+    check('新版: 版は 2026-12-07-3 ではない(新版の版でビルドしている)', PRIVACY_VERSION !== '2026-12-07-3', PRIVACY_VERSION)
+    const { ctx, page } = await device({ user: NX[0], team: TEAM, consent: cur })
+    await page.goto(`${BASE}/games`)
+    await dialog(page).waitFor({ timeout: 15000 })
+    check('新版: 2026-12-07-3 に同意済みの利用者に、改定の再同意を求める', (await dialog(page).textContent()).includes('改定'))
+    await dialog(page).getByText('プライバシーポリシーを確認する').tap()
+    await page.getByRole('heading', { name: 'プライバシーポリシー', exact: true }).waitFor({ timeout: 10000 })
+    await sleep(500)
+    const pp = await page.locator('main, body').first().textContent()
+    check('新版: 同意の画面から開くプライバシーポリシーは新版(いいねの取得情報・利用目的・公開範囲・保存と削除の条件・版)', ['(8) お知らせへの「いいね」に関する情報', '操作回数の記録', 'いいね」の登録・取り消しおよび件数の表示', 'どの利用者・チームが「いいね」をしたかは', '10分の区切りを過ぎても自動では削除されず', `版: ${PRIVACY_VERSION}`].every((t) => pp.includes(t)), pp.slice(0, 200))
+    await shot(page, 'privacy_next')
+    await page.goBack()
+    await viewDocsAndAgree(page)
+    check('新版: 同意すると利用でき、新版への同意をサーバーに追記する(2026-12-07-3 の記録は残す)', !(await dialogOpen(page)) && consents(NX[0]) === `2|2026-12-07/2026-12-07-3,${TERMS_VERSION}/${PRIVACY_VERSION}`, consents(NX[0]))
+    await page.goto(`${BASE}/privacy-policy/${PRIVACY_VERSION}`)
+    await page.getByRole('heading', { name: 'プライバシーポリシー', exact: true }).waitFor({ timeout: 10000 })
+    check('新版: 版ごとのURLでも新版を表示する', (await page.locator('body').textContent()).includes('お知らせへの「いいね」に関する情報'))
+    await page.goto(`${BASE}/privacy-policy/2026-12-07-3`)
+    await page.getByRole('heading', { name: /プライバシーポリシー/ }).first().waitFor({ timeout: 10000 })
+    check('新版: 2026-12-07-3 の版ごとのページは変えない(いいねの記載なし)', !(await page.locator('body').textContent()).includes('いいね'))
+    await ctx.close()
+    if (sql(`select to_regclass('public.announcement_like_settings') is not null`) === 't') {
+      sql(`update announcement_like_settings set required_terms_version = '${TERMS_VERSION}', required_privacy_version = '${PRIVACY_VERSION}', writes_enabled = true`)
+      const like = async (u) => (await rest('/rpc/set_announcement_like', { method: 'POST', body: JSON.stringify({ p_announcement_id: '2026-12-08-update', p_liked: true }) }, tokenOf(u))).data?.[0]?.status
+      check('新版といいね: 新版に同意した利用者はいいねできる・2026-12-07-3 だけに同意した利用者は consent_required', (await like(NX[0])) === 'ok' && (await like(NX[1])) === 'consent_required')
+      sql(`delete from announcement_likes where user_id in (${NX.map((u) => `'${u}'`).join(',')}); delete from announcement_like_calls where user_id in (${NX.map((u) => `'${u}'`).join(',')});
+           update announcement_like_settings set required_terms_version = '2026-12-07', required_privacy_version = '2026-12-07-3', writes_enabled = false`)
+    }
+  }
 } catch (e) {
   check('操作が最後まで完了する', false, String(e?.message ?? e).slice(0, 600))
 } finally {

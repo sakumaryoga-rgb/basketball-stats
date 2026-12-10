@@ -220,6 +220,23 @@ try {
   const row = sql(`select array_to_string(kinds, ',') || ' ' || array_to_string(selected_dates, ',') || ' ' || coalesce(array_to_string(availability_dates, ','), '-') || ' ' || (select string_agg(x::text, ',' order by x::text) from unnest(event_ids) x) from schedule_shares where team_id = '${TEAM}' order by created_at desc limit 1`)
   check('発行: 予定のある日だけ = 出欠だけ・選んだ予定だけ(外した予定を含めない)', row === `attendance ${[E1, N5].sort().join(',')} - ${[S1, newId].sort().join(',')}`, row)
   check('発行したメッセージ: 選んだ予定の日時・場所を含み、外した予定を含まない', (await page.evaluate(() => window.__shared.text)).includes('新しい体育館') && !(await page.evaluate(() => window.__shared.text)).includes('第二体育館'))
+  // 発行済みのリンクの一覧: 047 のリンクは選んだ日付で表示する(047 の適用前のリンクは開始日〜終了日)
+  {
+    const sd = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`
+    const nextDay = (d) => { const t = new Date(`${d}T00:00:00Z`); t.setUTCDate(t.getUTCDate() + 1); return t.toISOString().slice(0, 10) }
+    const days = [E1, N5].sort()
+    const expected = nextDay(days[0]) === days[1] ? `${sd(days[0])}〜${sd(days[1])}` : `${sd(days[0])}・${sd(days[1])}`
+    let legacyEnd = days[0]
+    for (let i = 0; i < 9; i++) legacyEnd = nextDay(legacyEnd)
+    sql(`insert into schedule_shares(team_id, token_hash, kinds, start_date, end_date, title, expires_at) values ('${TEAM}', encode(sha256('legacy-e2e'::bytea), 'hex'), array['availability'], '${days[0]}', '${legacyEnd}', '旧リンク', ('${legacyEnd}'::date + 8)::timestamp at time zone 'Asia/Tokyo')`)
+    await sheet.getByRole('button', { name: /発行済みのリンク/ }).tap()
+    await sheet.getByTestId('issued-link-dates').first().waitFor({ timeout: 10000 })
+    const texts = await sheet.getByTestId('issued-link-dates').allTextContents()
+    check('発行済みのリンクの一覧: 047 のリンクは実際に選んだ日付で表示する', texts.includes(expected), { texts, expected })
+    check('発行済みのリンクの一覧: 047 の適用前のリンクは従来どおり 開始日〜終了日', texts.includes(`${sd(days[0])}〜${sd(legacyEnd)}`), texts)
+    await shot(page, 'share-issued-links')
+    sql(`delete from schedule_shares where title = '旧リンク'`)
+  }
   void S2
   await ctx.close()
 

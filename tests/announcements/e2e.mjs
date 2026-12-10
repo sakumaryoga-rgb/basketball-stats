@@ -6,7 +6,7 @@
 //         ページ表示の記録(本番用は記録、Preview は記録しない)・スマートフォン/PC/ダークモードの表示・既存の画面 を確かめる
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -41,6 +41,9 @@ const { TERMS_VERSION, PRIVACY_VERSION } = await import(path.join(ROOT, 'src/lib
 // 正式リリース前(main: 現行の版 2026-09-08-2)と、正式リリース用のブランチ(feature/practice-schedule: 改定後の版 2026-12-07)の
 // どちらでも実行できるよう、/terms・/privacy-policy に表示される版を判定する
 const RELEASED = TERMS_VERSION === '2026-12-07'
+// 記事 2026-12-08-update の実施済みの文面(v23.4.0 のリリースで finalize-release-announcement.mjs により確定。updatedAt あり)。
+// 確定前(リリース前)の期待値は、確定前の記事を確かめるときのために残す
+const ARTICLE_FINALIZED = /\nupdatedAt: /.test(readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '../../src/content/announcements/2026-12-08-update.md'), 'utf8'))
 
 // ===== ビルド(本番用・Preview 用。どちらもテスト記事を含める) =====
 async function makeBuild(port, deployEnv) {
@@ -183,18 +186,23 @@ try {
     check('詳細: メインビジュアル(カバー画像)と機能紹介の画像4枚を表示する', art.length === 5 && art[0].src === '/announcements/2026-12-08-update/cover.webp' && art[0].alt === 'BASKETBALL STATS UPDATE アップデートのお知らせ' && art.every((i) => i.nw > 0 && i.alt), art)
     check('詳細: 画像は元の縦横比のまま・記事の幅に収まる', art.every((i) => Math.abs(i.w / i.h - i.nw / i.nh) < 0.02 * (i.nw / i.nh) && i.w <= i.parentW + 0.5), art)
     check('詳細: 機能紹介の画像のキャプション(開発中の画面イメージ)', (await page.locator('article figcaption').allInnerTexts()).filter((t) => t.includes('開発中の画面イメージ')).length === 4)
-    check('詳細: 改定後の利用規約・プライバシーポリシー(版ごとのURL)へのリンク', (await page.locator('article a[href="/terms/2026-12-07"]').count()) >= 2 && (await page.locator('article a[href="/privacy-policy/2026-12-07-2"]').count()) >= 2 && (await page.locator('article a[href*="upcoming"]').count()) === 0)
+    check(`詳細: 改定後の利用規約・プライバシーポリシー(版ごとのURL)へのリンク${ARTICLE_FINALIZED ? '(実施済みの文面: 施行した版 2026-12-07-3 と、事前にお知らせした版 2026-12-07-2)' : ''}`, (await page.locator('article a[href="/terms/2026-12-07"]').count()) >= 2 && (ARTICLE_FINALIZED ? (await page.locator('article a[href="/privacy-policy/2026-12-07-3"]').count()) >= 2 && (await page.locator('article a[href="/privacy-policy/2026-12-07-2"]').count()) >= 1 : (await page.locator('article a[href="/privacy-policy/2026-12-07-2"]').count()) >= 2) && (await page.locator('article a[href*="upcoming"]').count()) === 0)
     const tables = await page.locator('article table').evaluateAll((list) => list.map((t) => ({ tw: t.scrollWidth, ww: t.parentElement.clientWidth, heads: [...t.querySelectorAll('th')].map((th) => th.innerText.trim()).join('/') })))
-    check('詳細: 表(日時・利用規約・プライバシーポリシーの比較表)はスマートフォンの幅に収まる(横スクロールなし)', tables.length === 3 && tables.every((t) => t.tw <= t.ww + 1) && tables[1].heads === '改定項目/改定前/改定後' && tables[2].heads === '改定項目/改定前/改定後', tables)
+    // 実施済みの文面では日時の表がなく、比較表の見出しに版の日付が付く(改定前(2026年9月8日の版)/改定後(2026年12月9日施行の版))
+    const cmpTables = ARTICLE_FINALIZED ? tables : tables.slice(1)
+    check(`詳細: 表(${ARTICLE_FINALIZED ? '' : '日時・'}利用規約・プライバシーポリシーの比較表)はスマートフォンの幅に収まる(横スクロールなし)`, tables.length === (ARTICLE_FINALIZED ? 2 : 3) && tables.every((t) => t.tw <= t.ww + 1) && cmpTables.length === 2 && cmpTables.every((t) => /^改定項目\/改定前[^/]*\/改定後[^/]*$/.test(t.heads)), tables)
     const articleText = await page.locator('article').innerText()
-    check('詳細: 指定の文言・日時(12/8 23:59まで・12/9 0:00から)を表示し、「予告版」「本日夜」の表記がない', articleText.includes('改定後の利用規約およびプライバシーポリシーは、2026年12月9日0:00に予定しているアップデートの実施後から適用されます。アップデート実施前までは、現行の利用規約およびプライバシーポリシーが適用されます。') && articleText.includes('2026年12月8日23:59まで') && articleText.includes('2026年12月9日0:00から') && !/予告版|本日夜/.test(articleText))
+    if (ARTICLE_FINALIZED) check('詳細(実施済みの文面): 実施日と施行日を表示し、「予告版」「本日夜」・実施前の予定の表記がない', articleText.includes('2026年12月9日(日本時間)にアップデートを実施しました') && articleText.includes('施行日: 2026年12月9日') && !/予告版|本日夜|予定しているアップデート/.test(articleText))
+    else check('詳細: 指定の文言・日時(12/8 23:59まで・12/9 0:00から)を表示し、「予告版」「本日夜」の表記がない', articleText.includes('改定後の利用規約およびプライバシーポリシーは、2026年12月9日0:00に予定しているアップデートの実施後から適用されます。アップデート実施前までは、現行の利用規約およびプライバシーポリシーが適用されます。') && articleText.includes('2026年12月8日23:59まで') && articleText.includes('2026年12月9日0:00から') && !/予告版|本日夜/.test(articleText))
     check('詳細: 横にはみ出さない(横スクロールが出ない)', (await page.evaluate(() => document.documentElement.scrollWidth)) <= 390)
-    check('詳細: 更新日は updatedAt がないときは表示しない', !(await page.locator('article header').innerText()).includes('更新'))
+    if (ARTICLE_FINALIZED) check('詳細(実施済みの文面): updatedAt があるので更新日を表示する', (await page.locator('article header').innerText()).includes('更新'))
+    else check('詳細: 更新日は updatedAt がないときは表示しない', !(await page.locator('article header').innerText()).includes('更新'))
     await shotFull(page, '04_スマホ_詳細_記事_プロ版リリース.png')
     // 全体のスクリーンショットは高さに上限があるため、記事の後半(規約の改定・料金)と比較表は別に撮る
     await page.getByRole('heading', { name: '利用規約・プライバシーポリシーの改定' }).scrollIntoViewIfNeeded()
-    await page.locator('article table').nth(1).screenshot({ path: path.join(SHOTS, '04b_スマホ_比較表_利用規約.png') })
-    await page.locator('article table').nth(2).screenshot({ path: path.join(SHOTS, '04c_スマホ_比較表_プライバシーポリシー.png') })
+    const T0 = ARTICLE_FINALIZED ? 0 : 1 // 比較表の位置(実施済みの文面では日時の表がない)
+    await page.locator('article table').nth(T0).screenshot({ path: path.join(SHOTS, '04b_スマホ_比較表_利用規約.png') })
+    await page.locator('article table').nth(T0 + 1).screenshot({ path: path.join(SHOTS, '04c_スマホ_比較表_プライバシーポリシー.png') })
     await page.locator('.announcement-body').screenshot({ path: path.join(SHOTS, '04d_スマホ_記事本文_全体.png') })
 
     await page.getByRole('link', { name: 'お知らせ一覧' }).tap()
@@ -454,7 +462,7 @@ try {
     await page.getByRole('heading', { name: 'アップデート実施日時' }).waitFor()
     await page.evaluate(async () => { for (const img of document.querySelectorAll('article img')) { img.loading = 'eager'; if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r }) } })
     await shotFull(page, '18_ダーク_詳細_記事_プロ版リリース.png')
-    await page.locator('article table').nth(2).screenshot({ path: path.join(SHOTS, '18b_ダーク_比較表_プライバシーポリシー.png') })
+    await page.locator('article table').nth(ARTICLE_FINALIZED ? 1 : 2).screenshot({ path: path.join(SHOTS, '18b_ダーク_比較表_プライバシーポリシー.png') })
     await ctx.close()
   }
   check('画像: 外部の画像は読み込まない(このサーバー以外への画像の取得なし)', !requested.some((p) => /evil/.test(p)))

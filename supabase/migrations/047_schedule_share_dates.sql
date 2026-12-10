@@ -12,11 +12,13 @@
 --       - 開始日・終了日は選んだ日付の最初と最後(有効期限・保存期間・自動削除の計算は 039〜043 と同じ)
 --       - 実行の可否は既存の発行の関数(create_schedule_share)の実行権限に合わせる(039・043 の緊急停止の手順でも止まる)
 --   ・既存の関数を同じシグネチャ・実行権限のまま置き換える(本文は 041 の修復・043 の定義に、次の条件だけを加えたもの)
---       app_private.schedule_share_events … selected_dates があるリンクは、その日付の予定だけを返す
+--       app_private.schedule_share_events … selected_dates があるリンクは、その日付の予定だけを返す(参加可能時間を聞く日へ後から移動した予定は返さない)
 --       public.get_shared_schedule        … share に selected_dates・availability_dates を加え、参加可能時間は availability_dates の日だけ返す
---       public.save_shared_availability   … availability_dates があるリンクは、その日付以外の保存を out_of_scope で拒否する
+--       public.save_shared_availability   … availability_dates があるリンクは、その日付だけを保存する(ほかの日は書き込まずに無視。
+--                                            選んだ日が1つもなければ out_of_scope。旧バージョンの PWA から送られても、選んだ日の回答は保存できる)
 --     出欠・メモの保存(save_shared_attendance・save_shared_attendance_note)は schedule_share_events で範囲を判定するため、置き換えない
---   ・既存の発行の関数 create_schedule_share は変更しない(047 の適用前のアプリからの発行も、従来どおり動く)
+--   ・発行済みのリンクの一覧の表示用に list_schedule_share_dates(リンクの ID と選んだ日付だけ。メンバーのみ)を加える
+--   ・既存の発行の関数 create_schedule_share・一覧の関数 list_schedule_shares は変更しない(047 の適用前のアプリからの発行も、従来どおり動く)
 --
 -- 全体を1つのトランザクションで実行する。途中で失敗した場合は何も変更されない。
 
@@ -33,9 +35,44 @@ begin
     raise exception '047 の前提(041 の修復・043)が満たされていません。041 の修復後確認(supabase/ops/repair_041/04_修復後確認.sql)を確かめてください';
   end if;
   if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name in ('selected_dates', 'availability_dates'))
-     or to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is not null then
+     or to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is not null
+     or to_regprocedure('public.list_schedule_share_dates(uuid)') is not null then
     raise exception '047 はすでに適用されているか、047 の一部が残っています。supabase/checks/047_postcheck.sql で状態を確かめてください';
   end if;
+end;
+$$;
+
+-- 置き換える関数(と実行権限を参照する既存の発行の関数)が、041 の修復後・043 の定義のままであることを確かめる。
+-- 本体の MD5(pg_proc.prosrc)・所有者・SECURITY DEFINER・search_path・実行権限(PUBLIC・anon・authenticated・service_role)が
+-- 想定と1つでも違う場合は、何も変更せずに中断する(041 のときのような、本番の定義の食い違いの上に上書きしない)。
+-- 実行権限は「稼働中」か「043 の緊急停止中(supabase/ops/043_disable_share_links.sql)」のどちらかであること。
+do $$
+declare
+  r record;
+begin
+  for r in
+    select f.sig, f.md5, f.acl_running, f.acl_stopped, p.oid is not null as present, md5(p.prosrc) as cur_md5,
+           pg_get_userbyid(p.proowner) as owner, p.prosecdef as secdef,
+           coalesce(p.proconfig @> array['search_path=""'], false) as sp,
+           case when exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e where e.grantee = 0 and e.privilege_type = 'EXECUTE') then '1' else '0' end
+           || case when has_function_privilege('anon', p.oid, 'execute') then '1' else '0' end
+           || case when has_function_privilege('authenticated', p.oid, 'execute') then '1' else '0' end
+           || case when has_function_privilege('service_role', p.oid, 'execute') then '1' else '0' end as acl
+      from (values
+        ('app_private.schedule_share_events(public.schedule_shares)', 'af13e382776dabb0ef1f76a2f4f23820', '0000', '0000'),
+        ('public.get_shared_schedule(text, uuid)', 'c956c6ed3a569192d6749dca9b0d13f2', '0110', '0000'),
+        ('public.save_shared_availability(text, uuid, jsonb)', 'c4c8f2abb24ddfd090ecd7ea1a9dd1b1', '0110', '0000'),
+        ('public.create_schedule_share(uuid, text[], date, date, uuid[], text, date)', '0805d438c18c0784663e897f99533838', '0010', '0000'),
+        ('public.list_schedule_shares(uuid)', '9b62e2046a58e338f2c7ef2b08a6ad3c', '0010', '0000')
+      ) as f(sig, md5, acl_running, acl_stopped)
+      left join pg_proc p on p.oid = to_regprocedure(f.sig)
+  loop
+    if not r.present or r.cur_md5 <> r.md5 or r.owner <> 'postgres' or not r.secdef or not r.sp
+       or r.acl not in (r.acl_running, r.acl_stopped) then
+      raise exception '047 の前提: % の定義・所有者・実行権限が想定と異なります(MD5 %、所有者 %、権限 %)。何も変更していません。supabase/checks/047_precheck.sql で確かめてください',
+        r.sig, coalesce(r.cur_md5, '(なし)'), coalesce(r.owner, '(なし)'), coalesce(r.acl, '(なし)');
+    end if;
+  end loop;
 end;
 $$;
 
@@ -62,6 +99,8 @@ language sql stable security definer set search_path = '' as $$
      and s.session_date between p_share.start_date and p_share.end_date
      and ((p_share.event_ids is null and p_share.official_game_ids is null and p_share.tournament_ids is null) or s.id = any(coalesce(p_share.event_ids, '{}')))
      and (p_share.selected_dates is null or s.session_date = any(p_share.selected_dates))
+     -- 参加可能時間を聞く日へ後から移動した予定は返さない(その日に出欠の回答を加えない・共有範囲を広げない)
+     and (p_share.availability_dates is null or s.session_date <> all(p_share.availability_dates))
   union all
   select 'official', g.id, g.game_date, g.start_time, g.end_time, g.location, g.opponent_name, app_private.schedule_key_of(g)
     from public.games g
@@ -71,6 +110,8 @@ language sql stable security definer set search_path = '' as $$
      and g.game_date between p_share.start_date and p_share.end_date
      and ((p_share.event_ids is null and p_share.official_game_ids is null and p_share.tournament_ids is null) or g.id = any(coalesce(p_share.official_game_ids, '{}')))
      and (p_share.selected_dates is null or g.game_date = any(p_share.selected_dates))
+     -- 参加可能時間を聞く日へ後から移動した予定は返さない(その日に出欠の回答を加えない・共有範囲を広げない)
+     and (p_share.availability_dates is null or g.game_date <> all(p_share.availability_dates))
   union all
   -- 大会(041。event_scope = 3 のリンクだけ。opponent_name の列には大会名を入れて返す)
   select 'tournament', t.id, t.game_date, t.start_time, t.end_time, t.location, t.name, app_private.tournament_key(t)
@@ -79,7 +120,9 @@ language sql stable security definer set search_path = '' as $$
      and t.team_id = p_share.team_id
      and t.game_date between p_share.start_date and p_share.end_date
      and ((p_share.event_ids is null and p_share.official_game_ids is null and p_share.tournament_ids is null) or t.id = any(coalesce(p_share.tournament_ids, '{}')))
-     and (p_share.selected_dates is null or t.game_date = any(p_share.selected_dates));
+     and (p_share.selected_dates is null or t.game_date = any(p_share.selected_dates))
+     -- 参加可能時間を聞く日へ後から移動した予定は返さない(その日に出欠の回答を加えない・共有範囲を広げない)
+     and (p_share.availability_dates is null or t.game_date <> all(p_share.availability_dates));
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -177,6 +220,7 @@ declare
   s public.schedule_shares;
   v_cutoff date := app_private.schedule_retention_cutoff((now() at time zone 'Asia/Tokyo')::date);
   v_count integer;
+  v_ignored integer := 0;
 begin
   select * into r from app_private.schedule_share_open(p_token);
   if r.status <> 'ok' then
@@ -211,11 +255,20 @@ begin
     if exists (
       select 1 from jsonb_array_elements(p_changes) c
        where (c->>'date')::date not between greatest(s.start_date, v_cutoff) and s.end_date
-          -- 047: 参加可能時間を聞く日付を選んだリンクは、その日付だけ(選ばなかった日は期間内でも保存しない)
-          or (s.availability_dates is not null and not ((c->>'date')::date = any(s.availability_dates)))
           or (jsonb_typeof(c->'hour_mask') = 'number' and (c->>'hour_mask')::integer > 16777215)
     ) then
       return jsonb_build_object('status', 'out_of_scope');
+    end if;
+    -- 047: 参加可能時間を聞く日付を選んだリンク(availability_dates あり)は、その日付だけを保存する。
+    --   選ばなかった日(期間内の間の日・出欠を聞く日)は保存せずに無視する(書き込まない)。
+    --   047 の適用前のアプリ(v23.4.0 の PWA)は期間内のすべての日を入力でき、変更をまとめて送るため、全体を拒否すると
+    --   選んだ日の回答まで保存できなくなる。選んだ日が1つも含まれない場合だけ out_of_scope を返す
+    if s.availability_dates is not null then
+      v_ignored := (select count(distinct (c->>'date')::date) from jsonb_array_elements(p_changes) c
+                     where not ((c->>'date')::date = any(s.availability_dates)));
+      if not exists (select 1 from jsonb_array_elements(p_changes) c where (c->>'date')::date = any(s.availability_dates)) then
+        return jsonb_build_object('status', 'out_of_scope');
+      end if;
     end if;
 
     -- 同じ日付が複数あるときは後の値を使う
@@ -227,6 +280,7 @@ begin
           from jsonb_array_elements(p_changes) with ordinality as c(value, ord)
          order by (c.value->>'date')::date, c.ord desc
       ) x
+     where s.availability_dates is null or x.d = any(s.availability_dates)
     on conflict (player_id, date) do update set hour_mask = excluded.hour_mask
      where public.player_availability.team_id = excluded.team_id;
     get diagnostics v_count = row_count;
@@ -234,6 +288,9 @@ begin
     -- 実在しない日付(2026-02-30 など)など、入力の形式の誤り。保存は取り消し、呼び出し回数は残す
     return jsonb_build_object('status', 'invalid_request');
   end;
+  if v_ignored > 0 then
+    return jsonb_build_object('status', 'ok', 'saved', v_count, 'ignored', v_ignored);
+  end if;
   return jsonb_build_object('status', 'ok', 'saved', v_count);
 end;
 $$;
@@ -366,6 +423,33 @@ do $$
 begin
   if has_function_privilege('authenticated', 'public.create_schedule_share(uuid, text[], date, date, uuid[], text, date)', 'execute') then
     grant execute on function public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date) to authenticated;
+  end if;
+end;
+$$;
+
+
+-- ---------------------------------------------------------------------------
+-- 4. 発行済みのリンクの一覧に、選んだ日付を表示するための関数(既存の一覧の関数 list_schedule_shares は変更しない)
+--    返すのは、047 で発行したリンク(selected_dates あり)の ID と選んだ日付だけ。チームのメンバーだけ(list_schedule_shares と同じ条件)。
+--    トークン・回答・選手の情報は返さない。参加可能時間を聞く日付・予定は返さない(一覧の表示に使わないため)。
+--    実行の可否は list_schedule_shares の実行権限に合わせる(043 の緊急停止中は何も返さない・実行権限も付けない)
+-- ---------------------------------------------------------------------------
+create or replace function public.list_schedule_share_dates(p_team_id uuid)
+returns table (id uuid, selected_dates date[])
+language sql stable security definer set search_path = '' as $$
+  select s.id, s.selected_dates
+    from public.schedule_shares s
+   where s.team_id = p_team_id and public.is_team_member(p_team_id)
+     and s.selected_dates is not null
+     and has_function_privilege('authenticated', 'public.list_schedule_shares(uuid)', 'execute')
+   order by s.created_at desc
+   limit 300;
+$$;
+revoke all on function public.list_schedule_share_dates(uuid) from public, anon, authenticated, service_role;
+do $$
+begin
+  if has_function_privilege('authenticated', 'public.list_schedule_shares(uuid)', 'execute') then
+    grant execute on function public.list_schedule_share_dates(uuid) to authenticated;
   end if;
 end;
 $$;

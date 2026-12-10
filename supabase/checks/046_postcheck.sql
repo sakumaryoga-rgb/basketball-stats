@@ -8,7 +8,10 @@
 --   registered_targets = 1(2026-12-08-update)、like_rows = 0(適用直後)、in_realtime_publication = false
 --   一覧用の関数 get_announcement_likes: list_anon = true、list_auth = true、list_public = false、list_service = false、list_definer_empty_path = true
 --   追加の確認(046 の最終レビューで追加): settings_rls_no_grants = true(設定・回数の表は RLS 有効・anon/authenticated の権限なし)、
---   writes_enabled = true、required_versions = '2026-12-07/2026-12-07-3'、max_calls = 30、call_rows = 0、set_definer_volatile = true
+--   writes_enabled = false(適用直後は受付を停止。プライバシーポリシーの新版の施行・要求する版の設定・運営者の承認の後に 046_resume_like_writes.sql で有効にする)、
+--   required_versions = '2026-12-07/2026-12-07-3'、max_calls = 30、call_rows = 0、set_definer_volatile = true、
+--   set_returns_status = true(set_announcement_like の戻り値が like_count・liked・status。拒否の理由を戻り値で返し、回数の記録を取り消さない)
+-- 期待値(1行): t|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f|t|t|f|f|t|t|f|2026-12-07/2026-12-07-3|30|0|t|t
 select
   to_regclass('public.announcement_like_targets') is not null                                as targets_table,
   to_regclass('public.announcement_likes') is not null                                       as likes_table,
@@ -46,4 +49,5 @@ select
   (select required_terms_version || '/' || required_privacy_version from public.announcement_like_settings) as required_versions,
   (select max_calls_per_window from public.announcement_like_settings)                    as max_calls,
   (select count(*) from public.announcement_like_calls)                                   as call_rows,
-  (select prosecdef and proconfig @> array['search_path=""'] and provolatile = 'v' from pg_proc where oid = 'public.set_announcement_like(text, boolean)'::regprocedure) as set_definer_volatile;
+  (select prosecdef and proconfig @> array['search_path=""'] and provolatile = 'v' from pg_proc where oid = 'public.set_announcement_like(text, boolean)'::regprocedure) as set_definer_volatile,
+  pg_get_function_result('public.set_announcement_like(text, boolean)'::regprocedure) = 'TABLE(like_count bigint, liked boolean, status text)' as set_returns_status;

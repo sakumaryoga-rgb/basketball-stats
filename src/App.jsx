@@ -32,6 +32,7 @@ import { InAppBrowserBanner } from '@/components/InAppBrowserBanner'
 import { ExternalBrowserGate } from '@/components/ExternalBrowserGate'
 import { UpdatePrompt } from '@/components/UpdatePrompt'
 import { ANNOUNCED_PRIVACY_PATH, REVISED_PRIVACY_PATH, REVISED_TERMS_PATH } from '@/lib/legalRevised'
+import { NEXT_PRIVACY_PATH } from '@/lib/legalNext'
 import { LazyPage } from '@/components/announcements/LazyPage'
 
 // ルートの遅延読み込み・アプリの起動時の読み込み表示(全ページ共通のローディング)
@@ -64,6 +65,10 @@ const PrivacyPolicyAnnounced = lazy(() => import('@/routes/PrivacyPolicyAnnounce
 const PAID_LEGAL_DOCS_PUBLIC_BUILD = import.meta.env.VITE_PAID_LEGAL_DOCS === 'public'
 const PaidTerms = PAID_LEGAL_DOCS_PUBLIC_BUILD ? lazy(() => import('@/routes/legal/PaidTerms').then((m) => ({ default: m.PaidTerms }))) : null
 const Tokushoho = PAID_LEGAL_DOCS_PUBLIC_BUILD ? lazy(() => import('@/routes/legal/Tokushoho').then((m) => ({ default: m.Tokushoho }))) : null
+// プライバシーポリシーの新版(いいねの記載を加えた版。lib/legalNext.js)は、運営者の承認後に VITE_PRIVACY_NEXT=enabled を設定したビルドだけで公開する。
+// 判定はビルド時の値を直接比べる(未設定のビルドでは、新版の本文のファイルを出力しない)
+const PRIVACY_NEXT_BUILD = import.meta.env.VITE_PRIVACY_NEXT === 'enabled'
+const PrivacyPolicyNext = PRIVACY_NEXT_BUILD ? lazy(() => import('@/routes/PrivacyPolicyNext').then((m) => ({ default: m.PrivacyPolicyNext }))) : null
 const legalDocElement = (Doc) => (Doc ? <Suspense fallback={<FullScreenLoader />}><Doc /></Suspense> : <UnpublishedLegalPage />)
 
 // 運営者専用の/adminは、匿名認証・チームセッション(useSession/useTeams)を一切使わない
@@ -92,7 +97,13 @@ export default function App() {
         element={
           <div className="min-h-svh bg-background px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(2.5rem+env(safe-area-inset-bottom))] text-foreground">
             <div className="mx-auto max-w-lg">
-              <PrivacyPolicy standalone />
+              {PrivacyPolicyNext ? (
+                <Suspense fallback={<FullScreenLoader />}>
+                  <PrivacyPolicyNext standalone />
+                </Suspense>
+              ) : (
+                <PrivacyPolicy standalone />
+              )}
             </div>
           </div>
         }
@@ -205,7 +216,8 @@ function MainApp() {
         <Route element={<Layout teamName={activeTeam?.name} teamIconUrl={activeTeam?.icon_url} />}>
           {/* チーム未所属でも(オンボーディング中の同意ポップアップから遷移できるよう)閲覧できる情報ページ */}
           <Route path="/contact" element={<ContactForm />} />
-          <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+          <Route path="/privacy-policy" element={PrivacyPolicyNext ? <LazyPage component={PrivacyPolicyNext} /> : <PrivacyPolicy />} />
+          {PrivacyPolicyNext && <Route path={NEXT_PRIVACY_PATH} element={<LazyPage component={PrivacyPolicyNext} />} />}
           <Route path="/terms" element={<Terms />} />
           <Route path="/operator" element={<OperatorInfo />} />
           <Route path="/billing" element={<Billing />} />

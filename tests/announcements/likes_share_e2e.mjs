@@ -42,6 +42,7 @@ sql(`insert into auth.users(id) values ${Object.values(users).map((u) => `('${u}
      delete from team_members where user_id in (${ids}); delete from announcement_likes;
      insert into team_members(team_id, user_id) values ('${TEAM_A}', '${users.member}'), ('${TEAM_B}', '${users.member}'), ('${TEAM_A}', '${users.other}'), ('${TEAM_A}', '${users.pv}'), ('${TEAM_A}', '${users.oldConsent}');
      delete from user_consents where user_id in (${ids});
+     delete from announcement_like_calls; update announcement_like_settings set writes_enabled = false;
      insert into user_consents(user_id, terms_version, privacy_version) select u, '${TERMS_VERSION}', '${PRIVACY_VERSION}' from unnest(array['${users.member}', '${users.other}', '${users.noTeam}', '${users.pv}']::uuid[]) u`)
 // 同意の記録: アプリの同意(consent.js)はサーバーの user_consents にも記録する。046 はこの記録(要求する版)を確かめてからいいねを保存する。
 // oldConsent(古い版だけに同意)にはサーバーの記録を作らない
@@ -142,6 +143,21 @@ async function waitCount(page, count) {
 }
 
 try {
+  // ===== 0. Migration 046 の適用直後: 受付は停止(writes_enabled = false)。アプリの設定(VITE_ANNOUNCEMENT_LIKES=enabled)にかかわらず保存されない =====
+  {
+    check('適用直後の受付スイッチは無効(writes_enabled = false)', sql(`select writes_enabled from announcement_like_settings`) === 'f')
+    const { ctx, page } = await device(users.member, { team: TEAM_A })
+    await openArticle(page)
+    await waitCount(page, 0)
+    await likeBtn(page).tap()
+    await page.getByText('いいねの受付を停止しています', { exact: false }).first().waitFor({ timeout: 10000 }).catch(() => {})
+    await sleep(500)
+    const s = await likeState(page)
+    check('適用直後: 押しても保存されず「受付を停止しています」と表示し、元の表示(未いいね・0件)に戻す', (await page.getByText('いいねの受付を停止しています', { exact: false }).count()) > 0 && s.count === '0' && s.pressed === 'false' && dbCount() === 0 && sql(`select count(*) from announcement_like_calls`) === '0', s)
+    await ctx.close()
+  }
+  sql(`update announcement_like_settings set writes_enabled = true`) // 以降は受付中(運営者の承認後の状態)で確認する
+
   // ===== 1. いいねの登録・取り消し(スマートフォン・チームに所属) =====
   let storage
   {
@@ -263,6 +279,19 @@ try {
     await ctx.close()
   }
   {
+    // 回数の上限(サーバーの戻り値 status = rate_limited): 元の表示に戻し、時間をおくよう案内する(DB は変わらない)
+    const { ctx, page } = await device(users.other, { team: TEAM_A })
+    sql(`update announcement_like_calls set calls = 30, window_start = now() where user_id = '${users.other}'; insert into announcement_like_calls(user_id, window_start, calls) select '${users.other}', now(), 30 where not exists (select 1 from announcement_like_calls where user_id = '${users.other}')`)
+    await openArticle(page)
+    await waitCount(page, 2)
+    await likeBtn(page).tap()
+    await page.getByText('短い時間に多くの操作がありました', { exact: false }).first().waitFor({ timeout: 10000 }).catch(() => {})
+    const s = await likeState(page)
+    check('回数の上限: 元の表示(2件)に戻し、時間をおくよう案内する(回数は増えない)', (await page.getByText('短い時間に多くの操作がありました', { exact: false }).count()) > 0 && s.count === '2' && s.pressed === 'false' && dbCount() === 2 && sql(`select calls from announcement_like_calls where user_id = '${users.other}'`) === '30', s)
+    sql(`delete from announcement_like_calls where user_id = '${users.other}'`)
+    await ctx.close()
+  }
+  {
     const { ctx, page } = await device(users.other, { team: TEAM_A })
     await page.route(/\/rest\/v1\/rpc\/get_announcement_likes?(\?|$)/, (r) => r.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.get_announcement_like(p_announcement_id) in the schema cache' }) }))
     await openArticle(page)
@@ -301,9 +330,10 @@ try {
     const send = (origin) => fetch(`${REST}/rpc/set_announcement_like`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin }, body: JSON.stringify({ p_announcement_id: AID, p_liked: true }) })
     const r1 = await send('https://basketball-stats-k3x9z2abc-sakumaryoga-rgbs-projects.vercel.app')
     const t1 = await r1.text()
-    check('サーバー: Preview の Origin からの登録は拒否(403)・DB は変わらない', r1.status === 403 && t1.includes('Preview') && !dbLiked(users.pv), { status: r1.status, t1 })
+    check('サーバー: Preview の Origin からの登録は拒否(status = preview。誤操作の防止にすぎず、環境の分離ではない)・DB は変わらない', r1.status === 200 && JSON.parse(t1)[0]?.status === 'preview' && !dbLiked(users.pv), { status: r1.status, t1 })
     const r2 = await send('https://basketball-stats-mu.vercel.app')
-    check('サーバー: 本番の Origin からは登録できる(同じ手順で Preview だけを拒否していることの確認)', r2.status === 200 && dbLiked(users.pv), r2.status)
+    const t2 = await r2.json()
+    check('サーバー: 本番の Origin からは登録できる(同じ手順で Preview だけを拒否していることの確認)', r2.status === 200 && t2[0]?.status === 'ok' && dbLiked(users.pv), t2)
     await fetch(`${REST}/rpc/set_announcement_like`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: 'https://basketball-stats-mu.vercel.app' }, body: JSON.stringify({ p_announcement_id: AID, p_liked: false }) })
     const anon = await fetch(`${REST}/rpc/set_announcement_like`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${jwt({ role: 'anon' })}` }, body: JSON.stringify({ p_announcement_id: AID, p_liked: true }) })
     check('サーバー: 未ログイン(anon)からの登録は拒否', anon.status === 401 || anon.status === 403, anon.status)
@@ -312,7 +342,8 @@ try {
     const forged = await fetch(`${REST}/announcement_likes`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ announcement_id: AID, user_id: users.other }) })
     check('サーバー: 他の利用者の user_id でいいねを登録できない', (forged.status === 401 || forged.status === 403) && !dbLiked(users.other), forged.status)
     const bad = await fetch(`${REST}/rpc/set_announcement_like`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, origin: 'https://basketball-stats-mu.vercel.app' }, body: JSON.stringify({ p_announcement_id: 'random-spam-id', p_liked: true }) })
-    check('サーバー: 登録されていない記事IDは拒否(400)', bad.status === 400 && dbCount() === 2, bad.status)
+    const badBody = await bad.json()
+    check('サーバー: 登録されていない記事IDは拒否(status = unavailable)', bad.status === 200 && badBody[0]?.status === 'unavailable' && badBody[0]?.like_count === null && dbCount() === 2, badBody)
   }
 
   // ===== 5. 共有 =====
@@ -535,7 +566,7 @@ try {
 } finally {
   await browser.close()
   for (const s of servers) s.close()
-  sql(`delete from announcement_likes where user_id in (${ids})`)
+  sql(`delete from announcement_likes where user_id in (${ids}); delete from announcement_like_calls where user_id in (${ids})`)
 }
 for (const r of results) console.log(r)
 const pass = results.filter((r) => r.startsWith('PASS')).length

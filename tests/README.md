@@ -38,7 +38,8 @@ Stripeのテストモードで実際の連携を確認する手順は `tests/bil
 
 ## 正式リリース(v23.4.0)の確認
 
-- 静的な確認: `node tests/release/static_checks_release.mjs`(Migration 036〜045 の不変性・いいねの無効・規約の版数と本文・再同意・PWA・決済の無効)。
+- 静的な確認(v23.4.1): `node tests/release/static_checks_23_4_1.mjs`(Migration 036〜045・041 の修復の不変性・046 と 047 の分離・いいねの既定の無効・規約の既定の版・PWA・依存関係)。
+- v23.4.0(リリース済み)の確認: `node tests/release/v23.4.0/static_checks_release.mjs`(v23.4.0 の作業ツリーでだけ実行する。ほかのバージョンでは「対象外」と表示して終了する)。
   事前周知(v23.3.3)の確認は `tests/announcements/static_checks_notice.mjs`(main で実行)。
 - 回帰テストは Migration 036〜045 だけを適用したローカルDBで行う(046 は適用しない)。いいね(046)のテストは別に実行する
   (`tests/db/test_announcement_likes.sh`、`VITE_ANNOUNCEMENT_LIKES=enabled` でビルドする `tests/announcements/likes_share_*.mjs`)。

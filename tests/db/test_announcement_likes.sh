@@ -54,10 +54,22 @@ POST=$($T -f supabase/checks/046_postcheck.sql)
 # 同意の記録(要求する版。アプリの同意で user_consents に追記される行と同じ)。UC = 同意なし、UO = 古い版だけに同意
 $P -c "insert into user_consents(user_id, terms_version, privacy_version) select id, '2026-12-07', '2026-12-07-3' from auth.users where id not in ('$UC', '$UO')" \
    -c "insert into user_consents(user_id, terms_version, privacy_version) values ('$UO', '2026-01-01', '2026-01-01')"
-check '適用後の確認SQL: RLS 有効・テーブルの権限なし・関数の実行権限・SECURITY DEFINER・記事1件・いいね0件・Realtime なし' "$POST" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f|t|t|f|f|t|t|t|2026-12-07/2026-12-07-3|30|0|t'
+check '適用後の確認SQL: RLS 有効・テーブルの権限なし・関数の実行権限・SECURITY DEFINER・記事1件・いいね0件・Realtime なし' "$POST" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f|t|t|f|f|t|t|f|2026-12-07/2026-12-07-3|30|0|t|t'
 check '既存の関数・テーブルの権限・RLS ポリシー・Realtime の対象は 046 の前後で変わらない' "$($T -c "$SNAP_SQL")" "$SNAP0"
 check '既存のデータ(チーム・所属・匿名アカウント)は変わらない' "$($T -c "select (select count(*) from teams) || '|' || (select count(*) from team_members) || '|' || (select count(*) from auth.users)")" "$DATA0"
 check '046 の再実行は止まる(二重適用しない)' "$($P -f supabase/migrations/046_announcement_likes.sql 2>&1 | grep -c 'すでに適用')" '1'
+
+# 適用直後は受付を停止(writes_enabled の既定値 false)。アプリの設定にかかわらず、サーバーで登録・取り消しを拒否する
+check '適用直後: いいねできない(受付の停止中。status = stopped)' "$(as_user $UA "select status from set_announcement_like('$AID', true)")" 'stopped'
+check '適用直後: 取り消しもできない' "$(as_user $UA "select status from set_announcement_like('$AID', false)")" 'stopped'
+check '適用直後: 行・回数の記録は増えない(受付の停止中は何も書き込まない)' "$($T -c "select count(*) from announcement_likes")|$($T -c "select count(*) from announcement_like_calls")" '0|0'
+check '適用直後: いいね数の取得はできる' "$(as_user $UA "select like_count || ',' || liked from get_announcement_like('$AID')")" '0,false'
+contains '受付の開始の手順(046_resume_like_writes.sql)は、要求する版が 2026-12-07-3(いいねの記載なし)のままなら中断する' "$($P -f supabase/ops/046_resume_like_writes.sql 2>&1)" '2026-12-07-3(いいねの記載なし)のまま'
+check '中断した受付の開始の手順は何も変更しない' "$($T -c "select writes_enabled from announcement_like_settings")" 'f'
+contains '要求する版の更新の手順は、YYYY のままなら中断する' "$($P -f supabase/ops/046_set_required_consent.sql 2>&1)" 'YYYY-MM-DD のまま'
+check '中断した版の更新の手順は何も変更しない' "$($T -c "select required_terms_version || '/' || required_privacy_version from announcement_like_settings")" '2026-12-07/2026-12-07-3'
+# 以降は受付中(新版の施行・版の設定・運営者の承認の後の状態)として確認する
+$P -c "update announcement_like_settings set writes_enabled = true"
 
 # テーブルへの直接の読み書き(anon・authenticated とも不可)
 contains 'anon: announcement_likes を直接読めない' "$(as_anon "select * from announcement_likes")" 'permission denied'
@@ -66,7 +78,7 @@ contains 'authenticated: announcement_likes に直接登録できない(他の�
 contains 'authenticated: announcement_likes を直接削除できない' "$(as_user $UA "delete from announcement_likes")" 'permission denied'
 contains 'authenticated: いいねを受け付ける記事を追加できない(任意の記事IDを登録できない)' "$(as_user $UA "insert into announcement_like_targets(announcement_id, published_at) values ('spam-1', now())")" 'permission denied'
 contains 'authenticated: 記事の受付状態を変更できない' "$(as_user $UA "update announcement_like_targets set accepting = false")" 'permission denied'
-check '関数の戻り値は、いいね数と自分の状態だけ(user_id などを返さない)' "$($T -c "select pg_get_function_result('get_announcement_like(text)'::regprocedure) || ' / ' || pg_get_function_result('set_announcement_like(text, boolean)'::regprocedure)")" 'TABLE(like_count bigint, liked boolean) / TABLE(like_count bigint, liked boolean)'
+check '関数の戻り値は、いいね数と自分の状態(と拒否の理由)だけ(user_id などを返さない)' "$($T -c "select pg_get_function_result('get_announcement_like(text)'::regprocedure) || ' / ' || pg_get_function_result('set_announcement_like(text, boolean)'::regprocedure)")" 'TABLE(like_count bigint, liked boolean) / TABLE(like_count bigint, liked boolean, status text)'
 
 # 取得・登録・取り消し
 check 'anon: いいね数を取得できる(0件のとき 0・未いいね)' "$(as_anon "select like_count || ',' || liked from get_announcement_like('$AID')")" '0,false'
@@ -84,16 +96,16 @@ check 'テーブルの行数と関数のいいね数が一致する' "$($T -c "s
 check '保存される情報は記事ID・匿名アカウントID・登録日時だけ' "$($T -c "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'announcement_likes'")" 'announcement_id,user_id,created_at'
 
 # 不正な記事ID・公開前・受付停止
-contains '登録されていない記事IDにはいいねできない' "$(as_user $UA "select * from set_announcement_like('no-such-article', true)")" 'このお知らせにはいいねできません'
+check '登録されていない記事IDにはいいねできない' "$(as_user $UA "select status from set_announcement_like('no-such-article', true)")" 'unavailable'
 check '登録されていない記事IDの取得は何も返さない' "$(as_user $UA "select count(*) from get_announcement_like('no-such-article')")" '0'
-contains '形式の不正な記事ID(SQL・長い文字列)は登録されない' "$(as_user $UA "select * from set_announcement_like(''' or 1=1 --', true)")" 'このお知らせにはいいねできません'
-contains 'NULL の記事ID・状態は拒否' "$(as_user $UA "select * from set_announcement_like(null, true)")" 'パラメータが正しくありません'
-contains 'NULL の状態は拒否' "$(as_user $UA "select * from set_announcement_like('$AID', null)")" 'パラメータが正しくありません'
+check '形式の不正な記事ID(SQL・長い文字列)は登録されない' "$(as_user $UA "select status from set_announcement_like(''' or 1=1 --', true)")" 'unavailable'
+check 'NULL の記事ID・状態は拒否' "$(as_user $UA "select status from set_announcement_like(null, true)")" 'invalid'
+check 'NULL の状態は拒否' "$(as_user $UA "select status from set_announcement_like('$AID', null)")" 'invalid'
 $P -c "insert into announcement_like_targets(announcement_id, published_at) values ('2099-01-01-future', '2099-01-01T00:00:00+09:00'), ('2026-01-01-closed', '2026-01-01T00:00:00+09:00')"
 $P -c "update announcement_like_targets set accepting = false where announcement_id = '2026-01-01-closed'"
-contains '公開前の記事にはいいねできない' "$(as_user $UA "select * from set_announcement_like('2099-01-01-future', true)")" 'このお知らせにはいいねできません'
+check '公開前の記事にはいいねできない' "$(as_user $UA "select status from set_announcement_like('2099-01-01-future', true)")" 'unavailable'
 check '公開前の記事のいいね数は取得できない' "$(as_user $UA "select count(*) from get_announcement_like('2099-01-01-future')")" '0'
-contains '受付を止めた記事にはいいねできない' "$(as_user $UA "select * from set_announcement_like('2026-01-01-closed', true)")" 'このお知らせにはいいねできません'
+check '受付を止めた記事にはいいねできない' "$(as_user $UA "select status from set_announcement_like('2026-01-01-closed', true)")" 'unavailable'
 check '受付を止めた記事のいいね数は表示できる' "$(as_user $UA "select like_count || ',' || liked from get_announcement_like('2026-01-01-closed')")" '0,false'
 check '不正な記事IDの操作で行は増えない' "$($T -c "select count(*) from announcement_likes")" '2'
 check '一覧用: 複数の記事を1回で取得(登録済み・公開済みだけ。未登録・公開前は返さない)' "$(as_user $UA "select string_agg(announcement_id || ':' || like_count || ':' || liked, ',' order by announcement_id) from get_announcement_likes(array['$AID', '2026-01-01-closed', '2099-01-01-future', 'no-such-article'])")" "2026-01-01-closed:0:false,$AID:$(as_user $UA "select like_count || ':' || liked from get_announcement_like('$AID')")"
@@ -103,8 +115,8 @@ check '一覧用: 戻り値は記事ID・いいね数・自分の状態だけ(us
 contains '記事IDの形式の検査(大文字・記号は登録できない)' "$($P -c "insert into announcement_like_targets(announcement_id, published_at) values ('Bad_ID', now())" 2>&1)" 'violates check constraint'
 
 # Preview(Origin)からの変更
-check 'Preview の URL からはいいねできない' "$(ORIGIN=https://basketball-stats-abc123xyz-sakumaryoga-rgbs-projects.vercel.app as_user $UB "select * from set_announcement_like('$AID', true)" | grep -c 'Preview からはいいねを変更できません')" '1'
-check 'Preview の URL からは取り消しもできない' "$(ORIGIN=https://basketball-stats-git-feature-practice-schedule-sakumaryoga-rgbs-projects.vercel.app as_user $UA2 "select * from set_announcement_like('$AID', false)" | grep -c 'Preview からはいいねを変更できません')" '1'
+check 'Preview の URL からはいいねできない(誤操作の防止。Origin は偽装できるため環境の分離ではない)' "$(ORIGIN=https://basketball-stats-abc123xyz-sakumaryoga-rgbs-projects.vercel.app as_user $UB "select status from set_announcement_like('$AID', true)")" 'preview'
+check 'Preview の URL からは取り消しもできない' "$(ORIGIN=https://basketball-stats-git-feature-practice-schedule-sakumaryoga-rgbs-projects.vercel.app as_user $UA2 "select status from set_announcement_like('$AID', false)")" 'preview'
 check 'Preview からの操作でデータは変わらない' "$($T -c "select count(*) from announcement_likes")" '2'
 check 'Preview でもいいね数の取得はできる(読み取りのみ)' "$(ORIGIN=https://basketball-stats-abc123xyz-sakumaryoga-rgbs-projects.vercel.app as_user $UA2 "select like_count || ',' || liked from get_announcement_like('$AID')")" '2,true'
 check '本番のURL(main の別名を含む)からはいいねできる' "$(ORIGIN=https://basketball-stats-git-main-sakumaryoga-rgbs-projects.vercel.app as_user $UB "select like_count from set_announcement_like('$AID', true)")" '3'
@@ -134,12 +146,12 @@ $P -c "delete from auth.users where id = '$UN'"
 check '匿名アカウントを削除すると、そのアカウントのいいねも削除される' "$($T -c "select count(*) from announcement_likes where user_id = '$UN'") $(as_anon "select like_count from get_announcement_like('$AID')")" '0 1'
 
 # サーバー側の同意の確認(端末の保存内容・アプリの表示に依存しない)
-contains '同意の記録がない匿名アカウントはいいねできない' "$(as_user $UC "select * from set_announcement_like('$AID', true)")" '最新の利用規約・プライバシーポリシーへの同意が必要です'
-contains '古い版だけに同意した匿名アカウントはいいねできない' "$(as_user $UO "select * from set_announcement_like('$AID', true)")" '最新の利用規約・プライバシーポリシーへの同意が必要です'
+check '同意の記録がない匿名アカウントはいいねできない' "$(as_user $UC "select status from set_announcement_like('$AID', true)")" 'consent_required'
+check '古い版だけに同意した匿名アカウントはいいねできない' "$(as_user $UO "select status from set_announcement_like('$AID', true)")" 'consent_required'
 check '未同意の匿名アカウントもいいね数は取得できる(読み取りのみ)' "$(as_user $UC "select count(*) from get_announcement_like('$AID')")" '1'
 check '未同意の操作でデータは変わらない' "$($T -c "select count(*) from announcement_likes where user_id in ('$UC', '$UO')")" '0'
 sed "s/'YYYY-MM-DD',/'2026-12-20',/; s/'YYYY-MM-DD-N',/'2026-12-20-1',/" supabase/ops/046_set_required_consent.sql | $P >/dev/null
-contains '要求する版を更新すると、旧版に同意した匿名アカウントはいいねできない' "$(as_user $UA2 "select * from set_announcement_like('$AID', false)")" '同意が必要です'
+check '要求する版を更新すると、旧版に同意した匿名アカウントはいいねできない' "$(as_user $UA2 "select status from set_announcement_like('$AID', false)")" 'consent_required'
 $P -c "insert into user_consents(user_id, terms_version, privacy_version) values ('$UA2', '2026-12-20', '2026-12-20-1')"
 check '新しい版に同意すると、いいねできる' "$(as_user $UA2 "select liked from set_announcement_like('$AID', true)")" 't'
 sed "s/'YYYY-MM-DD',/'2026-12-07',/; s/'YYYY-MM-DD-N',/'2026-12-07-3',/" supabase/ops/046_set_required_consent.sql | $P >/dev/null
@@ -148,25 +160,55 @@ contains '設定の表は authenticated から変更できない(受付の再開
 contains '回数の表は authenticated から変更できない(回数を戻せない)' "$(as_user $UA "delete from announcement_like_calls")" 'permission denied'
 
 # 呼び出しの回数の上限(テストのため上限を5回にする)
+#   数える対象: 受付中の、ログイン済みの呼び出しすべて(無効な記事ID・不正なパラメータ・同意なし・Preview の Origin を含む)。
+#   拒否の理由は戻り値で返すため、拒否した呼び出しの回数も取り消されない
 $P -c "update announcement_like_settings set max_calls_per_window = 5"
-U5=00000000-0000-0000-0000-000000900005
-$P -c "delete from announcement_like_calls where user_id = '$U5'"
-for i in 1 2 3 4 5; do as_user $U5 "select * from set_announcement_like('$AID', $([ $((i % 2)) = 1 ] && echo true || echo false))" >/dev/null; done
-contains '上限を超えた呼び出しは拒否する(6回目)' "$(as_user $U5 "select * from set_announcement_like('$AID', false)")" '短い時間に多くの操作がありました'
-check '上限を超えた呼び出しでデータは変わらない(5回目の結果 = いいね済み のまま)' "$($T -c "select count(*) from announcement_likes where user_id = '$U5'")" '1'
-contains '失敗した呼び出し(存在しない記事)も数える' "$(as_user $U5 "select * from set_announcement_like('no-such-article', true)")" '短い時間に多くの操作がありました'
-check '他の匿名アカウントは影響を受けない' "$(as_user $UA "select liked from set_announcement_like('$AID', true)")" 't'
+U5=00000000-0000-0000-0000-000000900005; U6=00000000-0000-0000-0000-000000900006; U7=00000000-0000-0000-0000-000000900007
+calls() { $T -c "select coalesce((select calls from announcement_like_calls where user_id = '$1'), 0)"; }
+$P -c "delete from announcement_like_calls where user_id in ('$U5', '$U6', '$U7', '$UC', '$UA')"
+# (1) 無効な操作の繰り返し
+R=""; for i in 1 2 3 4 5; do R="$R$(as_user $U5 "select status from set_announcement_like('no-such-article-$i', true)"),"; done
+check '無効な記事IDの繰り返し: 5回とも unavailable で、回数は 5 まで数える(失敗した呼び出しも取り消されない)' "$R$(calls $U5)" 'unavailable,unavailable,unavailable,unavailable,unavailable,5'
+check '無効な操作で上限に達すると、正しい操作も拒否する(6回目。status = rate_limited)' "$(as_user $U5 "select status from set_announcement_like('$AID', true)")" 'rate_limited'
+check '上限に達した後の呼び出しは回数を増やさない(5 のまま)・データは変わらない' "$(calls $U5)|$($T -c "select count(*) from announcement_likes where user_id = '$U5'")" '5|0'
+X0=$($T -c "select xmin from announcement_like_calls where user_id = '$U5'")
+for i in 1 2 3; do as_user $U5 "select status from set_announcement_like('$AID', true)" >/dev/null; done
+check '上限に達した後の呼び出しは、回数の行を書き換えない(行のバージョン xmin が変わらない = 書き込みの負荷を増やさない)' "$($T -c "select xmin from announcement_like_calls where user_id = '$U5'")" "$X0"
+check '不正なパラメータ(NULL)も数える(上限後は rate_limited)' "$(as_user $U5 "select status from set_announcement_like(null, true)")" 'rate_limited'
+# (2) 正常な操作と無効な操作の混在
+R=""; for a in "'$AID', true" "null, true" "'no-such-article', true" "'$AID', null" "'$AID', false" "'$AID', true"; do R="$R$(as_user $U6 "select status from set_announcement_like($a)"),"; done
+check '正常・無効の混在: 5回目までは各理由を返し、6回目は rate_limited' "$R" 'ok,invalid,unavailable,invalid,ok,rate_limited,'
+check '混在: データは正常な操作の結果だけ(登録→取り消し = 0件)・回数は 5' "$($T -c "select count(*) from announcement_likes where user_id = '$U6'")|$(calls $U6)" '0|5'
+check '同意のない匿名アカウントの呼び出しも数える' "$(as_user $UC "select status from set_announcement_like('$AID', true)")|$(calls $UC)" 'consent_required|1'
+check 'Preview の Origin からの呼び出しも数える' "$(ORIGIN=https://basketball-stats-abc123xyz-sakumaryoga-rgbs-projects.vercel.app as_user $U7 "select status from set_announcement_like('$AID', true)")|$(calls $U7)" 'preview|1'
+check '他の匿名アカウントの回数・いいねは影響を受けない' "$(as_user $UA "select status || ',' || liked from set_announcement_like('$AID', true)")|$(calls $U5)|$(calls $U6)" 'ok,true|5|5'
+contains '他の利用者の回数を変更できない(回数の表を直接更新できない)' "$(as_user $U5 "update announcement_like_calls set calls = 0 where user_id = '$U5'")" 'permission denied'
+contains '回数の表を直接読めない' "$(as_user $U5 "select * from announcement_like_calls")" 'permission denied'
+# (3) 制限時間の経過後の再開
 $P -c "update announcement_like_calls set window_start = now() - interval '11 minutes' where user_id = '$U5'"
-check '10分たつと再びいいねできる' "$(as_user $U5 "select liked from set_announcement_like('$AID', false)")" 'f'
+check '10分たつと再び操作できる(回数は 1 から数え直す)' "$(as_user $U5 "select status || ',' || liked from set_announcement_like('$AID', true)")|$(calls $U5)" 'ok,true|1'
+$P -c "update announcement_like_calls set window_start = now() - interval '9 minutes' where user_id = '$U6'"
+check '10分たつ前は拒否のまま' "$(as_user $U6 "select status from set_announcement_like('$AID', true)")" 'rate_limited'
 check '回数の記録は匿名アカウントごとに1行・保存するのは区切りの開始時刻と回数だけ' "$($T -c "select count(*) from announcement_like_calls where user_id = '$U5'")|$($T -c "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = 'announcement_like_calls'")" '1|user_id,window_start,calls'
-$P -c "update announcement_like_settings set max_calls_per_window = 30" -c "delete from announcement_like_calls"
+# (4) 同時の操作で上限を超えない(同じ匿名アカウントから20回を同時に送る)
+U8=00000000-0000-0000-0000-000000900008
+$P -c "delete from announcement_like_calls where user_id = '$U8'"
+OUT=$(mktemp -d)
+for i in $(seq 1 20); do as_user $U8 "select status from set_announcement_like('$AID', $([ $((i % 2)) = 0 ] && echo true || echo false))" > $OUT/$i & done
+wait
+check '同時に20回: 受け付けたのは上限の5回だけ・残り15回は rate_limited・回数は 5' "$(cat $OUT/* | grep -c '^ok$')|$(cat $OUT/* | grep -c '^rate_limited$')|$(calls $U8)" '5|15|5'
+check '同時の操作の後も、いいねの行は1つまで(重複しない)' "$([ "$($T -c "select count(*) from announcement_likes where user_id = '$U8'")" -le 1 ] && echo ok)" 'ok'
+rm -rf $OUT
+$P -c "update announcement_like_settings set max_calls_per_window = 30" -c "delete from announcement_like_calls" -c "delete from announcement_likes where user_id in ('$U5', '$U6', '$U7', '$U8')"
 as_user $UA "select * from set_announcement_like('$AID', false)" >/dev/null
 
 # サーバー側の受付スイッチ(関数の実行権限・アプリの設定と独立)
 $P -f supabase/ops/046_stop_like_writes.sql >/dev/null
-contains '受付の停止中: いいねできない' "$(as_user $UA "select * from set_announcement_like('$AID', true)")" 'いいねの受付を停止しています'
+check '受付の停止中: いいねできない' "$(as_user $UA "select status from set_announcement_like('$AID', true)")" 'stopped'
 check '受付の停止中: いいね数は表示できる' "$(as_user $UA2 "select like_count || ',' || liked from get_announcement_like('$AID')")" '1,true'
-$P -f supabase/ops/046_resume_like_writes.sql >/dev/null
+sed "s/'YYYY-MM-DD',/'2026-12-20',/; s/'YYYY-MM-DD-N',/'2026-12-20-1',/" supabase/ops/046_set_required_consent.sql | $P >/dev/null
+check '受付の開始の手順: 要求する版を新版にした後は有効にできる' "$($P -f supabase/ops/046_resume_like_writes.sql 2>&1 | grep -c ERROR)|$($T -c "select writes_enabled from announcement_like_settings")" '0|t'
+sed "s/'YYYY-MM-DD',/'2026-12-07',/; s/'YYYY-MM-DD-N',/'2026-12-07-3',/" supabase/ops/046_set_required_consent.sql | $P >/dev/null
 check '受付の再開後: 状態を指定して変更できる' "$(as_user $UA "select liked from set_announcement_like('$AID', false)")" 'f'
 
 # 緊急停止・再開
@@ -185,7 +227,7 @@ check '件数の確認SQL(記事ごとの件数のみ)' "$($T -f supabase/checks
 # 記事の非公開・削除
 sed "s/YYYY-MM-DD-xxxx/2026-12-20-next/" supabase/ops/046_unpublish_announcement.sql | $P >/dev/null
 check '非公開の記事: いいね数・自分の状態を返さない(一覧用も)' "$(as_user $UA "select count(*) from get_announcement_like('2026-12-20-next')")|$(as_user $UA "select count(*) from get_announcement_likes(array['2026-12-20-next'])")" '0|0'
-contains '非公開の記事: いいね・取り消しできない' "$(as_user $UA "select * from set_announcement_like('2026-12-20-next', false)")" 'このお知らせにはいいねできません'
+check '非公開の記事: いいね・取り消しできない' "$(as_user $UA "select status from set_announcement_like('2026-12-20-next', false)")" 'unavailable'
 check '非公開にしてもデータは残る' "$($T -c "select count(*) from announcement_likes where announcement_id = '2026-12-20-next'")" '1'
 $P -c "update announcement_like_targets set visible = true where announcement_id = '2026-12-20-next'"
 check '再公開: 元のいいね数に戻る' "$(as_user $UA "select like_count || ',' || liked from get_announcement_like('2026-12-20-next')")" '1,true'
@@ -198,7 +240,7 @@ check '切り戻し: 関数・テーブル(設定・回数の表を含む)が残
 check '切り戻し後: 既存の関数・権限・ポリシーは適用前と同じ' "$($T -c "$SNAP_SQL")" "$SNAP0"
 check '切り戻し後の適用前の確認SQL' "$($T -f supabase/checks/046_precheck.sql)" 't|f|f|f|f|t|f|t|f'
 $P -f supabase/migrations/046_announcement_likes.sql 2>&1 | grep -v NOTICE
-check '再適用: 適用後の確認SQLが期待値どおり' "$($T -f supabase/checks/046_postcheck.sql)" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f|t|t|f|f|t|t|t|2026-12-07/2026-12-07-3|30|0|t'
+check '再適用: 適用後の確認SQLが期待値どおり' "$($T -f supabase/checks/046_postcheck.sql)" 't|t|t|t|0|t|t|f|f|t|f|f|f|2|1|0|f|t|t|f|f|t|t|f|2026-12-07/2026-12-07-3|30|0|t|t'
 
 echo "TOTAL $total / FAIL $fail"
 [ $fail = 0 ]

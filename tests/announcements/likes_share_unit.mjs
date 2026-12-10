@@ -78,7 +78,7 @@ try {
   check('いいねの取得: 046 未適用(関数なし)は unavailable', (await L.fetchAnnouncementLike('a-b-c')).status === 'unavailable')
   stub({ data: null, error: { code: '', message: 'Failed to fetch' } })
   check('いいねの取得: 通信エラーは error', (await L.fetchAnnouncementLike('a-b-c')).status === 'error')
-  stub({ data: [{ like_count: 0, liked: false }], error: null })
+  stub({ data: [{ like_count: 0, liked: false, status: 'ok' }], error: null })
   r = await L.setAnnouncementLike('a-b-c', false)
   check('いいねの保存: サーバーの返した件数と状態を使う', r.status === 'ok' && r.count === 0 && r.liked === false, r)
   stub({ data: null, error: { code: '42501', message: 'permission denied' } })

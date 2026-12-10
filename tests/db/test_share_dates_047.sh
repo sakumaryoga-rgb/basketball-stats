@@ -23,7 +23,7 @@ as_anon() { $T -c "set role anon; set request.jwt.claims = ''; $1" 2>&1; }
 key() { $T -c "select app_private.practice_session_key(s) from practice_sessions s where s.id = '$1'"; }
 err() { grep -o "$1" | head -1; }
 
-check 'Migration 036〜046 の原本を変更していない(git の作業ツリーで差分なし)' "$(git status --porcelain supabase/migrations | grep -v '047_' | wc -l | tr -d ' ')" '0'
+check 'Migration 036〜045 の原本を変更していない(main との差分なし。046・047 は未適用の新しい Migration)' "$(git diff --name-only origin/main -- supabase/migrations | grep -v -e '046_' -e '047_' | wc -l | tr -d ' ')|$(git status --porcelain supabase/migrations | grep -v -e '046_' -e '047_' | wc -l | tr -d ' ')" '0|0'
 
 bash tests/db/load_base.sh $DB >/dev/null 2>&1
 for f in 036_practice_schedule 037_paid_features 038_schedule_retention 039_schedule_share 040_practice_sessions; do
@@ -72,16 +72,40 @@ acl() { $T -c "select string_agg(p.proname || ':' || coalesce(p.proacl::text, ''
   where n.nspname = 'public' and p.proname in ('get_shared_schedule', 'save_shared_availability', 'save_shared_attendance', 'save_shared_attendance_note', 'create_schedule_share', 'list_schedule_shares', 'manage_schedule_share')"; }
 evs() { as_anon "select string_agg(e->>'kind' || ':' || (e->>'id'), ',' order by e->>'id') from jsonb_array_elements(get_shared_schedule('$1')->'events') e"; }
 
-check '適用前確認(047_precheck)' "$($T -f supabase/checks/047_precheck.sql)" 't|t|t|t|f|f|t'
+check '適用前確認(047_precheck。置き換える関数の本体の MD5・所有者・実行権限 = running)' "$($T -f supabase/checks/047_precheck.sql)" 't|t|t|t|f|f|t|running'
 FN_BEFORE=$(fnmd5); ACL_BEFORE=$(acl); H06_BEFORE=$($T -f supabase/ops/repair_041/06_関数ハッシュ・権限確認.sql)
 SNAP_BEFORE=$($T -f supabase/checks/047_integrity_snapshot.sql)
 EV_OLD_ALL=$(evs $OLD_ALL); EV_OLD_SEL=$(evs $OLD_SEL); EV_OLD040=$(evs $OLD040)
 
 # ---------------------------------------------------------------------------------------------------------
+# 適用前の定義の確認: 想定と異なれば、何も変更せずに中断する
+# ---------------------------------------------------------------------------------------------------------
+SCHEMA_SIG() { $T -c "select (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares') || '|' || (to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is not null)"; }
+SIG0=$(SCHEMA_SIG)
+# (1) 実行権限の違い(schedule_share_events を anon が実行できる)
+$T -c "grant execute on function app_private.schedule_share_events(public.schedule_shares) to anon" >/dev/null
+check '適用前確認: 実行権限が想定と違うと acl_mismatch' "$($T -f supabase/checks/047_precheck.sql | cut -d'|' -f8)" 'acl_mismatch:app_private.schedule_share_events=0100'
+check '実行権限が想定と違うと 047 は中断し、何も変更しない' "$($P -f supabase/migrations/047_schedule_share_dates.sql 2>&1 | err '定義・所有者・実行権限が想定と異なります')|$(SCHEMA_SIG)" "定義・所有者・実行権限が想定と異なります|$SIG0"
+$T -c "revoke execute on function app_private.schedule_share_events(public.schedule_shares) from anon" >/dev/null
+# (2) 関数の本体の違い(041 のときのような食い違い。本体にコメントを1行加える)
+GSS_DEF=$($T -c "select pg_get_functiondef('public.get_shared_schedule(text, uuid)'::regprocedure)")
+printf '%s;\n' "$GSS_DEF" | perl -0pe 's/AS \$function\$\n/AS \$function\$\n-- drift\n/' | $P >/dev/null 2>&1
+check '適用前確認: 本体が想定と違うと mismatch' "$($T -f supabase/checks/047_precheck.sql | cut -d'|' -f8)" 'mismatch:public.get_shared_schedule'
+check '本体が想定と違うと 047 は中断し、何も変更しない' "$($P -f supabase/migrations/047_schedule_share_dates.sql 2>&1 | err '定義・所有者・実行権限が想定と異なります')|$(SCHEMA_SIG)" "定義・所有者・実行権限が想定と異なります|$SIG0"
+printf '%s;\n' "$GSS_DEF" | $P >/dev/null 2>&1
+# (3) 所有者の違い
+$T -c "create role drift_owner; alter function public.save_shared_availability(text, uuid, jsonb) owner to drift_owner" >/dev/null 2>&1
+check '所有者が想定と違うと 047 は中断し、何も変更しない' "$($P -f supabase/migrations/047_schedule_share_dates.sql 2>&1 | err '定義・所有者・実行権限が想定と異なります')|$(SCHEMA_SIG)" "定義・所有者・実行権限が想定と異なります|$SIG0"
+$T -c "alter function public.save_shared_availability(text, uuid, jsonb) owner to postgres; drop role drift_owner" >/dev/null 2>&1
+check '元に戻すと適用前確認は running' "$($T -f supabase/checks/047_precheck.sql | cut -d'|' -f8)|$(fnmd5)|$(acl)" "running|$FN_BEFORE|$ACL_BEFORE"
+# (4) 未適用のときの切り戻しは中断し、何も変更しない
+check '047 の未適用時の切り戻しは中断し、何も変更しない(NOTICE だけで続けない)' "$($P -f supabase/rollbacks/047_schedule_share_dates_rollback.sql 2>&1 | err '047 は適用されていません')|$(SCHEMA_SIG)|$(fnmd5)" "047 は適用されていません|$SIG0|$FN_BEFORE"
+
+# ---------------------------------------------------------------------------------------------------------
 # 適用
 # ---------------------------------------------------------------------------------------------------------
 check '047 を適用できる' "$($P -f supabase/migrations/047_schedule_share_dates.sql 2>&1 | grep -c ERROR)" '0'
-check '適用後確認(047_postcheck)' "$($T -f supabase/checks/047_postcheck.sql)" 't|t|t|t|t|t|f|f|f|t|t|0'
+check '適用後確認(047_postcheck。047 の関数の本体の MD5・所有者・実行権限 = running)' "$($T -f supabase/checks/047_postcheck.sql)" 't|t|t|t|t|t|f|f|f|t|t|0|running'
 check '再実行は「すでに適用」で中断し、何も変更しない' "$($P -f supabase/migrations/047_schedule_share_dates.sql 2>&1 | err '047 はすでに適用されている')" '047 はすでに適用されている'
 check 'データ整合性: 既存の行・既存のリンクの予定の範囲・回答の件数が適用前と同じ' "$($T -f supabase/checks/047_integrity_snapshot.sql)" "$SNAP_BEFORE"
 check '既存のリンク(期間内のすべて)の予定が適用前と同じ' "$(evs $OLD_ALL)" "$EV_OLD_ALL"
@@ -100,9 +124,10 @@ check '連続しない日付: 保存した日付は選んだ3日だけ(重複は
   "$($T -c "select selected_dates = array[current_date + 8, current_date + 15, current_date + 22] and availability_dates = selected_dates and start_date = current_date + 8 and end_date = current_date + 22 and kinds = array['availability'] and event_ids is null and official_game_ids is null and tournament_ids is null and event_scope = 3 and notes_allowed from schedule_shares where title = '日曜日'")" 't'
 check '連続しない日付: 選んだ日の参加可能時間は保存できる' "$(as_anon "select save_shared_availability('$NC', '$PA1', ('[{\"date\":\"'||(current_date+15)||'\",\"hour_mask\":7}]')::jsonb)->>'status'")" 'ok'
 check '連続しない日付: 間の日(期間内・選んでいない)は out_of_scope で保存しない' "$(as_anon "select save_shared_availability('$NC', '$PA1', ('[{\"date\":\"'||(current_date+9)||'\",\"hour_mask\":7}]')::jsonb)->>'status'")" 'out_of_scope'
-check '連続しない日付: 選んだ日と選んでいない日を混ぜた保存は全体を拒否(何も保存しない)' "$(as_anon "select save_shared_availability('$NC', '$PA1', ('[{\"date\":\"'||(current_date+22)||'\",\"hour_mask\":1},{\"date\":\"'||(current_date+10)||'\",\"hour_mask\":1}]')::jsonb)->>'status'")|$($T -c "select count(*) from player_availability where player_id = '$PA1' and date in (current_date + 22, current_date + 10)")" 'out_of_scope|0'
+check '連続しない日付(旧バージョンの PWA のように選んでいない日を混ぜて送る): 選んだ日だけ保存し、選んでいない日は書き込まない(ignored = 1)' "$(as_anon "select (r->>'status') || ':' || (r->>'saved') || ':' || (r->>'ignored') from save_shared_availability('$NC', '$PA1', ('[{\"date\":\"'||(current_date+22)||'\",\"hour_mask\":1},{\"date\":\"'||(current_date+10)||'\",\"hour_mask\":1}]')::jsonb) r")|$($T -c "select string_agg((date - current_date)::text, ',' order by date) from player_availability where player_id = '$PA1' and date in (current_date + 22, current_date + 10)")" 'ok:1:1|22'
+check '連続しない日付: 選んでいない日の消去(hour_mask = null)も書き込まない' "$(as_anon "select (r->>'status') || ':' || (r->>'ignored') from save_shared_availability('$NC', '$PA1', ('[{\"date\":\"'||(current_date+22)||'\",\"hour_mask\":1},{\"date\":\"'||(current_date+9)||'\",\"hour_mask\":null}]')::jsonb) r")" 'ok:1'
 $T -c "insert into player_availability(team_id, player_id, date, hour_mask) values ('$A', '$PA1', current_date + 9, 5) on conflict (player_id, date) do update set hour_mask = 5" >/dev/null
-check '連続しない日付: 選んだ選手の参加可能時間は、選んだ日だけ返す(間の日の登録は返さない)' "$(as_anon "select string_agg((a->>'date')::date - current_date || '', ',') from jsonb_array_elements(get_shared_schedule('$NC', '$PA1')->'member'->'availability') a")" '15'
+check '連続しない日付: 選んだ選手の参加可能時間は、選んだ日だけ返す(間の日の登録は返さない)' "$(as_anon "select string_agg((a->>'date')::date - current_date || '', ',') from jsonb_array_elements(get_shared_schedule('$NC', '$PA1')->'member'->'availability') a")" '15,22'
 check '連続しない日付: 予定は返さない(参加可能時間だけのリンク)' "$(as_anon "select jsonb_array_length(get_shared_schedule('$NC')->'events')")" '0'
 check '連続しない日付: share に selected_dates・availability_dates が届く' "$(as_anon "select jsonb_array_length(get_shared_schedule('$NC')->'share'->'selected_dates') || ':' || jsonb_array_length(get_shared_schedule('$NC')->'share'->'availability_dates')")" '3:3'
 check '連続しない日付: 出欠は保存できない(forbidden)' "$(as_anon "select save_shared_attendance('$NC', '$S1', '$PA1', 'yes', 'x')->>'status'")" 'forbidden'
@@ -132,6 +157,14 @@ check '選んだ予定を選んでいない日(期間内)へ移動すると返�
 check '移動後は出欠を保存しない(out_of_scope)' "$(as_anon "select save_shared_attendance('$MX', '$S1', '$PA1', 'no', '$(key $S1)')->>'status'")" 'out_of_scope'
 $T -c "update practice_sessions set session_date = current_date + 1 where id = '$S1'" >/dev/null
 check '選んだ日へ戻すと再び返す' "$(evs $MX)" "practice:$S1"
+# 選んだ予定を、後から参加可能時間を聞く日(+8)へ移動した場合
+$T -c "update practice_sessions set session_date = current_date + 8 where id = '$S1'" >/dev/null
+check '選んだ予定を参加可能時間を聞く日へ移動: 予定を返さない(その日に出欠の回答を加えない)' "$(evs $MX)" ''
+check '移動後: その予定の出欠・メモは保存しない(out_of_scope)' "$(as_anon "select save_shared_attendance('$MX', '$S1', '$PA1', 'no', '$(key $S1)')->>'status'")|$(as_anon "select save_shared_attendance_note('$MX', '$S1', '$PA1', 'x')->>'status'")" 'out_of_scope|out_of_scope'
+check '移動後: 回答の種類・共有する日付・参加可能時間を聞く日は変わらない(範囲が広がらない)' "$($T -c "select kinds::text || selected_dates::text || availability_dates::text = (select kinds::text from schedule_shares where title = '混在') || array[current_date + 1, current_date + 8, current_date + 40]::text || array[current_date + 8, current_date + 40]::text from schedule_shares where title = '混在'")" 't'
+check '移動後: +8 の参加可能時間は従来どおり保存できる・予定の日(+1)の参加可能時間は保存しない' "$(as_anon "select save_shared_availability('$MX', '$PA1', ('[{\"date\":\"'||(current_date+8)||'\",\"hour_mask\":2}]')::jsonb)->>'status'")|$(as_anon "select save_shared_availability('$MX', '$PA1', ('[{\"date\":\"'||(current_date+1)||'\",\"hour_mask\":2}]')::jsonb)->>'status'")" 'ok|out_of_scope'
+$T -c "update practice_sessions set session_date = current_date + 1 where id = '$S1'" >/dev/null
+check '元の日へ戻すと再び返す' "$(evs $MX)" "practice:$S1"
 check 'リンクを開いてもチームのメンバーにはならない(team_members の件数が変わらない)' "$($T -c "select count(*) from team_members")" '2'
 
 # 公式戦・大会を選ぶ(+3)
@@ -158,6 +191,19 @@ check '直接の書き込み: authenticated は schedule_shares を更新でき�
 check 'DBの制約: availability_dates が selected_dates の外なら保存できない' "$($T -c "update schedule_shares set availability_dates = array[current_date + 9] where title = '日曜日'" 2>&1 | err 'schedule_shares_availability_dates_check')" 'schedule_shares_availability_dates_check'
 
 # ---------------------------------------------------------------------------------------------------------
+# 発行済みのリンクの一覧の日付(list_schedule_share_dates)
+# ---------------------------------------------------------------------------------------------------------
+check '一覧の日付: メンバーは 047 のリンクの ID と選んだ日付だけを取得できる(既存のリンクは含まない)' "$(as_user $UA "select count(*) || ':' || bool_and(selected_dates is not null) from list_schedule_share_dates('$A')")" "$($T -c "select count(*) from schedule_shares where team_id = '$A' and selected_dates is not null"):true"
+check '一覧の日付: 選んだ日付は保存した値と同じ(日曜日のリンク)' "$(as_user $UA "select d.selected_dates = array[current_date + 8, current_date + 15, current_date + 22] from list_schedule_share_dates('$A') d join (select id from list_schedule_shares('$A') where title = '日曜日') l using (id)")" 't'
+check '一覧の日付: 戻り値は ID と選んだ日付だけ(トークン・参加可能時間の日・予定を返さない)' "$($T -c "select pg_get_function_result('public.list_schedule_share_dates(uuid)'::regprocedure)")" 'TABLE(id uuid, selected_dates date[])'
+check '一覧の日付: 他チームのメンバーは取得できない(0件)' "$(as_user $UB "select count(*) from list_schedule_share_dates('$A')")" '0'
+check '一覧の日付: anon は実行できない' "$(as_anon "select count(*) from list_schedule_share_dates('$A')" | err 'permission denied')" 'permission denied'
+$P -f supabase/ops/043_disable_share_links.sql >/dev/null 2>&1
+check '一覧の日付: 共有リンク全体の緊急停止中(043 の手順)は何も返さない' "$(as_user $UA "select count(*) from list_schedule_share_dates('$A')")" '0'
+check '緊急停止中の適用後確認は stopped' "$($T -f supabase/checks/047_postcheck.sql | cut -d'|' -f13)" 'stopped'
+$P -f supabase/ops/043_enable_share_links.sql >/dev/null 2>&1
+
+# ---------------------------------------------------------------------------------------------------------
 # 無効化・期限切れ・緊急停止
 # ---------------------------------------------------------------------------------------------------------
 as_user $UA "select manage_schedule_share('$($T -c "select id from schedule_shares where title = '日曜日'")', 'revoke')" >/dev/null
@@ -182,18 +228,57 @@ check '自動削除の件数の関数が 047 の列の追加後も動く' "$($T 
 # ---------------------------------------------------------------------------------------------------------
 $T -c "delete from practice_sessions where id in ('$NEW1', '$NEW8')" >/dev/null   # 予定の追加の確認で足した練習を消す(既存のリンクの比較のため)
 ACTIVE047=$($T -c "select count(*) from schedule_shares where selected_dates is not null and revoked_at is null")
-check '切り戻し: 実行できる・確認SQLの期待値' "$($P -f supabase/rollbacks/047_schedule_share_dates_rollback.sql 2>&1 | grep -c ERROR)|$($T -c "$(sed -n '/^select$/,$p' supabase/rollbacks/047_schedule_share_dates_rollback.sql)")" '0|f|f|f'
+RB_CHECK() { $T -c "$(sed -n '/^-- 切り戻し後の確認/,$p' supabase/rollbacks/047_schedule_share_dates_rollback.sql)"; }
+# 043 の緊急停止中に切り戻す(緊急停止の状態を維持すること)
+$P -f supabase/ops/043_disable_share_links.sql >/dev/null 2>&1
+ACL_STOPPED=$(acl)
+check '切り戻し(043 の緊急停止中): 実行できる・確認SQLの期待値(stopped)' "$($P -f supabase/rollbacks/047_schedule_share_dates_rollback.sql 2>&1 | grep -c ERROR)|$(RB_CHECK)" '0|f|f|f|stopped'
+check '切り戻し: 043 の緊急停止の状態(実行権限)を維持する' "$(acl)" "$ACL_STOPPED"
+$P -f supabase/ops/043_enable_share_links.sql >/dev/null 2>&1
 check '切り戻し: 047 で発行した有効なリンク(切り戻しの前に '"$ACTIVE047"' 件)は無効になり、範囲が広がらない' "$(as_anon "select get_shared_schedule('$MX')->>'status'")" 'revoked'
 check '切り戻し: 置き換えた関数の定義が適用前と完全に同じ' "$(fnmd5)" "$FN_BEFORE"
 check '切り戻し: 実行権限が適用前と同じ' "$(acl)" "$ACL_BEFORE"
 check '切り戻し: 既存のリンクの予定が適用前と同じ' "$(evs $OLD_ALL)|$(evs $OLD_SEL)" "$EV_OLD_ALL|$EV_OLD_SEL"
-check '切り戻し後の適用前確認(再適用できる状態)' "$($T -f supabase/checks/047_precheck.sql)" 't|t|t|t|f|f|t'
+check '切り戻し後の適用前確認(再適用できる状態)' "$($T -f supabase/checks/047_precheck.sql)" 't|t|t|t|f|f|t|running'
 if [ "$MODE" = repaired ]; then
   check '切り戻し後も 041 の修復後確認の state は C(修復済み)' "$($T -f supabase/ops/repair_041/04_修復後確認.sql | cut -d'|' -f1 | cut -c1-2)" 'C:'
   check '切り戻し後の 041 の関数ハッシュ・権限確認(06)が 047 の適用前と同じ' "$($T -f supabase/ops/repair_041/06_関数ハッシュ・権限確認.sql)" "$H06_BEFORE"
 fi
-check '切り戻しの再実行(冪等)' "$($P -f supabase/rollbacks/047_schedule_share_dates_rollback.sql 2>&1 | grep -c ERROR)" '0'
+check '切り戻しの再実行: 未適用のため中断し、何も変更しない' "$($P -f supabase/rollbacks/047_schedule_share_dates_rollback.sql 2>&1 | err '047 は適用されていません')|$(fnmd5)|$(acl)|$(RB_CHECK)" "047 は適用されていません|$FN_BEFORE|$ACL_BEFORE|f|f|f|running"
 check '再適用できる' "$($P -f supabase/migrations/047_schedule_share_dates.sql 2>&1 | grep -c ERROR)|$($T -f supabase/checks/047_postcheck.sql | cut -d'|' -f1-6)" '0|t|t|t|t|t|t'
+
+# ---------------------------------------------------------------------------------------------------------
+# 切り戻しと共有リンクの発行の同時実行(他チーム B のユーザーで発行する)
+# ---------------------------------------------------------------------------------------------------------
+OUT=$(mktemp -d)
+issue_slow() { $T -c "begin; set local role authenticated; set local request.jwt.claims = '{\"sub\":\"$UB\"}';
+  select token from create_schedule_share_dates('$B', array[current_date + $1], array[current_date + $1], null, '$2', null); select pg_sleep($3); commit;" > $OUT/$2 2>&1; }
+# (1) 発行のトランザクションが長く続く(10秒)と、切り戻しはロックを待ち(5秒)、中断して何も変更しない
+issue_slow 30 race-long 10 &
+sleep 1
+check '同時実行(1): 発行が終わらないと切り戻しはロックの待ち時間で中断する' "$($P -f supabase/rollbacks/047_schedule_share_dates_rollback.sql 2>&1 | grep -c 'lock timeout')" '1'
+wait
+check '同時実行(1): 中断した切り戻しは何も変更しない(047 の状態のまま・発行したリンクは有効)' "$($T -f supabase/checks/047_postcheck.sql | cut -d'|' -f1-6,13)|$($T -c "select count(*) from schedule_shares where title = 'race-long' and selected_dates is not null and revoked_at is null")" 't|t|t|t|t|t|running|1'
+# (2) 実行中の発行(2秒)が終わるのを待ってから切り戻す。その発行のリンクも無効にする
+issue_slow 31 race-wait 2 &
+sleep 0.5
+check '同時実行(2): 実行中の発行の完了を待って切り戻す' "$($P -f supabase/rollbacks/047_schedule_share_dates_rollback.sql 2>&1 | grep -c ERROR)|$(RB_CHECK)" '0|f|f|f|running'
+wait
+check '同時実行(2): 待っていた発行は完了し、そのリンクも切り戻しで無効になっている(範囲の広がったリンクが残らない)' "$(grep -c '^[A-Za-z0-9_-]\{43\}$' $OUT/race-wait)|$($T -c "select count(*) from schedule_shares where title in ('race-wait', 'race-long') and revoked_at is null")" '1|0'
+$P -f supabase/migrations/047_schedule_share_dates.sql >/dev/null 2>&1
+# (3) 切り戻しのトランザクションの途中(ロックの取得後)に発行する: 発行はロックの解放を待ち、解放後はエラーになり、リンクは作られない
+sed 's/^notify pgrst, .reload schema.;$/select pg_sleep(3);\nnotify pgrst, '"'"'reload schema'"'"';/' supabase/rollbacks/047_schedule_share_dates_rollback.sql > $OUT/rollback_slow.sql
+( $P -f $OUT/rollback_slow.sql > $OUT/rb3 2>&1 ) &
+sleep 1
+issue_slow 32 race-during 0
+wait
+check '同時実行(3): 切り戻しは完了する' "$(grep -c ERROR $OUT/rb3)|$(RB_CHECK)" '0|f|f|f|running'
+check '同時実行(3): 切り戻しの途中に送った発行はエラーになり、リンクは作られない' "$(grep -c 'ERROR' $OUT/race-during)|$($T -c "select count(*) from schedule_shares where title = 'race-during'")" '1|0'
+check '同時実行の後: 有効なリンクのうち、047 の発行の関数で作られたものはない(すべて無効)' "$($T -c "select count(*) from schedule_shares where title like 'race-%' and revoked_at is null")" '0'
+rm -rf $OUT
+$P -f supabase/migrations/047_schedule_share_dates.sql >/dev/null 2>&1
+check '同時実行の確認の後も再適用できる' "$($T -f supabase/checks/047_postcheck.sql | cut -d'|' -f1-6,13)" 't|t|t|t|t|t|running'
+
 if [ "$WITH046" = with046 ]; then
   check '046 は 047 の適用・切り戻しの影響を受けない(046 の適用後確認の1列目)' "$($T -f supabase/checks/046_postcheck.sql | cut -d'|' -f1)" 't'
 fi

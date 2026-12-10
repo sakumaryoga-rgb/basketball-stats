@@ -146,7 +146,7 @@ DB から取得する方式に移すときは、この2つを差し替え(取得
 
 - 版数・URL・適用開始の日時・ページ先頭の案内文は `src/lib/legalRevised.js` で管理する。
 - これらのページは閲覧専用。現行の版数(`src/lib/legal.js`)、同意の判定・同意の記録には一切関係しない(開いても同意したことにはならない)。
-- 本文は `/terms`・`/privacy-policy` と同じであること、公開済みの版(main の版別ページ)を上書きしていないことを `tests/release/static_checks_release.mjs` で確認する
+- 本文は `/terms`・`/privacy-policy` と同じであること、公開済みの版(main の版別ページ)を上書きしていないことを `tests/release/v23.4.0/static_checks_release.mjs` で確認する
   (事前周知の時点の確認は `tests/announcements/static_checks_notice.mjs`)。版ごとの文書は上書きしない。文書を実質的に変える場合は新しい版数・新しいURLを作る。
 
 ### アップデートの日時が変わった(延期した)場合

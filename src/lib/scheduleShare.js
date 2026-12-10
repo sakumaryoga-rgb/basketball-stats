@@ -178,6 +178,23 @@ export function formatDateList(dates) {
     .join('・')
 }
 
+// 発行済みのリンクの一覧に表示する対象日(selectedDates = 047 で発行したリンクの選んだ日付。null = 047 の適用前のリンク)
+//   047 の適用前のリンク: 開始日〜終了日(従来どおり) / 1日: 12/13 / 連続する日: 12/13〜12/15 / 連続しない日: 12/13・12/20・12/27
+//   日付のまとまりが多い(4つ以上)ときは、最初の日と残りの日数: 12/13ほか8日間
+export const ISSUED_DATES_MAX_RUNS = 3
+export function formatIssuedDates({ selectedDates, startDate, endDate }) {
+  if (!Array.isArray(selectedDates) || selectedDates.length === 0) return `${shortDate(startDate)}〜${shortDate(endDate)}`
+  const sorted = [...new Set(selectedDates)].sort()
+  const runs = []
+  for (const d of sorted) {
+    const last = runs.at(-1)
+    if (last && addDays(last.end, 1) === d) last.end = d
+    else runs.push({ start: d, end: d })
+  }
+  if (runs.length > ISSUED_DATES_MAX_RUNS) return `${shortDate(sorted[0])}ほか${sorted.length - 1}日間`
+  return runs.map((r) => (r.start === r.end ? shortDate(r.start) : `${shortDate(r.start)}〜${shortDate(r.end)}`)).join('・')
+}
+
 function eventLine(e) {
   return e.kind === 'tournament' ? `大会${e.name ? ` ${e.name}` : ''}` : e.kind === 'official' ? `公式戦${e.opponent_name ? ` vs ${e.opponent_name}` : ''}` : '練習'
 }

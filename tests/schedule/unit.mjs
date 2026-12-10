@@ -153,6 +153,15 @@ check('自動メッセージ: メンバーの名前・回答状況は入れな�
 const C = await vite.ssrLoadModule('/src/lib/shareCalendar.js')
 check('カレンダー: 月の日付(日曜始まり・前後は空)・月の移動(年をまたぐ)', C.monthCells('2026-12-01').filter(Boolean).length === 31 && C.monthCells('2026-12-01').indexOf('2026-12-01') === 2 && C.monthCells('2026-12-01').length % 7 === 0 && C.shiftMonth('2026-12-01', 1) === '2027-01-01' && C.shiftMonth('2027-01-01', -1) === '2026-12-01' && C.monthStartOf('2026-12-27') === '2026-12-01')
 
+// 発行済みのリンクの一覧の対象日(047 の選んだ日付。047 の適用前のリンクは開始日〜終了日)
+check('一覧の対象日: 047 の適用前のリンク(選んだ日付なし)は従来どおり 開始日〜終了日', H.formatIssuedDates({ selectedDates: null, startDate: '2026-12-13', endDate: '2026-12-19' }) === '12/13〜12/19')
+check('一覧の対象日: 1日 = 12/13', H.formatIssuedDates({ selectedDates: ['2026-12-13'], startDate: '2026-12-13', endDate: '2026-12-13' }) === '12/13')
+check('一覧の対象日: 連続する日 = 12/13〜12/15', H.formatIssuedDates({ selectedDates: ['2026-12-15', '2026-12-13', '2026-12-14'], startDate: '2026-12-13', endDate: '2026-12-15' }) === '12/13〜12/15')
+check('一覧の対象日: 連続しない日 = 12/13・12/20・12/27', H.formatIssuedDates({ selectedDates: ['2026-12-13', '2026-12-20', '2026-12-27'], startDate: '2026-12-13', endDate: '2026-12-27' }) === '12/13・12/20・12/27')
+check('一覧の対象日: 連続する日と連続しない日の混在 = 12/13〜12/15・12/20', H.formatIssuedDates({ selectedDates: ['2026-12-13', '2026-12-14', '2026-12-15', '2026-12-20'], startDate: '2026-12-13', endDate: '2026-12-20' }) === '12/13〜12/15・12/20')
+check('一覧の対象日: 多数(まとまりが4つ以上) = 12/13ほか8日間', H.formatIssuedDates({ selectedDates: ['2026-12-13', '2026-12-15', '2026-12-17', '2026-12-19', '2026-12-21', '2026-12-23', '2026-12-25', '2026-12-27', '2026-12-29'], startDate: '2026-12-13', endDate: '2026-12-29' }) === '12/13ほか8日間')
+check('一覧の対象日: 月・年をまたぐ連続 = 12/31〜1/2', H.formatIssuedDates({ selectedDates: ['2026-12-31', '2027-01-01', '2027-01-02'], startDate: '2026-12-31', endDate: '2027-01-02' }) === '12/31〜1/2')
+
 await vite.close()
 console.log(results.join('\n'))
 console.log(`TOTAL ${results.length} / FAIL ${results.filter((r) => r.startsWith('FAIL')).length}`)

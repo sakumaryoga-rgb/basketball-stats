@@ -7,6 +7,14 @@ update public.announcement_like_settings
        required_privacy_version = 'YYYY-MM-DD-N',      -- ← PRIVACY_VERSION に置き換える
        updated_at = now()
  where singleton;
+-- 置き換え忘れ(YYYY のまま)の場合は中断し、何も変更しない
+do $$
+begin
+  if (select required_terms_version like 'YYYY%' or required_privacy_version like 'YYYY%' from public.announcement_like_settings where singleton) then
+    raise exception '版が YYYY-MM-DD のままです。TERMS_VERSION・PRIVACY_VERSION の値に置き換えてください(何も変更していません)';
+  end if;
+end;
+$$;
 commit;
 
 select required_terms_version, required_privacy_version, writes_enabled, max_calls_per_window from public.announcement_like_settings;

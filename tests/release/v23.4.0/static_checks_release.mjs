@@ -1,5 +1,8 @@
 // 正式リリース(feature/practice-schedule → main、v23.4.0 候補)の静的な確認。
-//   実行: node tests/release/static_checks_release.mjs [main の参照(既定: origin/main)]
+//   実行: node tests/release/v23.4.0/static_checks_release.mjs [main の参照(既定: origin/main)]
+//   v23.4.0(リリース済み。main 51363ff)のリリース前の確認。比較の対象は v23.4.0 の前の main(v23.3.3 = 06365c7)。
+//   v23.4.0 より後のブランチでは前提(main が v23.3.3・Migration は 046 まで・規約の本文が main と同じ等)が成り立たないため、
+//   package.json の version が 23.4.0 でないときは「対象外」と表示して終了する。v23.4.1 の確認は tests/release/static_checks_23_4_1.mjs
 //   事前周知(v23.3.3)用の確認は tests/announcements/static_checks_notice.mjs(main と b7cf3f9 の差分の確認。このブランチでは使わない)。
 //
 //   確認すること: Migration 036〜045 の不変性(本番適用済みの内容)/ Migration 046 は存在するが、いいねは既定で無効 /
@@ -10,13 +13,17 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..')
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../..')
 const MAIN = process.argv[2] ?? 'origin/main'
 const git = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8' })
 // git grep は一致がないと終了コード 1 になるため、その場合は空文字を返す
 const grep = (...a) => { try { return git('grep', ...a) } catch (e) { if (e.status === 1) return ''; throw e } }
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8')
 const exists = (p) => fs.existsSync(path.join(ROOT, p))
+if (JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version !== '23.4.0') {
+  console.log('対象外: v23.4.0 のリリース前の確認(リリース済み)。v23.4.1 の確認は node tests/release/static_checks_23_4_1.mjs')
+  process.exit(0)
+}
 const results = []
 const check = (l, ok, d) => results.push(`${ok ? 'PASS' : 'FAIL'} | ${l}${ok ? '' : ` | ${JSON.stringify(d)?.slice(0, 500)}`}`)
 const sha256 = (p) => createHash('sha256').update(fs.readFileSync(path.join(ROOT, p))).digest('hex')

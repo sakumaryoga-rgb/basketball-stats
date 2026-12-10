@@ -1,33 +1,94 @@
 -- 047 の切り戻し(047 の適用前の状態に戻す)
 --
--- 1. 047 で発行したリンク(selected_dates あり)を無効にする。列を消すと、それらのリンクは開始日〜終了日のすべての日・
---    (予定を選ばなかったリンクでは)期間内のすべての予定が対象になり、公開範囲が広がるため、先に無効にする(行は残す。
---    30日後に既存の自動削除で消える)
--- 2. 置き換えた3つの関数を、041 の修復・043・039 の定義に戻す(同じシグネチャ。実行権限はそのまま)
--- 3. 発行の関数 create_schedule_share_dates と2つの列を削除する
--- 全体を1つのトランザクションで実行する。何度実行しても同じ結果になる(047 が適用されていない場合は何もしない)。
+-- 全体を1つのトランザクションで実行する。途中で失敗・中断した場合は、トランザクション全体が取り消され、何も変更されない。
+--
+-- 0. 状態の確認: 047 がすべて適用された状態(2つの列・発行の関数・置き換えた3関数の本体が 047 の定義)であることを確かめる。
+--    047 が未適用・一部だけ残っている・関数が想定と違う場合は、例外で中断する(何も変更しない。NOTICE だけ出して続けることはしない)。
+-- 1. テーブルのロック: schedule_shares を ACCESS EXCLUSIVE でロックする(このトランザクションで最初に取るロック。ほかのテーブルはロックしない)。
+--    ・実行中の共有リンクの操作(発行・閲覧・回答・無効化)が終わるのを待ってから進む(lock_timeout 5秒。取れなければ中断し、何も変更しない)
+--    ・ロックの取得後は、コミットまで新しいリンクの発行(行の追加)・閲覧・回答はロックの解放を待つ。
+--      解放後、待っていた 047 の発行は、関数・列が消えているためエラーになる(リンクは作られない)
+-- 2. 新規発行の停止: create_schedule_share_dates の実行権限を外す(コミット後に新しく始まる呼び出しも止める)
+-- 3. 047 で発行したリンク(selected_dates あり)をすべて無効にする。列を消すと、それらのリンクは開始日〜終了日のすべての日・
+--    (予定を選ばなかったリンクでは)期間内のすべての予定が対象になり、公開範囲が広がるため、列を消す前に無効にする
+--    (行は残す。30日後に既存の自動削除で消える)。無効になっていないリンクが1件でも残っていれば中断する
+-- 4. 発行の関数 create_schedule_share_dates・一覧の日付の関数 list_schedule_share_dates を削除し、置き換えた3つの関数を 041 の修復・043・039 の定義に戻す
+--    (同じシグネチャの create or replace のため、実行権限 = 043 の緊急停止の状態はそのまま)
+-- 5. 2つの列を削除する
+-- 6. 戻した3関数の本体の MD5 が 047 の適用前と一致し、実行権限が切り戻しの前と同じであることを確かめる(違えば中断)
+--
+-- 何度実行しても安全: 2回目以降(047 が未適用)は 0. で中断し、何も変更しない。
 
 begin;
 
 set local lock_timeout = '5s';
 
+-- 0. 状態の確認(何も変更しない)
 do $$
+declare
+  v_cols integer;
+  v_bad text;
 begin
-  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'selected_dates') then
-    raise notice '047 は適用されていません(何もしません)';
+  select count(*) into v_cols from information_schema.columns
+   where table_schema = 'public' and table_name = 'schedule_shares' and column_name in ('selected_dates', 'availability_dates');
+  if v_cols = 0 and to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is null
+     and to_regprocedure('public.list_schedule_share_dates(uuid)') is null then
+    raise exception '047 は適用されていません。切り戻しは不要です(何も変更していません)';
+  end if;
+  if v_cols <> 2 or to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is null
+     or to_regprocedure('public.list_schedule_share_dates(uuid)') is null then
+    raise exception '047 の一部だけが残っている想定外の状態です(列 % 個)。何も変更していません。supabase/checks/047_postcheck.sql で状態を確かめてください', v_cols;
+  end if;
+  select string_agg(split_part(f.sig, '(', 1), ',') into v_bad
+    from (values
+    ('app_private.schedule_share_events(public.schedule_shares)', '98d09db3f067f57f235dfc77d1842c64'),
+    ('public.get_shared_schedule(text, uuid)', '2e5a7508b0d4affe5836ce37764720f7'),
+    ('public.save_shared_availability(text, uuid, jsonb)', 'e460af0a6ae57c03476c3e0515029362')
+  ) as f(sig, md5)
+    left join pg_proc p on p.oid = to_regprocedure(f.sig)
+   where md5(p.prosrc) is distinct from f.md5 or pg_get_userbyid(p.proowner) is distinct from 'postgres';
+  if v_bad is not null then
+    raise exception '置き換えた関数(%)が 047 の定義と異なります。何も変更していません', v_bad;
   end if;
 end;
 $$;
 
+-- 切り戻しの前の実行権限(6. で比べる。このトランザクションの中だけの一時テーブル)
+create temporary table rollback_047_acl on commit drop as
+  select f.sig, case when exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e where e.grantee = 0 and e.privilege_type = 'EXECUTE') then '1' else '0' end
+           || case when has_function_privilege('anon', p.oid, 'execute') then '1' else '0' end
+           || case when has_function_privilege('authenticated', p.oid, 'execute') then '1' else '0' end
+           || case when has_function_privilege('service_role', p.oid, 'execute') then '1' else '0' end as acl
+    from (values
+    ('app_private.schedule_share_events(public.schedule_shares)', 'af13e382776dabb0ef1f76a2f4f23820'),
+    ('public.get_shared_schedule(text, uuid)', 'c956c6ed3a569192d6749dca9b0d13f2'),
+    ('public.save_shared_availability(text, uuid, jsonb)', 'c4c8f2abb24ddfd090ecd7ea1a9dd1b1')
+  ) as f(sig, md5)
+    join pg_proc p on p.oid = to_regprocedure(f.sig);
+
+-- 1. テーブルのロック(実行中の共有リンクの操作が終わるまで待つ。新しい発行・閲覧・回答はコミットまで待たせる)
+lock table public.schedule_shares in access exclusive mode;
+
+-- 2. 新規発行の停止
+revoke execute on function public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date) from public, anon, authenticated, service_role;
+
+-- 3. 047 で発行したリンクをすべて無効にし、残っていないことを確かめる
+update public.schedule_shares set revoked_at = now() where selected_dates is not null and revoked_at is null;
+
 do $$
+declare
+  v_left integer;
 begin
-  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name = 'selected_dates') then
-    execute 'update public.schedule_shares set revoked_at = now() where selected_dates is not null and revoked_at is null';
+  select count(*) into v_left from public.schedule_shares where selected_dates is not null and revoked_at is null;
+  if v_left > 0 then
+    raise exception '047 で発行した有効なリンクが % 件残っています。何も変更していません', v_left;
   end if;
 end;
 $$;
 
-drop function if exists public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date);
+-- 4. 発行の関数・一覧の日付の関数の削除と、置き換えた3関数の復元
+drop function public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date);
+drop function public.list_schedule_share_dates(uuid);
 
 create or replace function app_private.schedule_share_events(p_share public.schedule_shares)
 returns table (kind text, id uuid, event_date date, start_time time, end_time time, location text, opponent_name text, schedule_key text)
@@ -207,15 +268,72 @@ begin
 end;
 $$;
 
-alter table public.schedule_shares drop column if exists availability_dates;
-alter table public.schedule_shares drop column if exists selected_dates;
+
+-- 5. 列の削除
+alter table public.schedule_shares drop column availability_dates;
+alter table public.schedule_shares drop column selected_dates;
+
+-- 6. 復元の確認(違えば中断し、何も変更しない)
+do $$
+declare
+  v_bad text;
+begin
+  select string_agg(split_part(f.sig, '(', 1), ',') into v_bad
+    from (values
+    ('app_private.schedule_share_events(public.schedule_shares)', 'af13e382776dabb0ef1f76a2f4f23820'),
+    ('public.get_shared_schedule(text, uuid)', 'c956c6ed3a569192d6749dca9b0d13f2'),
+    ('public.save_shared_availability(text, uuid, jsonb)', 'c4c8f2abb24ddfd090ecd7ea1a9dd1b1')
+  ) as f(sig, md5)
+    left join pg_proc p on p.oid = to_regprocedure(f.sig)
+    left join rollback_047_acl a on a.sig = f.sig
+   where md5(p.prosrc) is distinct from f.md5 or pg_get_userbyid(p.proowner) is distinct from 'postgres'
+      or a.acl is distinct from (case when exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e where e.grantee = 0 and e.privilege_type = 'EXECUTE') then '1' else '0' end
+           || case when has_function_privilege('anon', p.oid, 'execute') then '1' else '0' end
+           || case when has_function_privilege('authenticated', p.oid, 'execute') then '1' else '0' end
+           || case when has_function_privilege('service_role', p.oid, 'execute') then '1' else '0' end);
+  if v_bad is not null then
+    raise exception '復元した関数(%)の本体・所有者・実行権限が 047 の適用前と一致しません。何も変更していません', v_bad;
+  end if;
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name in ('selected_dates', 'availability_dates'))
+     or to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is not null
+     or to_regprocedure('public.list_schedule_share_dates(uuid)') is not null then
+    raise exception '047 の列・関数が残っています。何も変更していません';
+  end if;
+end;
+$$;
 
 notify pgrst, 'reload schema';
 
 commit;
 
--- 期待値(1行): f|f|f
+-- 切り戻し後の確認(読み取りのみ)。期待値(1行): f|f|f|running(043 の緊急停止中だった場合は f|f|f|stopped)
+-- 4列目は supabase/checks/047_precheck.sql の fn_defs と同じ(047 の適用前の定義・実行権限に戻ったこと)
+with fn(sig, md5, acl_running, acl_stopped) as (values
+        ('app_private.schedule_share_events(public.schedule_shares)', 'af13e382776dabb0ef1f76a2f4f23820', '0000', '0000'),
+        ('public.get_shared_schedule(text, uuid)', 'c956c6ed3a569192d6749dca9b0d13f2', '0110', '0000'),
+        ('public.save_shared_availability(text, uuid, jsonb)', 'c4c8f2abb24ddfd090ecd7ea1a9dd1b1', '0110', '0000'),
+        ('public.create_schedule_share(uuid, text[], date, date, uuid[], text, date)', '0805d438c18c0784663e897f99533838', '0010', '0000'),
+        ('public.list_schedule_shares(uuid)', '9b62e2046a58e338f2c7ef2b08a6ad3c', '0010', '0000')
+), cur as (
+  select f.*, md5(p.prosrc) as cur_md5, pg_get_userbyid(p.proowner) as owner,
+         p.prosecdef and coalesce(p.proconfig @> array['search_path=""'], false) as definer,
+         case when exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) e where e.grantee = 0 and e.privilege_type = 'EXECUTE') then '1' else '0' end
+         || case when has_function_privilege('anon', p.oid, 'execute') then '1' else '0' end
+         || case when has_function_privilege('authenticated', p.oid, 'execute') then '1' else '0' end
+         || case when has_function_privilege('service_role', p.oid, 'execute') then '1' else '0' end as acl
+    from fn f left join pg_proc p on p.oid = to_regprocedure(f.sig)
+), defs as (
+  select case
+           when exists (select 1 from cur where cur_md5 is distinct from md5 or owner is distinct from 'postgres' or not coalesce(definer, false))
+             then 'mismatch:' || (select string_agg(split_part(sig, '(', 1), ',' order by sig) from cur where cur_md5 is distinct from md5 or owner is distinct from 'postgres' or not coalesce(definer, false))
+           when (select bool_and(acl = acl_running) from cur) then 'running'
+           when (select bool_and(acl = acl_stopped) from cur) then 'stopped'
+           else 'acl_mismatch:' || (select string_agg(split_part(sig, '(', 1) || '=' || acl, ',' order by sig) from cur where acl not in (acl_running, acl_stopped))
+         end as fn_defs
+)
 select
   exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'schedule_shares' and column_name in ('selected_dates', 'availability_dates')) as columns_left,
-  to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is not null as function_left,
-  position('selected_dates' in pg_get_functiondef('app_private.schedule_share_events(public.schedule_shares)'::regprocedure)) > 0 as events_has_047;
+  to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is not null
+    or to_regprocedure('public.list_schedule_share_dates(uuid)') is not null as function_left,
+  position('selected_dates' in pg_get_functiondef('app_private.schedule_share_events(public.schedule_shares)'::regprocedure)) > 0 as events_has_047,
+  (select fn_defs from defs) as fn_defs;
