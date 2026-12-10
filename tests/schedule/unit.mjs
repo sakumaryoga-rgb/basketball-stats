@@ -178,16 +178,17 @@ check('一覧の対象日: 月・年をまたぐ連続 = 12/31〜1/2', H.formatI
   check('期間ボタン: 選べる最後の日より後は含めない', H.presetDates('nextMonth', T, '2027-01-10').at(-1) === '2027-01-10')
 }
 
-// --- 共有リンクの参加可能時間の表示形式(週ごとにカレンダー / 日付ごとのブロック) ---
+// --- 共有リンクの回答画面の表示形式(TYPE: ブロック形式 / カレンダー形式。日数・連続性による自動の切り替えはしない) ---
 {
   const L = H.availabilityLayout
   const j = (x) => JSON.stringify(x)
-  check('表示形式: 単独の日付はブロック', j(L(['2026-12-15'])) === j({ calendarWeeks: [], blockDates: ['2026-12-15'] }))
-  check('表示形式: 同じ週の連続しない日付はブロック', j(L(['2026-12-14', '2026-12-16', '2026-12-18'])) === j({ calendarWeeks: [], blockDates: ['2026-12-14', '2026-12-16', '2026-12-18'] }))
-  check('表示形式: 同じ週に連続した日(2日)があれば、その週はカレンダー(同じ週の連続しない日もカレンダーの中)', j(L(['2026-12-14', '2026-12-15', '2026-12-18'])) === j({ calendarWeeks: ['2026-12-13'], blockDates: [] }))
-  check('表示形式: 週をまたぐ連続(土曜・日曜)は別の週のため、それぞれ単独のブロック', j(L(['2026-12-19', '2026-12-20'])) === j({ calendarWeeks: [], blockDates: ['2026-12-19', '2026-12-20'] }))
-  check('表示形式: 週ごとに判定(カレンダーの週とブロックの週の混在)', j(L(['2026-12-14', '2026-12-21', '2026-12-22', '2026-12-30'])) === j({ calendarWeeks: ['2026-12-20'], blockDates: ['2026-12-14', '2026-12-30'] }))
-  check('表示形式: 047 の前の期間のリンク(期間のすべての日)は、連続した週がカレンダー', j(L(H.datesInRange('2026-12-19', '2026-12-26'))) === j({ calendarWeeks: ['2026-12-20'], blockDates: ['2026-12-19'] }))
+  check('TYPE の既定はブロック形式・選択肢はブロック形式とカレンダー形式(案内文つき)', H.DEFAULT_DISPLAY_TYPE === 'block' && j(H.DISPLAY_TYPES.map((t) => [t.key, t.hint])) === j([['block', '短期間や単発の予定におすすめ'], ['calendar', '長期間のスケジュール調整におすすめ']]))
+  const cases = { single: ['2026-12-15'], consecutive: ['2026-12-14', '2026-12-15', '2026-12-16'], nonConsecutive: ['2026-12-14', '2026-12-16', '2026-12-18'], months: ['2026-12-30', '2026-12-31', '2027-01-01', '2027-02-03'] }
+  check('ブロック形式: 単一日・連続日・非連続日・複数月のどれも、すべて日付ごとのブロック(カレンダーにしない)', Object.values(cases).every((ds) => j(L(ds, 'block')) === j({ calendarWeeks: [], blockDates: ds })))
+  check('カレンダー形式: 単一日・連続日・非連続日も、日付を含む週のカレンダー(ブロックにしない)', j(L(cases.single, 'calendar')) === j({ calendarWeeks: ['2026-12-13'], blockDates: [] }) && j(L(cases.consecutive, 'calendar')) === j({ calendarWeeks: ['2026-12-13'], blockDates: [] }) && j(L(cases.nonConsecutive, 'calendar')) === j({ calendarWeeks: ['2026-12-13'], blockDates: [] }))
+  check('カレンダー形式: 複数月・年をまたぐ日付は、日付を含む週ごと(日付のない週は出さない)', j(L(cases.months, 'calendar')) === j({ calendarWeeks: ['2026-12-27', '2027-01-31'], blockDates: [] }))
+  check('表示形式のないリンク(048 の前に発行・null)は、従来どおりカレンダー形式', j(L(cases.nonConsecutive, null)) === j(L(cases.nonConsecutive, 'calendar')) && j(L(H.datesInRange('2026-12-19', '2026-12-26'), undefined)) === j({ calendarWeeks: ['2026-12-13', '2026-12-20'], blockDates: [] }))
+  check('表示形式は日付を増やしも減らしもしない(入力できる日は同じ)', j([...L(cases.months, 'block').blockDates].sort()) === j(cases.months))
 }
 
 // --- 日付ごとの回答の値(既存の参加可能時間の保存形式と同じ1時間枠のビット) ---
@@ -196,9 +197,14 @@ check('一覧の対象日: 月・年をまたぐ連続 = 12/31〜1/2', H.formatI
   check('午前のみOK = 0:00〜12:00(0〜11時の12枠)・午後のみOK = 12:00〜22:00(12〜21時の10枠)。重ならず、すき間もない', S.MORNING_MASK === bits(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) && S.AFTERNOON_MASK === bits(12, 13, 14, 15, 16, 17, 18, 19, 20, 21) && (S.MORNING_MASK & S.AFTERNOON_MASK) === 0 && S.maskRanges(S.MORNING_MASK | S.AFTERNOON_MASK).length === 1)
   check('午前・午後の表示: 0:00〜12:00 / 12:00〜22:00', S.maskRanges(S.MORNING_MASK).map(S.formatHourRange).join() === '0:00〜12:00' && S.maskRanges(S.AFTERNOON_MASK).map(S.formatHourRange).join() === '12:00〜22:00')
   const v = Object.fromEntries(A.DAY_ANSWERS.filter((a) => 'mask' in a).map((a) => [a.key, a.mask]))
-  check('回答の値: 終日OK = 全ビット / 終日NG = 0 / 未定 = null(未入力。保存する値を作らない)', v.allDay === S.FULL_MASK && v.unavailable === 0 && v.undecided === null)
-  check('選択中の回答: 値から判定(未回答と未定は同じ null で、この画面で未定を選んだときだけ未定)', A.dayAnswerOf(S.MORNING_MASK) === 'morning' && A.dayAnswerOf(S.AFTERNOON_MASK) === 'afternoon' && A.dayAnswerOf(S.FULL_MASK) === 'allDay' && A.dayAnswerOf(0) === 'unavailable' && A.dayAnswerOf(null) === null && A.dayAnswerOf(null, true) === 'undecided' && A.dayAnswerOf(bits(18, 19)) === 'detail')
-  check('終日NG(0)と未回答・未定(null)は区別する(チーム全体の集計: 終日NG = unavailable / null = unset)', (() => { const r = S.playersOnDay([{ id: 'a' }, { id: 'b' }, { id: 'c' }], new Map([['a', 0], ['c', S.AFTERNOON_MASK]])); return r.unavailable[0]?.id === 'a' && r.unset[0]?.id === 'b' && r.available[0]?.id === 'c' })())
+  check('回答の値: 終日OK = 全ビット / 終日NG = 0 / 未定 = UNDECIDED(未回答の null・終日NG の 0 と別の値)', v.allDay === S.FULL_MASK && v.unavailable === 0 && v.undecided === S.UNDECIDED && v.undecided !== null && v.undecided !== 0)
+  check('選択中の回答: 値から判定(未定 = UNDECIDED / 未回答 = null)', A.dayAnswerOf(S.MORNING_MASK) === 'morning' && A.dayAnswerOf(S.AFTERNOON_MASK) === 'afternoon' && A.dayAnswerOf(S.FULL_MASK) === 'allDay' && A.dayAnswerOf(0) === 'unavailable' && A.dayAnswerOf(null) === null && A.dayAnswerOf(S.UNDECIDED) === 'undecided' && A.dayAnswerOf(bits(18, 19)) === 'detail')
+  const r = S.playersOnDay([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }], new Map([['a', 0], ['c', S.AFTERNOON_MASK], ['d', S.UNDECIDED]]))
+  check('チーム全体の集計: 参加可能・未定・参加不可・未回答を区別する(未定は参加可能にも参加不可にも数えない)', r.available.map((p) => p.id).join() === 'c' && r.undecided.map((p) => p.id).join() === 'd' && r.unavailable.map((p) => p.id).join() === 'a' && r.unset.map((p) => p.id).join() === 'b')
+  const counts = S.hourCounts(new Map([['c', S.AFTERNOON_MASK], ['d', S.UNDECIDED], ['a', 0]]), ['a', 'c', 'd'])
+  check('未定は参加可能人数・時間帯の集計に含めない(時間帯ごとの人数・同じ時間に集まれる最大人数)', counts[12] === 1 && counts[0] === 0 && S.maxConcurrent(counts).max === 1)
+  check('未定は予定に参加できる人にも数えない', S.availableForEvent([{ id: 'd' }, { id: 'c' }], new Map([['d', S.UNDECIDED], ['c', S.FULL_MASK]]), { start_time: null, end_time: null }).map((p) => p.id).join() === 'c')
+  check('未定の日の入力: ブロックをタップすると時間帯の入力(未定は外れる)・終日ボタンは終日OKから・状態は undecided', S.toggleBlock(S.UNDECIDED, 9) === bits(18, 19) && S.cycleAllDay(S.UNDECIDED) === S.FULL_MASK && S.dayStatus(S.UNDECIDED) === 'undecided' && S.blockState(S.UNDECIDED, 9) === 'none' && S.setBlock(S.UNDECIDED, 0, false) === null)
 }
 
 await vite.close()

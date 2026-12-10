@@ -65,6 +65,35 @@
   ロックの取得後に送られた発行は、ロックの解放を待ってからエラーになり、リンクは作られない(ローカルで同時実行を確認済み)。
   アプリを v23.4.0 に戻してから切り戻す(v23.4.1 のまま切り戻すと発行できない)。
 
+## 1b. 048(参加可能時間の「未定」・共有リンクの表示形式 TYPE)※未適用・運営者のレビュー待ち
+
+v23.4.1 の Preview 追加修正。036〜047 と 041 の修復 SQL は変更しない。047 の適用後に適用する。
+
+| 手順 | ファイル | 期待値 |
+| --- | --- | --- |
+| 1b-1 適用前確認 | `supabase/checks/048_precheck.sql` | `t|f|f|f|f|running`(043 の緊急停止中・047 の発行停止中は最後が `stopped`) |
+| 1b-2 データ整合性(適用前) | `supabase/checks/048_integrity_snapshot.sql`(1つ目のクエリ) | 結果を控える(件数とハッシュだけ) |
+| 1b-3 適用 | `supabase/migrations/048_availability_undecided.sql` | エラーなし(1つのトランザクション。前提が違えば何も変更せずに中断) |
+| 1b-4 適用後確認 | `supabase/checks/048_postcheck.sql` | `t|t|t|t|t|t|t|t|running` |
+| 1b-5 データ整合性(適用後) | `supabase/checks/048_integrity_snapshot.sql` | 1b-2 と同じ(既存の行の件数・内容は変えない) |
+
+- 変更内容:
+  - `player_availability.undecided boolean not null default false` と CHECK(未定のとき hour_mask は null)。
+    既存の行は false のまま(null を未定に変換しない)。未定を 0 では保存しない。
+  - トリガー: hour_mask が null 以外で保存されると undecided を false にする。v23.4.0 のアプリが時間帯を保存すると未定は外れる。
+  - `schedule_shares.display_type`(null / 'block' / 'calendar')。null は 048 の前のリンクで、従来どおりカレンダーで表示する。
+  - `get_shared_schedule`・`save_shared_availability` を置き換える(シグネチャ・権限は同じ)。
+    未定は `member.undecided_dates` として別に返すため、旧アプリは未回答として扱い、参加可能・参加不可には数えない。
+    保存は任意のキー `undecided` を受け付ける。047 の selected_dates・availability_dates の範囲の確認はそのまま。
+  - 発行の関数 `create_schedule_share_typed`: `create_schedule_share_dates` を呼んでから表示形式を保存する。
+    実行権限は `_dates` が実行できるときだけ authenticated に付ける。関数の中でも確かめるため、047・043 の緊急停止で止まる。
+  - RLS・既存の関数の実行権限・1年の自動削除(日付で削除するため未定の行も消える)は変更しない。
+- 048 の適用前に v23.4.1 を本番へ出した場合: TYPE は選べず(カレンダー形式で発行)、未定は保存されない(未回答として保存)。
+  **048 の適用後に v23.4.1 を出す。**
+- 切り戻し: `supabase/rollbacks/048_availability_undecided_rollback.sql`(最後の確認は `f|f|f|f|t|t`)。
+  関数を 047 の定義へ戻し、未定の行は hour_mask = null(未回答)のまま列を削除する。参加不可(0)や参加可能には変えない。
+- テスト: `tests/db/test_availability_undecided_048.sh`(DB・RPC・権限・切り戻し)、`tests/schedule/share_blocks.mjs`・`v2341_app.mjs`・`share_old_pwa.mjs`(画面・旧アプリとの互換)。
+
 ## 2. 046(お知らせのいいね)
 
 | 手順 | ファイル | 期待値 |

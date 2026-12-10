@@ -12,7 +12,7 @@
 import { supabase } from '@/supabaseClient'
 import { shareClient } from '@/lib/shareClient'
 import { officialAsEvent, sessionAsEvent, tournamentAsEvent } from '@/lib/practiceSessions'
-import { FULL_MASK, addDays, normalizeNote, noteAllowed, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
+import { FULL_MASK, UNDECIDED, addDays, asMask, normalizeNote, noteAllowed, scheduleKey, todayStr, weekStartOf } from '@/lib/schedule'
 
 const DEMO_FORCE_KEY = 'scheduleDemoForced'
 const PRODUCTION_HOSTS = ['basketball-stats-mu.vercel.app']
@@ -100,6 +100,7 @@ export function isScheduleReady(backend) {
 // --- スケジュール共有リンク ---
 // トークンは画面のメモリ上にだけ持つ(URLの # 以降から読み、サーバーへは関数の引数(POSTの本文)としてだけ送る)
 let shareToken = null
+let shareUndecided = false // 共有リンクのサーバーが未定を保存できるか(get_shared_schedule の結果)
 
 export function setShareToken(token) {
   shareToken = token
@@ -114,6 +115,8 @@ export function fetchSharedSchedule(playerId = null) {
     const p = (async () => {
       const { data, error } = await shareClient().rpc('get_shared_schedule', { p_token: shareToken, p_player_id: playerId })
       if (error) throw error
+      // Migration 048 の適用後のサーバーは undecided_supported を返す(未定を保存できる)
+      if (data?.status === 'ok') shareUndecided = data.share?.undecided_supported === true
       return data
     })().finally(() => sharedInFlight.delete(key))
     sharedInFlight.set(key, p)
@@ -213,13 +216,42 @@ function demoSeedRow(event, playerId) {
 
 // --- 参加可能日時 ---
 
+// 未定(Migration 048 の player_availability.undecided)を保存できるか。
+//   048 の適用前のDB(本番の適用前・Preview)では、未定を保存しない(従来どおり: 未定は未回答として送り、もともと未回答の日は何も送らない)。
+//   未適用と判定した結果は5分だけ使い回す(アプリを開いたまま 048 が適用された場合も、開き直さずに未定を保存できるように)
+let undecidedProbe = null
+let undecidedProbeAt = 0
+export function undecidedAvailable(backend) {
+  if (backend === 'demo') return Promise.resolve(true)
+  if (backend === 'share') return Promise.resolve(shareUndecided)
+  if (backend !== 'supabase') return Promise.resolve(false)
+  if (undecidedProbe && undecidedProbe.result === false && Date.now() - undecidedProbeAt > PROBE_FALSE_TTL_MS) undecidedProbe = null
+  if (!undecidedProbe) {
+    undecidedProbeAt = Date.now()
+    const probe = supabase
+      .from('player_availability')
+      .select('undecided')
+      .limit(1)
+      .then(({ error }) => {
+        if (!error) return (probe.result = true)
+        if (!isMissingRelation(error)) undecidedProbe = null // 通信エラー等は、次に呼ばれたときに確かめ直す
+        return (probe.result = false)
+      })
+    undecidedProbe = probe
+  }
+  return undecidedProbe
+}
+
+
 // 戻り値: [{ player_id, date, hour_mask }]
 export async function fetchAvailability(backend, teamId, from, to, rosterIds) {
   if (backend === 'share') {
     // 共有リンクでは選んだメンバー1人分だけ
     if (rosterIds.length !== 1) return []
     const member = await sharedMember(rosterIds[0])
-    return member.availability.filter((r) => r.date >= from && r.date <= to).map((r) => ({ player_id: rosterIds[0], ...r }))
+    // 未定の日(048 の適用後だけ返る undecided_dates)は UNDECIDED として返す
+    const rows = [...member.availability, ...(member.undecided_dates ?? []).map((date) => ({ date, hour_mask: UNDECIDED }))]
+    return rows.filter((r) => r.date >= from && r.date <= to).map((r) => ({ player_id: rosterIds[0], ...r }))
   }
   if (backend === 'demo') {
     const stored = loadDemo(teamId).availability
@@ -233,18 +265,21 @@ export async function fetchAvailability(backend, teamId, from, to, rosterIds) {
     }
     return rows
   }
-  return fetchAllPages((rangeFrom, rangeTo) =>
-    supabase
+  // 048 の適用後は未定の行も取得する(hour_mask = null・undecided = true → UNDECIDED)
+  const withUndecided = await undecidedAvailable(backend)
+  const rows = await fetchAllPages((rangeFrom, rangeTo) => {
+    const q = supabase
       .from('player_availability')
-      .select('player_id, date, hour_mask')
+      .select(withUndecided ? 'player_id, date, hour_mask, undecided' : 'player_id, date, hour_mask')
       .eq('team_id', teamId)
       .gte('date', from)
       .lte('date', to)
-      .not('hour_mask', 'is', null)
+    return (withUndecided ? q.or('hour_mask.not.is.null,undecided.is.true') : q.not('hour_mask', 'is', null))
       .order('date')
       .order('player_id')
       .range(rangeFrom, rangeTo)
-  )
+  })
+  return rows.map(({ undecided, ...r }) => (undecided && r.hour_mask == null ? { ...r, hour_mask: UNDECIDED } : r))
 }
 
 // Supabase(PostgREST)は1回の取得件数に上限(既定1000行)があるため、上限に達したら続きを取得する。
@@ -261,15 +296,23 @@ async function fetchAllPages(makeQuery) {
   return rows
 }
 
-// changes: [{ player_id, date, hour_mask(null=未入力) }]。変更した日の分だけを1回で保存する
-export async function saveAvailability(backend, teamId, changes) {
+// changes: [{ player_id, date, hour_mask(null=未入力 / UNDECIDED=未定), base(変更前の保存済みの値。省略可) }]。変更した日の分だけを1回で保存する。
+//   048 の適用後: 未定は hour_mask = null・undecided = true、それ以外は undecided = false(未定から時間帯・未回答への変更で未定を外す)
+//   048 の適用前: 未定は未回答(null)として送る。もともと未回答の日の未定は何も送らない(保存する値を作らない)
+export async function saveAvailability(backend, teamId, input) {
+  const withUndecided = await undecidedAvailable(backend)
+  const changes = input
+    .filter((c) => withUndecided || c.hour_mask !== UNDECIDED || (c.base != null && c.base !== UNDECIDED))
+    .map(({ player_id, date, hour_mask }) =>
+      withUndecided ? { player_id, date, hour_mask: asMask(hour_mask), undecided: hour_mask === UNDECIDED } : { player_id, date, hour_mask: asMask(hour_mask) }
+    )
   if (changes.length === 0) return
   if (backend === 'share') {
     // 共有リンクは選手ごとに保存する(1回62日分まで)
     const byPlayer = new Map()
-    for (const c of changes) {
-      if (!byPlayer.has(c.player_id)) byPlayer.set(c.player_id, [])
-      byPlayer.get(c.player_id).push({ date: c.date, hour_mask: c.hour_mask })
+    for (const { player_id, ...c } of changes) {
+      if (!byPlayer.has(player_id)) byPlayer.set(player_id, [])
+      byPlayer.get(player_id).push(c)
     }
     for (const [playerId, list] of byPlayer) {
       for (let i = 0; i < list.length; i += 62) {
@@ -280,7 +323,7 @@ export async function saveAvailability(backend, teamId, changes) {
   }
   if (backend === 'demo') {
     const data = loadDemo(teamId)
-    for (const c of changes) data.availability[`${c.player_id}|${c.date}`] = c.hour_mask
+    for (const c of changes) data.availability[`${c.player_id}|${c.date}`] = c.undecided ? UNDECIDED : c.hour_mask
     saveDemo(teamId, data)
     return
   }

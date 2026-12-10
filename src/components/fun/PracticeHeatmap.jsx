@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, Flame } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Flame, Share2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { parseLocalDate, toDateStr } from '@/lib/dates'
 import { useAvailability } from '@/hooks/useAvailability'
@@ -24,26 +24,23 @@ function sundayOf(d) {
 // 各日付の人数バッジ:
 //   練習・公式戦がある日 = 表示しない(出欠の回答者・参加人数はカレンダーに出さない。練習の参加状況は練習(親)の画面で確認する)
 //   練習予定がない今日以降の日 = 参加可能日時から求めた「同じ時間帯に参加できる最大人数」(時間帯の違う人を足し合わせない)
+//     参加可能な人が1人以上いる日だけ表示する(参加不可(NG)・未定・未回答の人数はカレンダーに出さない。内訳は日付の詳細の画面で確認する)
 // availabilityBackend: 参加可能人数を表示するときのデータ取得先('supabase' | 'demo')。
 // 有料機能を利用できないチームでは null を渡し、人数は表示しない(カレンダー自体は無料)
 // sessions: 練習(親)の一覧(usePracticeSessions)。heldIds: 記録のあるスクリメージ・シューティングのID(useHeldSessions)
-export function PracticeHeatmap({ sessions, officialGames = [], tournaments = [], heldIds, teamId, roster = [], onDayClick, availabilityBackend = null }) {
+// onShare: スケジュールの共有(WEEK STREAK の左の共有ボタン)。共有できるチーム(プロ版の利用権限・共有リンクが使える)だけ渡す
+export function PracticeHeatmap({ sessions, officialGames = [], tournaments = [], heldIds, teamId, roster = [], onDayClick, availabilityBackend = null, onShare = null }) {
   // 表示中の月(0 = 今月、-1 = 先月、1 = 来月 ...)。練習の予定を立てるため未来の月にも進める
   const [monthOffset, setMonthOffset] = useState(0)
   const monthFirst = new Date(new Date().getFullYear(), new Date().getMonth() + monthOffset, 1)
   const monthFrom = toDateStr(monthFirst)
   const monthTo = toDateStr(new Date(monthFirst.getFullYear(), monthFirst.getMonth() + 1, 0))
   const { byDate: availabilityByDate } = useAvailability(availabilityBackend, teamId, monthFrom, monthTo, roster)
-  // 日付ごとの { max: 同じ時間帯に参加できる最大人数, entered: その日を入力済みの人数 }。
-  // max=0でも、入力済みの人がいれば「全員参加不可」(0人)、誰もいなければ「未入力」として区別する
+  // 日付ごとの { max: 同じ時間帯に参加できる最大人数 }(未定・終日NGは時間帯がないため数えない)
   const maxByDate = useMemo(() => {
     const ids = roster.map((p) => p.id)
-    const idSet = new Set(ids)
     const map = new Map()
-    for (const [date, masks] of availabilityByDate) {
-      const entered = [...masks.keys()].filter((id) => idSet.has(id)).length
-      map.set(date, { max: maxConcurrent(hourCounts(masks, ids)).max, entered })
-    }
+    for (const [date, masks] of availabilityByDate) map.set(date, { max: maxConcurrent(hourCounts(masks, ids)).max })
     return map
   }, [availabilityByDate, roster])
   const rosterSize = roster.length
@@ -120,7 +117,7 @@ export function PracticeHeatmap({ sessions, officialGames = [], tournaments = []
     >
       <div className="absolute inset-x-0 top-0 h-1 bg-primary" />
       <div className="flex items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <p className="font-heading text-[10px] tracking-[0.2em] opacity-70">
             {monthOffset === 0 ? 'THIS MONTH' : `${year}.${month + 1}`}
           </p>
@@ -130,10 +127,23 @@ export function PracticeHeatmap({ sessions, officialGames = [], tournaments = []
           </p>
           <p className="mt-1 text-[11px] opacity-80">通算 {total} 回の練習を記録</p>
         </div>
-        <div className="flex flex-col items-center rounded-xl bg-white/50 px-3 py-2 backdrop-blur-sm">
-          <Flame className={cn('size-5', weekStreak > 0 ? 'text-primary' : 'opacity-30')} />
-          <span className="font-heading text-2xl leading-none tabular-nums">{weekStreak}</span>
-          <span className="font-heading text-[9px] tracking-widest opacity-70">WEEK STREAK</span>
+        <div className="flex shrink-0 items-start gap-2">
+          {onShare && (
+            <button
+              type="button"
+              onClick={onShare}
+              aria-label="スケジュールを共有"
+              className="press flex size-11 items-center justify-center rounded-xl bg-white/50 backdrop-blur-sm hover:bg-white/70"
+              data-testid="practice-share"
+            >
+              <Share2 className="size-5" />
+            </button>
+          )}
+          <div className="flex flex-col items-center rounded-xl bg-white/50 px-3 py-2 backdrop-blur-sm">
+            <Flame className={cn('size-5', weekStreak > 0 ? 'text-primary' : 'opacity-30')} />
+            <span className="font-heading text-2xl leading-none tabular-nums">{weekStreak}</span>
+            <span className="font-heading text-[9px] tracking-widest opacity-70">WEEK STREAK</span>
+          </div>
         </div>
       </div>
 
@@ -176,14 +186,13 @@ export function PracticeHeatmap({ sessions, officialGames = [], tournaments = []
                 // 参加可能人数は日程を決めるための情報なので、練習予定のない今日以降の日付だけに表示する
                 const avail = !hasEvents && cell.key >= todayKey ? maxByDate.get(cell.key) : null
                 const max = avail?.max ?? 0
-                const allUnavailable = !!avail && avail.entered > 0 && max === 0
                 const ratio = rosterSize ? max / rosterSize : 0
                 return (
                   <button
                     type="button"
                     key={cell.key}
                     onClick={() => onDayClick?.(cell.key)}
-                    aria-label={`${cell.key} ${cell.practice ? `練習${cell.practice}回・` : ''}${cell.official ? `大会${cell.official}件・` : ''}${cell.planned ? `予定${cell.planned}件・` : ''}${avail ? (allUnavailable ? '入力した全員が参加不可' : `同じ時間帯に参加できる最大${max}人`) : '参加可能日時は未入力'}。タップで予定・参加状況を開く`}
+                    aria-label={`${cell.key} ${cell.practice ? `練習${cell.practice}回・` : ''}${cell.official ? `大会${cell.official}件・` : ''}${cell.planned ? `予定${cell.planned}件・` : ''}${max > 0 ? `同じ時間帯に参加できる最大${max}人` : '参加可能な人はまだいません'}。タップで予定・参加状況を開く`}
                     className={cn(
                       'press relative flex h-10 flex-col items-center justify-center rounded-md text-xs font-bold tabular-nums leading-none',
                       count > 0
@@ -211,12 +220,10 @@ export function PracticeHeatmap({ sessions, officialGames = [], tournaments = []
                   >
                     {cell.day}
                     {cell.official > 0 && <span className="mt-1 size-1.5 rounded-full bg-chart-3 ring-1 ring-black/10" />}
-                    {(max > 0 || allUnavailable) && (
+                    {max > 0 && (
                       <span
-                        className={cn(
-                          'absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 font-heading text-[9px] leading-none ring-1 ring-white/80',
-                          max > 0 ? 'bg-secondary text-secondary-foreground' : 'bg-white text-destructive'
-                        )}
+                        className="absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-secondary px-0.5 font-heading text-[9px] leading-none text-secondary-foreground ring-1 ring-white/80"
+                        data-testid="calendar-available-badge"
                       >
                         {max}
                       </span>

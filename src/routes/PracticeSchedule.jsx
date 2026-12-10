@@ -35,6 +35,8 @@ import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
 import { MemberSelectCard, PersonalScheduleDialogs, PersonalScheduleGrid, ScheduleEventCard, WeekNav } from '@/components/schedule/PersonalSchedule'
 import { usePersonalSchedule } from '@/hooks/usePersonalSchedule'
 import { ScheduleShareSheet } from '@/components/schedule/ScheduleShareSheet'
+import { SHARE_SELECTABLE_DAYS, jstToday } from '@/lib/scheduleShare'
+import { ShareEventCreateSheet } from '@/components/schedule/ShareEventCreateSheet'
 import { useShareAvailable } from '@/hooks/useShareAvailable'
 import { savedLinks } from '@/lib/scheduleShare'
 import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
@@ -135,32 +137,45 @@ export function PracticeSchedule({ teamId, teamName }) {
   }
 
   const [openEventId, setOpenEventId] = useState(null)
-  const [create, setCreate] = useState(null) // 練習の作成({ defaults: 日付・時刻, fromShare: 共有シートの「予定を作成」から })
-  // 共有シート: { key, initial }(共有の操作の間だけ)。予定の作成・練習予定の詳細へ移る間は閉じる(shareOpen = false)が、
-  // シートの状態(選んだ日付・予定・回答期限・発行済みのリンク)は残し、戻ったときに続きから操作できる
+  const [create, setCreate] = useState(null) // 練習の作成({ defaults: 日付・時刻 })。チーム全体の「この日に練習を作成」から
+  // 共有シート: { key, initial }(共有の操作の間だけ)。予定の作成の間は閉じる(shareOpen = false)が、
+  // シートの状態(選んだ日付・予定・表示形式・回答期限・発行済みのリンク)は残し、戻ったときに続きから操作できる
   const [share, setShare] = useState(null)
   const [shareOpen, setShareOpen] = useState(false)
   const shareSeq = useRef(0)
   const [shareEventsVersion, setShareEventsVersion] = useState(0)
-  const [returnToShare, setReturnToShare] = useState(false) // 練習予定の詳細を閉じたら共有シートへ戻る
-  const createSaved = useRef(false) // 共有シートから始めた作成が成功した(閉じたときに共有シートへ戻さず、練習予定の詳細を表示する)
+  // 共有シートの「予定を作成」({ key, date })と、作成した予定({ id, date, kind, seq }。共有シートが共有の対象に加える)
+  const [shareCreate, setShareCreate] = useState(null)
+  const [shareCreated, setShareCreated] = useState(null)
   function openShare(initial) {
     shareSeq.current += 1
     setShare({ key: shareSeq.current, initial })
     setShareOpen(true)
-    setReturnToShare(false)
+    setShareCreated(null)
   }
   function closeShare() {
     setShareOpen(false)
     setShare(null)
-    setReturnToShare(false)
+    setShareCreated(null)
   }
   function resumeShare() {
-    setReturnToShare(false)
     setShareEventsVersion((v) => v + 1)
     setShareOpen(true)
   }
   const shareAvailable = useShareAvailable(detected, teamId, entitled)
+  // PRACTICE のカレンダーの共有ボタンから来たとき(?share=1): 日付を選ばずに共有シートを開く(一度だけ。URLからは消す)。
+  // 利用権限・共有リンクが使えない場合は開かない(SCHEDULE の共有ボタンと同じ条件)
+  const shareRequested = params.get('share') === '1'
+  if (shareRequested && ready && shareAvailable && !share) {
+    setShare({ key: 'from-practice', initial: { dates: [] } })
+    setShareOpen(true)
+  }
+  useEffect(() => {
+    if (!shareRequested || !share) return
+    const next = new URLSearchParams(params)
+    next.delete('share')
+    setParams(next, { replace: true })
+  }, [shareRequested, share, params, setParams])
   // この端末に保存した共有リンクのURLのうち、有効期限を過ぎたものを消す
   useEffect(() => {
     savedLinks()
@@ -431,17 +446,22 @@ export function PracticeSchedule({ teamId, teamName }) {
               参加可能 <span className="font-heading text-lg text-emerald-700 dark:text-emerald-400">{onDay.available.length}</span> / {roster.length}人
             </p>
           </div>
-          {/* その日に一部でも参加可能な時間帯を登録している選手が「参加可能」。終日NGは「参加不可」、回答がない選手は「未回答」 */}
-          <div className="flex flex-col gap-1">
-            <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">参加可能</p>
+          {/* その日に一部でも参加可能な時間帯を登録している選手が「参加可能」。「未定」と回答した選手は「未定」(回答済み。参加可能の人数・
+              時間帯の集計には含めない)、終日NGは「参加不可」、回答がない選手は「未回答」 */}
+          <div className="flex flex-col gap-1" data-testid="team-available">
+            <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">参加可能 {onDay.available.length}人</p>
             <PlayerChips players={onDay.available} />
           </div>
-          <div className="flex flex-col gap-1">
-            <p className="text-xs font-bold text-destructive">参加不可</p>
+          <div className="flex flex-col gap-1" data-testid="team-undecided">
+            <p className="text-xs font-bold text-amber-700 dark:text-amber-400">未定 {onDay.undecided.length}人</p>
+            <PlayerChips players={onDay.undecided} />
+          </div>
+          <div className="flex flex-col gap-1" data-testid="team-unavailable">
+            <p className="text-xs font-bold text-destructive">参加不可 {onDay.unavailable.length}人</p>
             <PlayerChips players={onDay.unavailable} />
           </div>
-          <div className="flex flex-col gap-1">
-            <p className="text-xs font-bold text-muted-foreground">未回答</p>
+          <div className="flex flex-col gap-1" data-testid="team-unset">
+            <p className="text-xs font-bold text-muted-foreground">未回答 {onDay.unset.length}人</p>
             <PlayerChips players={onDay.unset} />
           </div>
           {(backend === 'supabase' || shareAvailable) && (
@@ -542,7 +562,6 @@ export function PracticeSchedule({ teamId, teamName }) {
         onOpenChange={(next) => {
           if (next) return
           setOpenEventId(null)
-          if (returnToShare) resumeShare()
         }}
         roster={roster}
         masksByPlayer={availability.byDate.get(openEvent?.game_date) ?? new Map()}
@@ -556,9 +575,7 @@ export function PracticeSchedule({ teamId, teamName }) {
           shareAvailable
             ? (event) => {
                 setOpenEventId(null)
-                // 共有シートの「予定を作成」から来たときは、選択を残した共有シートへ戻る(作成した予定はその日の出欠の確認に含まれる)
-                if (returnToShare) resumeShare()
-                else openShare({ dates: [event.game_date], eventIds: [event.id] })
+                openShare({ dates: [event.game_date], eventIds: [event.id] })
               }
             : null
         }
@@ -575,15 +592,37 @@ export function PracticeSchedule({ teamId, teamName }) {
           initial={share.initial}
           readOnly={previewReadOnly}
           eventsVersion={shareEventsVersion}
+          createdEvent={shareCreated}
           onCreateEvent={
             backend === 'supabase'
               ? (date) => {
                   if (blockedInPreview()) return
                   setShareOpen(false)
-                  setCreate({ defaults: { date, start: '', end: '' }, fromShare: true })
+                  setShareCreate({ key: Date.now(), date })
                 }
               : null
           }
+        />
+      )}
+
+      {/* 共有シートの「予定を作成」(練習・大会)。作成後は共有シートへ戻り、作成した予定を共有の対象に加える。キャンセルでも選択を残して戻る */}
+      {shareCreate && (
+        <ShareEventCreateSheet
+          key={shareCreate.key}
+          open
+          teamId={teamId}
+          date={shareCreate.date}
+          lastSelectable={addDays(jstToday(), SHARE_SELECTABLE_DAYS)}
+          onCancel={() => {
+            setShareCreate(null)
+            resumeShare()
+          }}
+          onCreated={async (created) => {
+            setShareCreated({ ...created, seq: Date.now() })
+            setShareCreate(null)
+            resumeShare()
+            await refreshEvents()
+          }}
         />
       )}
 
@@ -592,24 +631,11 @@ export function PracticeSchedule({ teamId, teamName }) {
           open
           onOpenChange={(next) => {
             if (next) return
-            const fromShare = create.fromShare
-            const saved = createSaved.current
-            createSaved.current = false
             setCreate(null)
-            // 共有シートから作成を始めてキャンセルしたときは、選択を残した共有シートへ戻る(作成に成功したときは練習予定の詳細へ移る)
-            if (fromShare && !saved) resumeShare()
           }}
           defaults={create.defaults}
           onSave={async (form) => {
-            const row = await createPracticeSession(teamId, form)
-            if (create.fromShare) {
-              // 作成した練習予定の詳細(チーム全体の表示で練習予定をタップしたときと同じ画面)へ移る。リンクは発行しない。
-              // 詳細を閉じる・「共有」を押すと、選択を残した共有シートへ戻る
-              createSaved.current = true
-              updateParams({ date: row.session_date, week: weekStartOf(row.session_date) })
-              setOpenEventId(row.id)
-              setReturnToShare(true)
-            }
+            await createPracticeSession(teamId, form)
             await refreshEvents()
           }}
         />

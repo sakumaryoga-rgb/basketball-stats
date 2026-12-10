@@ -34,6 +34,9 @@ function monthRange(year, month) {
   return [toDateStr(start), toDateStr(end)]
 }
 
+// 共有する日付として今日から選べる日数(リンクの有効期限の上限に合わせる。サーバーでも確認する)
+export const SHARE_SELECTABLE_DAYS = 120
+
 // 日本時間(JST)の今日('YYYY-MM-DD')。端末のタイムゾーンや UTC への変換で日付がずれないよう、時刻に9時間を足して UTC の年月日として読む
 export function jstToday(now = Date.now()) {
   return new Date(now + 9 * 3600 * 1000).toISOString().slice(0, 10)
@@ -333,24 +336,23 @@ export function forgetLinksForTeam(teamId) {
   saveLinks(links)
 }
 
-// 共有リンクの参加可能時間の表示形式。入力できる日を日曜〜土曜の週に分け、同じ週に連続した日(2日以上)がある週は
-// その週をカレンダー(週間グリッド)で、それ以外の日は日付ごとのブロックで表示する。
-// 表示の形式を決めるだけで、入力できる日(共有の範囲)は変えない(カレンダーの週でも、入力できる日以外は入力できない)
-export function availabilityLayout(dates) {
-  const byWeek = new Map()
-  for (const d of [...new Set(dates)].sort()) {
-    const w = weekStartOf(d)
-    if (!byWeek.has(w)) byWeek.set(w, [])
-    byWeek.get(w).push(d)
-  }
-  const calendarWeeks = []
-  const blockDates = []
-  for (const [w, list] of byWeek) {
-    const consecutive = list.some((d, i) => i > 0 && addDays(list[i - 1], 1) === d)
-    if (consecutive) calendarWeeks.push(w)
-    else blockDates.push(...list)
-  }
-  return { calendarWeeks, blockDates }
+// --- 回答画面の表示形式(TYPE。Migration 048 の schedule_shares.display_type) ---
+//   block    … ブロック形式(既定): 参加可能時間を聞く日を、日数・連続性にかかわらず日付ごとのブロックで表示する
+//   calendar … カレンダー形式: 参加可能時間を聞く日を含む週を、日数・連続性にかかわらずカレンダー(週間グリッド)で表示する
+//               (選んでいない日は薄く表示し、入力できない。月をまたぐ場合も週ごとに切り替える)
+//   null     … 048 の適用前に発行したリンク・表示形式のないリンク: 従来どおりカレンダー形式
+// 表示形式は表示だけに使い、共有範囲・閲覧・回答の可否(入力できる日)は変えない。出欠(予定)はどちらの形式でも予定別のブロック
+export const DISPLAY_TYPES = [
+  { key: 'block', label: 'ブロック形式', hint: '短期間や単発の予定におすすめ' },
+  { key: 'calendar', label: 'カレンダー形式', hint: '長期間のスケジュール調整におすすめ' },
+]
+export const DEFAULT_DISPLAY_TYPE = 'block'
+
+// 表示の形式ごとの並び: { calendarWeeks: カレンダーで表示する週(日曜日), blockDates: ブロックで表示する日 }
+export function availabilityLayout(dates, displayType) {
+  const sorted = [...new Set(dates)].sort()
+  if (displayType === 'block') return { calendarWeeks: [], blockDates: sorted }
+  return { calendarWeeks: [...new Set(sorted.map(weekStartOf))], blockDates: [] }
 }
 
 // 期間(開始日〜終了日)のすべての日(047 の前に発行したリンクの、参加可能時間を入力できる日)

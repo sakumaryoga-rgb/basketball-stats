@@ -8,9 +8,9 @@ const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 
 // 日付ごとの参加可能時間の回答(共有リンクの、カレンダーで表示しない日)。出欠のブロック(ScheduleEventCard + AttendanceButtons)と同じ見た目。
 // 回答の種類と値は lib/availabilityAnswers.js
-export function AvailabilityDayBlock({ date, mask, undecided, disabled = false, onAnswer, onDetail }) {
+export function AvailabilityDayBlock({ date, mask, disabled = false, onAnswer, onDetail }) {
   const d = parseLocalDate(date)
-  const active = dayAnswerOf(mask, undecided)
+  const active = dayAnswerOf(mask)
   const detailText = active === 'detail' ? maskRanges(mask).map(formatHourRange).join('、') : ''
   return (
     <li data-testid="availability-day" data-date={date} data-answer={active ?? ''}>
@@ -44,8 +44,8 @@ export function AvailabilityDayBlock({ date, mask, undecided, disabled = false, 
                 onClick={() => {
                   if (a.key === 'detail') onDetail()
                   // 選択中の回答をもう一度押すと未回答に戻す(出欠のボタンと同じ)
-                  else if (on) onAnswer(null, false)
-                  else onAnswer(a.mask, a.key === 'undecided')
+                  else if (on) onAnswer(null)
+                  else onAnswer(a.mask)
                 }}
                 className={cn(
                   'press relative flex h-14 flex-col items-center justify-center rounded-2xl border-2 px-1 text-center font-bold leading-tight transition-colors',

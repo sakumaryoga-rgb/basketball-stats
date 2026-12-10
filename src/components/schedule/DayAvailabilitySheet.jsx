@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 function statusText(mask) {
   const st = dayStatus(mask)
   if (st === DAY_STATUS.unset) return '未入力'
+  if (st === DAY_STATUS.undecided) return '未定'
   if (st === DAY_STATUS.unavailable) return '終日参加不可'
   if (st === DAY_STATUS.allDay) return '終日参加可能'
   return maskRanges(mask).map(formatHourRange).join('、')

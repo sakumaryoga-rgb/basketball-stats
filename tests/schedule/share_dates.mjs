@@ -3,7 +3,7 @@
 //   実行: node tests/schedule/share_dates.mjs [スクリーンショットのフォルダ]
 //   確認: チーム全体の日付の詳細の「この日のスケジュール確認を共有する」(その日を選んだ状態で開く・予定の有無で回答の種類を自動で決める)、
 //         カレンダーのタップ・なぞる操作(長押し後の縦、横はすぐ。止めずに縦に動かしたらスクロール)・月をまたぐ選択・一括解除、
-//         共有シートの「予定を作成」→ キャンセルで選択を残して戻る / 作成 → 練習予定の詳細 → 共有シートへ戻ると出欠に切り替わる(リンクは発行しない)、
+//         共有シートの「予定を作成」→ キャンセルで選択を残して戻る / 作成 → 共有シートへ直接戻り、作成した予定を選んで出欠に切り替わる(リンクは発行しない)、
 //         1日に複数の予定の個別選択、ページ全体が横に動かないこと(幅 320・390px)
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
@@ -185,32 +185,32 @@ try {
   // ===== 5. 共有シートの「予定を作成」: キャンセル → 選択を残して戻る =====
   const createBtn = sheet.locator(`[data-testid="share-day"][data-date="${N5}"] [data-testid="share-create-event"]`)
   await createBtn.tap()
-  const practiceSheet = page.getByRole('dialog').filter({ hasText: '練習を作成' })
-  await practiceSheet.waitFor({ timeout: 10000 })
-  check('「予定を作成」: 作成の画面(既存)を、その日付を入れて開く', (await practiceSheet.locator('#practice-date').inputValue()) === N5)
+  const createSheet = page.getByRole('dialog').filter({ hasText: 'NEW EVENT' })
+  await createSheet.waitFor({ timeout: 10000 })
+  check('「予定を作成」: 練習・大会を選べる作成の画面を、その日付を選んだ状態で開く(既定は練習)',
+    (await createSheet.getByTestId('create-kind-practice').getAttribute('aria-checked')) === 'true' && (await createSheet.getByTestId('create-kind-tournament').count()) === 1 &&
+    (await createSheet.locator(`[data-testid="create-event-calendar"] [data-date="${N5}"]`).getAttribute('aria-pressed')) === 'true')
   await page.keyboard.press('Escape')
-  await practiceSheet.waitFor({ state: 'hidden' })
+  await createSheet.waitFor({ state: 'hidden' })
   await sheet.getByTestId('share-calendar').waitFor({ timeout: 10000 })
   check('作成をキャンセル: 選択(日付・予定の選択)を残したまま共有シートへ戻る', (await sheet.getByTestId('share-day').count()) === 2 && (await sheet.locator(`[data-testid="share-day"][data-date="${E1}"]`).getByRole('checkbox', { checked: true }).count()) === 1)
 
-  // ===== 6. 作成 → 練習予定の詳細 → 共有シートへ戻る(その日は出欠に切り替わる・リンクは発行しない) =====
+  // ===== 6. 作成 → 共有シートへ直接戻る(作成した予定を選び、その日は出欠に切り替わる・リンクは発行しない) =====
   const sharesBefore = shareCount()
   await sheet.locator(`[data-testid="share-day"][data-date="${N5}"] [data-testid="share-create-event"]`).tap()
-  await practiceSheet.waitFor()
-  await practiceSheet.locator('#practice-location').fill('新しい体育館')
-  await practiceSheet.getByRole('button', { name: '練習を作成' }).tap()
-  await practiceSheet.waitFor({ state: 'hidden', timeout: 15000 })
-  const detail = page.getByRole('dialog').filter({ hasText: 'この予定の出欠を共有' })
-  await detail.waitFor({ timeout: 15000 })
-  const newId = sql(`select id from practice_sessions where team_id = '${TEAM}' and session_date = '${N5}' and location = '新しい体育館'`)
-  check('作成に成功すると、作成した練習予定の詳細(チーム全体の表示で練習予定をタップしたときと同じ画面)を表示する', !!newId && (await detail.textContent()).includes('新しい体育館'))
-  check('予定の作成では共有リンクを発行しない', shareCount() === sharesBefore)
-  await shot(page, 'share-created-event-detail')
-  await detail.getByRole('button', { name: 'この予定の出欠を共有' }).tap()
+  await createSheet.waitFor()
+  await createSheet.locator('#create-event-location').fill('新しい体育館')
+  await createSheet.getByRole('button', { name: '練習を作成' }).tap()
+  await createSheet.waitFor({ state: 'hidden', timeout: 15000 })
   await sheet.locator(`[data-testid="share-day"][data-date="${N5}"][data-type="attendance"]`).waitFor({ timeout: 15000 })
+  const newId = sql(`select id from practice_sessions where team_id = '${TEAM}' and session_date = '${N5}' and location = '新しい体育館'`)
+  check('作成に成功すると、予定の詳細ではなく共有シートへ直接戻る', !!newId && (await page.getByRole('dialog').filter({ hasText: 'この予定の出欠を共有' }).count()) === 0)
+  check('予定の作成では共有リンクを発行しない・練習は1件だけ作られる(二重に作らない)', shareCount() === sharesBefore && sql(`select count(*) from practice_sessions where team_id = '${TEAM}' and location = '新しい体育館'`) === '1')
   const types = await sheet.getByTestId('share-day').evaluateAll((els) => els.map((e) => `${e.dataset.date}:${e.dataset.type}`))
-  check('詳細から共有シートへ戻る: 選択を残し、予定を取り直して、その日は出欠に切り替わる', JSON.stringify(types) === JSON.stringify([`${E1}:attendance`, `${N5}:attendance`].sort()), types)
-  check('戻った後も、外した予定は外したまま', (await sheet.locator(`[data-testid="share-day"][data-date="${E1}"]`).getByRole('checkbox', { checked: true }).count()) === 1)
+  check('戻った共有シート: 選択を残し、作成した日は出欠に切り替わる', JSON.stringify(types) === JSON.stringify([`${E1}:attendance`, `${N5}:attendance`].sort()), types)
+  check('作成した練習を共有の対象として選ぶ', (await sheet.locator(`[data-testid="share-day"][data-date="${N5}"]`).getByRole('checkbox', { checked: true }).count()) === 1)
+  check('ほかの予定の選択は変えない(外した予定は外したまま)', (await sheet.locator(`[data-testid="share-day"][data-date="${E1}"]`).getByRole('checkbox', { checked: true }).count()) === 1)
+  check('そのまま「リンクを作成し共有する」を押せる', !(await sheet.getByTestId('share-create').isDisabled()))
   await shot(page, 'share-after-create')
 
   // ===== 7. 発行: 混在しない(すべて出欠)リンク。選んだ予定だけ =====

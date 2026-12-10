@@ -163,7 +163,7 @@ export function WeekGrid({
                   onClick={(e) => isKeyboardClick(e) && onDayAllDay(date)}
                   data-state={status}
                   aria-label={`${d.getMonth() + 1}月${d.getDate()}日: ${
-                    status === DAY_STATUS.allDay ? '終日OK(タップで終日NG)' : status === DAY_STATUS.unavailable ? '終日NG(タップで未回答)' : status === DAY_STATUS.partial ? '一部の時間帯を入力済み(タップで終日OK)' : '未回答(タップで終日OK)'
+                    status === DAY_STATUS.allDay ? '終日OK(タップで終日NG)' : status === DAY_STATUS.unavailable ? '終日NG(タップで未回答)' : status === DAY_STATUS.partial ? '一部の時間帯を入力済み(タップで終日OK)' : status === DAY_STATUS.undecided ? '未定(タップで終日OK)' : '未回答(タップで終日OK)'
                   }`}
                   className={cn(
                     'flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none whitespace-nowrap disabled:invisible',
@@ -171,10 +171,12 @@ export function WeekGrid({
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : status === DAY_STATUS.unavailable
                         ? 'bg-destructive text-white shadow-sm'
-                        : 'border border-dashed border-muted-foreground/40 bg-background text-muted-foreground'
+                        : status === DAY_STATUS.undecided
+                          ? 'bg-amber-400 text-amber-950 shadow-sm'
+                          : 'border border-dashed border-muted-foreground/40 bg-background text-muted-foreground'
                   )}
                 >
-                  <span className="pointer-events-none">{status === DAY_STATUS.unavailable ? '終日NG' : '終日OK'}</span>
+                  <span className="pointer-events-none">{status === DAY_STATUS.unavailable ? '終日NG' : status === DAY_STATUS.undecided ? '未定' : '終日OK'}</span>
                 </button>
               ) : (
                 <span className="flex h-7 w-full flex-col items-center justify-center rounded-md bg-muted text-[9px] leading-none text-muted-foreground">

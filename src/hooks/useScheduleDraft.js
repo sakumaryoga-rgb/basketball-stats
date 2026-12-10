@@ -100,7 +100,7 @@ export function useScheduleDraft({ backend, teamId, notesWritable = true }) {
     if (submittingRef.current) return null
     const availItems = [...avail].map(([key, e]) => {
       const [player_id, date] = key.split('|')
-      return { key, player_id, date, hour_mask: e.value }
+      return { key, player_id, date, hour_mask: e.value, base: e.base }
     })
     const attItems = [...att].map(([key, e]) => ({ key, ...e }))
     const noteItems = notesWritable ? [...notes].filter(([, e]) => noteChanged(e)).map(([key, e]) => ({ key, ...e })) : []
@@ -117,7 +117,7 @@ export function useScheduleDraft({ backend, teamId, notesWritable = true }) {
       for (let i = 0; i < availItems.length; i += AVAILABILITY_CHUNK) {
         const chunk = availItems.slice(i, i + AVAILABILITY_CHUNK)
         try {
-          await saveAvailability(backend, teamId, chunk.map(({ player_id, date, hour_mask }) => ({ player_id, date, hour_mask })))
+          await saveAvailability(backend, teamId, chunk.map(({ player_id, date, hour_mask, base }) => ({ player_id, date, hour_mask, base })))
           for (const c of chunk) savedAvail.add(c.key)
         } catch (err) {
           console.error('参加可能日時の保存に失敗しました', err)

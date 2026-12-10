@@ -7,6 +7,7 @@
 //         ・選んでいない間の日を混ぜた提出も完了し、選んだ日だけ保存され、選んでいない日は書き込まれない(047 で無視する)
 //         ・選んでいない日だけの提出は保存されず(out_of_scope)、選んだ日を入力し直せば提出を完了できる(回答できない状態に陥らない)
 //         ・出欠は選んだ予定だけを表示し、選んだ予定の出欠は保存できる
+//         ・(048 の適用後)未定の日は旧バージョンでは未回答として表示され(参加可能・終日NGとして表示しない)、旧バージョンで時間帯を入力すると未定は外れる
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -73,6 +74,8 @@ const S_SKIP = sql(`with x as (insert into practice_sessions(team_id, session_da
 const issued = await rpc('create_schedule_share_dates', { p_team_id: TEAM, p_dates: [A1, A2, E], p_availability_dates: [A1, A2], p_event_ids: [S_PICK], p_title: '旧PWA', p_deadline: null })
 const token = issued.data?.[0]?.token
 const mask = (date) => sql(`select coalesce((select hour_mask::text from player_availability where player_id = '${P1}' and date = '${date}'), '-')`)
+const has048 = sql(`select exists (select 1 from information_schema.columns where table_name = 'player_availability' and column_name = 'undecided')`) === 't'
+const undecidedOf = (date) => sql(`select coalesce((select coalesce(hour_mask::text, 'null') || ':' || undecided from player_availability where player_id = '${P1}' and date = '${date}'), '-')`)
 
 const vite = await createServer({
   root: wt,
@@ -127,6 +130,20 @@ try {
     await submit(page)
     await completed(page).waitFor({ timeout: 15000 }).catch(() => {})
     check('続けて選んだ日を入力すると提出を完了できる(選んだ日だけ保存・選んでいない日は書き込まない)', (await completed(page).count()) === 1 && mask(A2) !== '-' && mask(GAP2) === '-', { a2: mask(A2), gap2: mask(GAP2) })
+    await ctx.close()
+  }
+  // 2b. 048 の適用後: 未定の日(A2)は旧バージョンでは未回答として表示し、時間帯を入力すると未定が外れる
+  if (has048) {
+    sql(`insert into player_availability(team_id, player_id, date, hour_mask, undecided) values ('${TEAM}', '${P1}', '${A1}', null, true)
+         on conflict (player_id, date) do update set hour_mask = null, undecided = true`)
+    const { ctx, page } = await open()
+    const pressed = await page.locator(`[data-block^="${A1}|"][aria-pressed="true"]`).count()
+    const allDay = await page.locator(`[data-allday="${A1}"]`).getAttribute('data-state').catch(() => null)
+    check('048: 未定の日は旧バージョンでは未回答として表示する(参加可能・終日NGとして表示しない)', pressed === 0 && (allDay === null || allDay === 'unset'), { pressed, allDay })
+    await block(page, A1, 3).tap()
+    await submit(page)
+    await completed(page).waitFor({ timeout: 15000 }).catch(() => {})
+    check('048: 旧バージョンで時間帯を入力すると保存でき、未定は外れる(未定と時間帯が同時に残らない)', (await completed(page).count()) === 1 && undecidedOf(A1) === `${(1 << 6) | (1 << 7)}:false`, undecidedOf(A1))
     await ctx.close()
   }
   // 3. 出欠: 選んだ予定だけを表示し、出欠を保存できる

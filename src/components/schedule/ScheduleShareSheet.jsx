@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarPlus, CalendarRange, Check, ChevronDown, Copy, Link2, ListChecks, Loader2, Send, Share2, Timer } from 'lucide-react'
+import { CalendarPlus, CalendarRange, Check, ChevronDown, ChevronUp, Copy, LayoutGrid, Link2, ListChecks, Loader2, Send, Share2, Timer } from 'lucide-react'
 import { GameSetupSheet, SetupSection } from '@/components/fun/GameSetupSheet'
 import { ShareCalendar } from '@/components/schedule/ShareCalendar'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { supabase } from '@/supabaseClient'
+import { undecidedAvailable } from '@/lib/scheduleApi'
 import { addDays, formatEventTime } from '@/lib/schedule'
 import { monthStartOf } from '@/lib/shareCalendar'
 import {
+  DEFAULT_DISPLAY_TYPE,
+  DISPLAY_TYPES,
   KIND_LABELS,
   SHARE_PRESETS,
+  SHARE_SELECTABLE_DAYS,
   buildDatesShareMessage,
   dateWithDay,
   datesShareRequest,
@@ -28,7 +32,7 @@ import {
 } from '@/lib/scheduleShare'
 import { cn } from '@/lib/utils'
 
-const SELECTABLE_DAYS = 120 // 今日から選べる日数(リンクの有効期限の上限に合わせる。サーバーでも確認する)
+const COLLAPSED_DAYS = 2 // CONTENT の日程を折りたたんだときに表示する日数(3日以上で折りたたむ)
 
 async function copyText(text) {
   try {
@@ -70,6 +74,37 @@ function Chip({ active, onClick, children, className, ...rest }) {
       {active && <Check className="size-3.5 shrink-0" strokeWidth={3} />}
       {children}
     </button>
+  )
+}
+
+// TYPE の簡易プレビュー(共有リンクの回答画面の見た目の縮小版。表示だけで、押しても回答・保存はしない)
+function BlockPreview() {
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border bg-card p-1.5" aria-hidden>
+      <div className="flex items-center gap-1">
+        <span className="flex h-4 w-5 items-center justify-center rounded bg-emerald-600 text-[7px] font-bold text-white">12</span>
+        <span className="h-1.5 w-10 rounded-full bg-muted-foreground/30" />
+      </div>
+      <div className="grid grid-cols-3 gap-0.5">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <span key={i} className={cn('h-2.5 rounded-[3px] border', i === 4 ? 'border-emerald-700 bg-emerald-600' : 'bg-background')} />
+        ))}
+      </div>
+    </div>
+  )
+}
+function CalendarPreview() {
+  const on = new Set(['1-1', '1-2', '2-1', '4-0', '4-1', '4-2'])
+  return (
+    <div className="grid grid-cols-7 gap-0.5 rounded-lg border bg-card p-1.5" aria-hidden>
+      {[0, 1, 2, 3, 4, 5, 6].map((c) => (
+        <div key={c} className={cn('flex flex-col gap-0.5 rounded-[3px] p-px', (c === 0 || c === 3 || c === 6) && 'bg-muted')}>
+          {[0, 1, 2].map((r) => (
+            <span key={r} className={cn('h-2 rounded-[2px]', on.has(`${c}-${r}`) ? 'bg-emerald-500' : c === 0 || c === 3 || c === 6 ? 'bg-muted-foreground/10' : 'bg-muted-foreground/20')} />
+          ))}
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -186,11 +221,15 @@ function IssuedLinks({ teamId, refreshKey, onNotice }) {
 //   SCHEDULE の共有ボタンからは日付を選ばずに開く(dates: [])。日付の詳細(この日のスケジュール確認を共有する)・予定の詳細からはその日を選んだ状態で開く。
 // 日付の基準は日本時間(JST)の今日。今日より前の日は選べない(カレンダーで薄く表示し、タップ・なぞる操作・期間ボタンでも選ばない)。
 // カレンダーの下の「今週」「来週」「来月」は、選択中の日付を置き換える(その後も1日ずつの追加・解除・なぞる操作ができる)
-// onCreateEvent(date): 予定のない日の「予定を作成」(呼び出し側が作成の画面を開く。選択はこのシートの状態として残る)
+// TYPE(回答画面の表示形式): ブロック形式(既定)/ カレンダー形式。発行したリンクに保存する(Migration 048 の create_schedule_share_typed)。
+//   日付を変えても選択は変えない(日数による自動の切り替えはしない)。048 の適用前のDBでは選べない(リンクは従来どおりカレンダー形式で表示される)
+// CONTENT: 3日以上は最初の2日だけを表示し、残りは「残り○日間を表示」で開く(表示だけ。折りたたんだ日・予定も共有の対象のまま)
+// onCreateEvent(date): CONTENT の「予定を作成」(呼び出し側が練習・大会の作成の画面を開く。選択はこのシートの状態として残る)
+// createdEvent: { id, date, kind, seq } 作成した予定(seq が変わるたびに1回だけ、その予定を共有の対象に加える。ほかの予定の選択は変えない)
 // eventsVersion: 予定を作成したときに呼び出し側が増やす(予定を取り直し、その日を出欠の確認に切り替える)
-export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backend, initial, readOnly, onCreateEvent, eventsVersion = 0 }) {
+export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backend, initial, readOnly, onCreateEvent, createdEvent = null, eventsVersion = 0 }) {
   const today = jstToday()
-  const lastSelectable = addDays(today, SELECTABLE_DAYS)
+  const lastSelectable = addDays(today, SHARE_SELECTABLE_DAYS)
   const [selected, setSelected] = useState(() => new Set((initial?.dates ?? []).filter((d) => d >= today)))
   // 予定を限定した日: 日付 → 含める予定の ID の Set(ない日は、その日のすべての予定を含める)
   const [picks, setPicks] = useState(() => {
@@ -199,6 +238,17 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
     return m
   })
   const [month, setMonth] = useState(() => monthStartOf([...(initial?.dates ?? [])].sort()[0] ?? today))
+  const [displayType, setDisplayType] = useState(DEFAULT_DISPLAY_TYPE)
+  // 表示形式を保存できるサーバーか(Migration 048。未定の列の有無で判定する。048 は1つのトランザクションで適用する)。null = 確認中
+  const [typedSupported, setTypedSupported] = useState(null)
+  useEffect(() => {
+    let cancelled = false
+    undecidedAvailable(backend).then((ok) => !cancelled && setTypedSupported(ok === true))
+    return () => {
+      cancelled = true
+    }
+  }, [backend])
+  const [expanded, setExpanded] = useState(false) // CONTENT の折りたたみ(表示だけ)
   const [deadline, setDeadline] = useState('')
   const [link, setLink] = useState(null) // { key, id, url, expiresAt, message }
   const [busy, setBusy] = useState(false)
@@ -229,9 +279,23 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
     }
     return ex
   }, [events, picks])
+  // 作成した予定(createdEvent)を共有の対象に加える(1回だけ)。その日を選び、その日の予定のうち、作成前に含めていた予定はそのまま、
+  // 作成した予定を加える(その日を選んでいなかった場合は、作成した予定だけ)。ほかの日・予定の選択は変えない。折りたたんだ日なら開く
+  const [appliedCreated, setAppliedCreated] = useState(null)
+  if (createdEvent && createdEvent.seq !== appliedCreated) {
+    setAppliedCreated(createdEvent.seq)
+    const { id, date } = createdEvent
+    const wasSelected = selected.has(date)
+    const before = wasSelected ? (picks.get(date) ?? new Set(events.filter((e) => e.game_date === date).map((e) => e.id))) : new Set()
+    setSelected(new Set([...selected, date]))
+    setPicks(new Map(picks).set(date, new Set([...before, id])))
+    const index = [...new Set([...selected, date])].sort().indexOf(date)
+    if (index >= COLLAPSED_DAYS) setExpanded(true)
+  }
   const days = useMemo(() => planShareDays(sortedDates, events, excluded), [sortedDates, events, excluded])
   const request = datesShareRequest(days)
-  const settingsKey = JSON.stringify({ ...request, eventIds: [...request.eventIds].sort(), deadline: deadline || null })
+  const effectiveType = typedSupported ? displayType : null
+  const settingsKey = JSON.stringify({ ...request, eventIds: [...request.eventIds].sort(), deadline: deadline || null, displayType: effectiveType })
   const current = link?.key === settingsKey ? link : null
   const invalid = validateDatesShare({ days, deadline: deadline || null }, today)
   const end = sortedDates.at(-1)
@@ -288,7 +352,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   }
 
   async function createAndShare() {
-    if (busyRef.current) return
+    if (busyRef.current || typedSupported === null) return
     if (current) {
       await shareIssued(current)
       return
@@ -305,15 +369,19 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
     const key = settingsKey
     const snapshot = days
     const snapDeadline = deadline || null
+    const args = {
+      p_team_id: teamId,
+      p_dates: request.dates,
+      p_availability_dates: request.availabilityDates,
+      p_event_ids: request.eventIds,
+      p_title: '',
+      p_deadline: snapDeadline,
+    }
     try {
-      const { data, error: err } = await supabase.rpc('create_schedule_share_dates', {
-        p_team_id: teamId,
-        p_dates: request.dates,
-        p_availability_dates: request.availabilityDates,
-        p_event_ids: request.eventIds,
-        p_title: '',
-        p_deadline: snapDeadline,
-      })
+      // 表示形式を保存できるサーバー(048)では、表示形式を指定して発行する。それ以外は 047 の発行の関数(表示形式なし = カレンダー形式)
+      const { data, error: err } = effectiveType
+        ? await supabase.rpc('create_schedule_share_typed', { ...args, p_display_type: effectiveType })
+        : await supabase.rpc('create_schedule_share_dates', args)
       const row = Array.isArray(data) ? data[0] : data
       if (err || !row?.token) {
         // 発行の関数がない(Migration 047 の適用前のDB)ときは、通信の問題と区別して案内する
@@ -369,12 +437,57 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
         )}
       </SetupSection>
 
+      <SetupSection
+        icon={LayoutGrid}
+        title="TYPE"
+        sub={typedSupported === false ? 'サーバーの更新後に選べます(現在はカレンダー形式で表示されます)' : '共有リンクの回答画面の表示形式'}
+      >
+        <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="回答画面の表示形式" data-testid="share-types">
+          {DISPLAY_TYPES.map((t) => {
+            const on = typedSupported !== false && displayType === t.key
+            return (
+              <button
+                key={t.key}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                disabled={typedSupported === false}
+                onClick={() => setDisplayType(t.key)}
+                className={cn(
+                  'press relative flex flex-col gap-1.5 rounded-xl border-2 p-2 text-left disabled:opacity-60',
+                  on ? 'border-secondary bg-secondary/5 shadow-sm' : 'bg-background'
+                )}
+                data-testid={`share-type-${t.key}`}
+              >
+                {on && (
+                  <span className="absolute top-1.5 right-1.5 flex size-4 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
+                    <Check className="size-3" strokeWidth={3} />
+                  </span>
+                )}
+                {t.key === 'block' ? <BlockPreview /> : <CalendarPreview />}
+                <span className="text-xs font-bold leading-tight">{t.label}</span>
+                <span className="text-[10px] leading-tight text-muted-foreground">{t.hint}</span>
+              </button>
+            )
+          })}
+        </div>
+      </SetupSection>
+
       <SetupSection icon={ListChecks} title="CONTENT" sub="回答の種類は自動で決まります">
         {days.length === 0 ? (
           <p className="rounded-xl bg-muted px-3 py-3 text-center text-xs text-muted-foreground">カレンダーで共有する日付を選んでください</p>
         ) : (
+          <>
+          <p className="text-xs font-bold text-muted-foreground tabular-nums" data-testid="share-days-summary">
+            {(() => {
+              const availability = days.filter((d) => d.type === 'availability').length
+              const attendance = days.filter((d) => d.type === 'attendance')
+              const eventCount = attendance.reduce((n, d) => n + d.chosen.length, 0)
+              return [`${days.length}日間`, availability ? `参加可能時間 ${availability}日` : null, attendance.length ? `出欠 ${attendance.length}日(予定${eventCount}件)` : null].filter(Boolean).join('・')
+            })()}
+          </p>
           <ul className="flex flex-col gap-1.5" aria-label="共有する日付と内容" data-testid="share-days">
-            {days.map((d) => (
+            {(expanded || days.length <= COLLAPSED_DAYS ? days : days.slice(0, COLLAPSED_DAYS)).map((d) => (
               <li key={d.date} className="flex flex-col gap-1 rounded-xl border p-2" data-testid="share-day" data-date={d.date} data-type={d.type}>
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-bold tabular-nums">{dateWithDay(d.date)}</span>
@@ -426,6 +539,19 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
               </li>
             ))}
           </ul>
+          {days.length > COLLAPSED_DAYS && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              className="press flex h-10 items-center justify-center gap-1 rounded-xl border border-dashed text-xs font-bold text-muted-foreground"
+              data-testid="share-days-toggle"
+            >
+              {expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+              {expanded ? '折りたたむ' : `残り${days.length - COLLAPSED_DAYS}日間を表示`}
+            </button>
+          )}
+          </>
         )}
       </SetupSection>
 
@@ -463,7 +589,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
             </div>
           </div>
         ) : (
-          <Button type="button" className="h-12 rounded-xl font-bold" disabled={!!invalid || busy} aria-busy={busy} onClick={createAndShare} data-testid="share-create">
+          <Button type="button" className="h-12 rounded-xl font-bold" disabled={!!invalid || busy || typedSupported === null} aria-busy={busy} onClick={createAndShare} data-testid="share-create">
             {busy ? <Loader2 className="size-4 animate-spin" /> : <Share2 className="size-4" />}
             {busy ? '作成中...' : 'リンクを作成し共有する'}
           </Button>

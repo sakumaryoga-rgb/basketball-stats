@@ -1,22 +1,23 @@
 // 共有リンクの日付ごとの参加可能時間の回答(components/schedule/AvailabilityDayBlock.jsx)の種類と値。
-import { AFTERNOON_MASK, DAY_STATUS, FULL_MASK, MORNING_MASK, dayStatus } from '@/lib/schedule'
+import { AFTERNOON_MASK, DAY_STATUS, FULL_MASK, MORNING_MASK, UNDECIDED, dayStatus } from '@/lib/schedule'
 
 // 値は既存の参加可能時間と同じ1時間枠のビット(lib/schedule.js):
-//   午前のみOK = 0:00〜12:00 / 午後のみOK = 12:00〜22:00 / 終日OK = 全ビット / 終日NG = 0 / 未定 = 未入力(null。保存する値を作らない)
+//   午前のみOK = 0:00〜12:00 / 午後のみOK = 12:00〜22:00 / 終日OK = 全ビット / 終日NG = 0 /
+//   未定 = UNDECIDED(Migration 048 の適用後は「未定」として保存し、開き直しても未定と表示する。未回答(null)とは区別する)
 //   それ以外の時間帯(詳細な時間を入力した値)は「詳細な時間を入力する」を選択中として、時間帯を表示する
-// 未定は未入力と同じ値のため、この画面で選んだことだけを undecided で表示する(提出後・開き直した後は未回答と同じ表示)
 export const DAY_ANSWERS = [
   { key: 'morning', label: '午前のみOK', sub: '0:00〜12:00', mask: MORNING_MASK, on: 'border-emerald-600 bg-emerald-500 text-white' },
   { key: 'afternoon', label: '午後のみOK', sub: '12:00〜22:00', mask: AFTERNOON_MASK, on: 'border-emerald-600 bg-emerald-500 text-white' },
-  { key: 'undecided', label: '未定', sub: '', mask: null, on: 'border-amber-500 bg-amber-400 text-amber-950' },
+  { key: 'undecided', label: '未定', sub: '', mask: UNDECIDED, on: 'border-amber-500 bg-amber-400 text-amber-950' },
   { key: 'detail', label: '詳細な時間を入力する', sub: '', on: 'border-sky-600 bg-sky-500 text-white' },
   { key: 'allDay', label: '終日OK', sub: '', mask: FULL_MASK, on: 'border-emerald-700 bg-emerald-600 text-white' },
   { key: 'unavailable', label: '終日NG', sub: '', mask: 0, on: 'border-destructive bg-destructive text-white' },
 ]
 
-// 選択中の回答
-export function dayAnswerOf(mask, undecided = false) {
-  if (mask == null) return undecided ? 'undecided' : null
+// 選択中の回答(未回答 = null)
+export function dayAnswerOf(mask) {
+  if (mask === UNDECIDED) return 'undecided'
+  if (mask == null) return null
   if (mask === MORNING_MASK) return 'morning'
   if (mask === AFTERNOON_MASK) return 'afternoon'
   const st = dayStatus(mask)

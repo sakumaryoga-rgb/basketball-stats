@@ -1,10 +1,12 @@
 // v23.4.1 の Preview 確認に伴う修正の確認(ローカルのDB・PostgREST のみ。本番には接続しない)
-//   前提: scratchpad の stack_047.sh と同じ状態(041〜045・047 を適用)
+//   前提: scratchpad の stack_048.sh と同じ状態(041〜045・047・048 を適用)
 //   実行: node tests/schedule/share_blocks.mjs [スクリーンショットの保存先]
-//   1. 発行画面: SCHEDULE の共有ボタンからは日付が未選択 / 今週・来週・来月 / 過去の日は選べない / 個別の追加・解除・月の切り替え
-//   2. 共有リンク: 単独・連続しない日は日付ごとのブロック、連続した日のある週はカレンダー / 出欠との混在 /
+//   1. 発行画面: SCHEDULE の共有ボタンからは日付が未選択 / 今週・来週・来月 / 過去の日は選べない / 個別の追加・解除・月の切り替え /
+//      TYPE(既定はブロック形式・切り替え・プレビュー・日付を変えても維持)/ CONTENT の折りたたみ(3日以上)・折りたたんだ日も発行に含める
+//   2. 共有リンク(ブロック形式): 連続した日・連続しない日・単一の日のすべてが日付ごとのブロック / 出欠との混在 /
 //      6種類の回答・時間の境界・詳細な時間(AVAILABILITY の確定・キャンセル・再編集)/ 確定だけでは保存しない /
-//      提出で保存・未定と終日NGへの変更 / 共有範囲外の日の拒否 / スマートフォンの幅
+//      提出で保存・未定(048: 保存・開き直しても未定・未回答と区別)と終日NGへの変更 / 共有範囲外の日の拒否 / スマートフォンの幅
+//   3. 共有リンク(カレンダー形式・表示形式のない 048 の前のリンク): 単一の日・連続しない日・複数月もカレンダー、選んでいない日は入力できない
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -70,9 +72,10 @@ sql(`insert into team_feature_grants(team_id, feature_key, grant_type, reason) v
 sql(`delete from player_availability where team_id = '${TEAM}' and date between '${base}' and '${addDays(base, 21)}'`)
 sql(`delete from practice_sessions where team_id = '${TEAM}' and session_date between '${base}' and '${addDays(base, 21)}'`)
 const S_EV = sql(`with x as (insert into practice_sessions(team_id, session_date, start_time, end_time, location) values ('${TEAM}', '${EV}', '18:00', '20:00', 'ブロック体育館') returning id) select id from x`)
-const issued = await rpc('create_schedule_share_dates', { p_team_id: TEAM, p_dates: [...AV, EV], p_availability_dates: AV, p_event_ids: [S_EV], p_title: 'ブロック', p_deadline: null })
+const issued = await rpc('create_schedule_share_typed', { p_team_id: TEAM, p_dates: [...AV, EV], p_availability_dates: AV, p_event_ids: [S_EV], p_title: 'ブロック', p_deadline: null, p_display_type: 'block' })
 const token = issued.data?.[0]?.token
-const mask = (date) => sql(`select coalesce((select coalesce(hour_mask::text, 'null') from player_availability where player_id = '${P1}' and date = '${date}'), '-')`)
+// 保存済みの値: 行なし = '-'、hour_mask(null は 'null')、未定は末尾に U
+const mask = (date) => sql(`select coalesce((select coalesce(hour_mask::text, 'null') || case when undecided then 'U' else '' end from player_availability where player_id = '${P1}' and date = '${date}'), '-')`)
 
 const envDir = mkdtempSync(path.join(tmpdir(), 'share-blocks-env-'))
 writeFileSync(path.join(envDir, '.env'), `VITE_SUPABASE_URL=http://localhost:${PORT}\nVITE_SUPABASE_ANON_KEY=${ANON}\n`)
@@ -82,17 +85,17 @@ const browser = await chromium.launch({ executablePath: CHROME, headless: true }
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true }) : null)
 const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && window.scrollX === 0)
 
-async function openShared(width = 390) {
+async function openShared(width = 390, t = token, ready = 'availability-days') {
   const ctx = await browser.newContext({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
   await ctx.addInitScript((k) => localStorage.setItem(k, 'test'), CONSENT_KEY)
   const page = await ctx.newPage()
-  await page.goto(`http://localhost:${PORT}/s#${token}`)
+  await page.goto(`http://localhost:${PORT}/s#${t}`)
   await page.getByTestId('shared-team').waitFor({ timeout: 30000 })
   const picker = page.getByRole('dialog').filter({ hasText: 'WHO ARE YOU?' })
   await picker.waitFor({ timeout: 20000 })
   await picker.getByText('A選手', { exact: true }).tap()
   await picker.waitFor({ state: 'hidden', timeout: 10000 })
-  await page.getByTestId('availability-days').waitFor({ timeout: 15000 })
+  await page.getByTestId(ready).waitFor({ timeout: 15000 })
   await sleep(500)
   return { ctx, page }
 }
@@ -120,10 +123,27 @@ try {
     await page.getByRole('button', { name: 'スケジュールを共有' }).tap()
     const sh = page.getByRole('dialog').filter({ hasText: 'スケジュールを共有' })
     await sh.getByTestId('share-calendar').waitFor()
-    const selectedDays = () => sh.getByTestId('share-day').evaluateAll((els) => els.map((e) => e.dataset.date))
+    // CONTENT は3日以上で折りたたむ(最初の2日)。選択中の日をすべて確かめるときは開いてから読む
+    const expand = async () => {
+      const t = sh.getByTestId('share-days-toggle')
+      if ((await t.count()) > 0 && (await t.getAttribute('aria-expanded')) === 'false') await t.tap()
+    }
+    const selectedDays = async () => {
+      await expand()
+      return sh.getByTestId('share-day').evaluateAll((els) => els.map((e) => e.dataset.date))
+    }
+    const typeOn = async () => (await sh.getByTestId('share-types').locator('[aria-checked="true"]').getAttribute('data-testid'))?.replace('share-type-', '')
     const cell = (d) => sh.getByTestId('share-calendar').locator(`[data-date="${d}"]`)
     const monthLabel = () => sh.getByTestId('share-calendar-month').textContent()
     check('発行: SCHEDULE の共有ボタンから開くと日付は未選択', (await selectedDays()).length === 0 && (await sh.getByTestId('share-create').isDisabled()))
+    check('TYPE: PERIOD と CONTENT の間に、ブロック形式・カレンダー形式(案内文・プレビューつき)。既定はブロック形式', await page.evaluate(() => {
+      const titles = [...document.querySelectorAll('[role="dialog"] h3, [role="dialog"] p, [role="dialog"] span')].map((e) => e.textContent.trim())
+      const i = (t) => titles.indexOf(t)
+      return i('PERIOD') >= 0 && i('PERIOD') < i('TYPE') && i('TYPE') < i('CONTENT')
+    }) && (await sh.getByTestId('share-type-block').textContent()).includes('短期間や単発の予定におすすめ') && (await sh.getByTestId('share-type-calendar').textContent()).includes('長期間のスケジュール調整におすすめ') && (await typeOn()) === 'block')
+    check('TYPE: 2つの選択肢を横に並べ、縦に長くしない(高さ 160px 以下)', await sh.getByTestId('share-types').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length === 2 && el.getBoundingClientRect().height <= 160))
+    await sh.getByTestId('share-type-calendar').tap()
+    check('TYPE: 選び直すと選択中の表示(チェック)が移る', (await typeOn()) === 'calendar' && (await sh.getByTestId('share-type-calendar').locator('svg').count()) >= 1)
     check('発行: カレンダーの下に「今週」「来週」「来月」を横並びで表示', JSON.stringify(await sh.getByTestId('share-presets').locator('button').allTextContents()) === JSON.stringify(['今週', '来週', '来月']) && (await sh.getByTestId('share-presets').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)) === 3)
     await sh.getByTestId('share-preset-thisWeek').tap()
     const thisWeek = range(D, addDays(weekStart(D), 6))
@@ -149,8 +169,29 @@ try {
     await cell(D).tap()
     await sh.getByTestId('share-calendar-next').tap()
     check('個別の追加・月を切り替えても選択を保持する', (await selectedDays()).includes(D) && (await selectedDays()).includes(addDays(nmStart, 3)) && (await selectedDays()).length === range(nmStart, nmEnd).length + 1)
+    check('TYPE: 日付を変えても(期間ボタン・個別の選択)選んだ形式のまま(日数で自動に切り替えない)', (await typeOn()) === 'calendar')
+    // CONTENT の折りたたみ
+    const allCount = range(nmStart, nmEnd).length + 1
+    await sh.getByTestId('share-days-toggle').tap() // 折りたたむ
+    check('CONTENT: 3日以上は最初の2日だけを表示し「残り○日間を表示」', (await sh.getByTestId('share-day').count()) === 2 && (await sh.getByTestId('share-days-toggle').textContent()).trim() === `残り${allCount - 2}日間を表示`)
+    check('CONTENT: 選んだ日数と内容の概要を表示する', (await sh.getByTestId('share-days-summary').textContent()).startsWith(`${allCount}日間`))
+    await sh.getByTestId('share-days-toggle').tap()
+    check('CONTENT: 開くとすべての日を表示し、「折りたたむ」で戻せる', (await sh.getByTestId('share-day').count()) === allCount && (await sh.getByTestId('share-days-toggle').textContent()).trim() === '折りたたむ')
+    await sh.getByTestId('share-days-toggle').tap()
     check('発行画面: 横にはみ出さない(390px)', await noOverflow(page))
     await shot(page, 'blocks_01_発行_来月')
+    // 折りたたんだまま発行: 表示していない日も発行に含め、選んだ表示形式を保存する
+    await page.evaluate(() => Object.defineProperty(navigator, 'share', { configurable: true, value: async (d) => { window.__shared = d } }))
+    await sh.getByTestId('share-create').tap()
+    await page.waitForFunction(() => !!window.__shared, null, { timeout: 15000 })
+    const issuedRow = sql(`select cardinality(selected_dates) || ' ' || display_type from schedule_shares where team_id = '${TEAM}' order by created_at desc limit 1`)
+    check('発行: 折りたたんで表示していない日も含めて発行し、表示形式(カレンダー形式)をリンクに保存する', issuedRow === `${allCount} calendar`, issuedRow)
+    sql(`delete from schedule_shares where team_id = '${TEAM}' and created_at > now() - interval '5 minutes' and title = ''`)
+    // 1日・2日は折りたたみのボタンを出さない
+    await sh.getByTestId('share-clear-dates').tap()
+    await sh.getByTestId('share-calendar-prev').tap()
+    await cell(D).tap()
+    check('CONTENT: 1日だけなら折りたたみのボタンを出さない', (await sh.getByTestId('share-day').count()) === 1 && (await sh.getByTestId('share-days-toggle').count()) === 0)
     await ctx.close()
   }
 
@@ -158,9 +199,8 @@ try {
   {
     const { ctx, page } = await openShared(390)
     const blockDates = await page.getByTestId('availability-day').evaluateAll((els) => els.map((e) => e.dataset.date))
-    check('表示: 単独の日・同じ週の連続しない日は日付ごとのブロック(連続した日のある週の日はブロックにしない)', JSON.stringify(blockDates) === JSON.stringify([SINGLE, NC1, NC2]), blockDates)
-    check('表示: 連続した日がある週はカレンダー(その週の選んだ日は入力でき、選んでいない日は入力できない)', (await page.locator(`[data-block="${C1}|9"]`).count()) === 1 && !(await page.locator(`[data-block="${C3}|9"]`).isDisabled()) && (await page.locator(`[data-block="${WED2}|9"]`).isDisabled()))
-    check('表示: ブロックで表示する日はカレンダーに出さない(1週目・3週目の週はカレンダーにない)', (await page.locator(`[data-block^="${SINGLE}|"]`).count()) === 0 && (await page.locator(`[data-block^="${NC1}|"]`).count()) === 0)
+    check('ブロック形式: 単一の日・連続した日・連続しない日のすべてを日付ごとのブロックで表示する', JSON.stringify(blockDates) === JSON.stringify(AV), blockDates)
+    check('ブロック形式: カレンダー(週間グリッド)は出さない・選んでいない日のブロックもない', (await page.locator('[data-block]').count()) === 0 && (await day(page, WED2).count()) === 0)
     check('表示: 予定のある日は従来の予定別ブロック(出欠)のまま', (await page.locator(`#shared-event-${S_EV}`).count()) === 1 && (await page.locator(`#shared-event-${S_EV}`).getByRole('button', { name: 'A選手: 参加' }).count()) === 1)
     check('ブロック: 6種類の回答ボタン', JSON.stringify(await day(page, SINGLE).locator('button[data-answer]').evaluateAll((els) => els.map((e) => e.dataset.answer))) === JSON.stringify(['morning', 'afternoon', 'undecided', 'detail', 'allDay', 'unavailable']))
     check('スマートフォンの幅: 横にはみ出さない(390px)', await noOverflow(page))
@@ -200,7 +240,7 @@ try {
     // 複数の日付を独立して保持
     await answerBtn(page, NC1, 'afternoon').tap()
     await answerBtn(page, NC2, 'unavailable').tap()
-    await page.locator(`[data-block="${C1}|9"]`).tap()
+    await answerBtn(page, C1, 'allDay').tap()
     check('複数の日付の入力を独立して保持する', (await answerOf(page, SINGLE)) === 'detail' && (await answerOf(page, NC1)) === 'afternoon' && (await answerOf(page, NC2)) === 'unavailable')
     check('確定・回答の選択だけではDBに書き込まない', AV.every((d) => mask(d) === '-'), AV.map(mask))
 
@@ -208,7 +248,7 @@ try {
     await submit(page)
     await completed(page).waitFor({ timeout: 15000 }).catch(() => {})
     check('提出: 既存の「スケジュールを提出する」で保存し、完了する', (await completed(page).count()) === 1)
-    check('提出: 保存した値(詳細 0〜14時 / 午後 12〜22時 / 終日NG 0 / カレンダーの18〜20時)・選んでいない日は書き込まない', mask(SINGLE) === String((1 << 14) - 1) && mask(NC1) === String(AFTERNOON) && mask(NC2) === '0' && mask(C1) === String(bits(18, 19)) && mask(WED2) === '-', { SINGLE: mask(SINGLE), NC1: mask(NC1), NC2: mask(NC2), C1: mask(C1), WED2: mask(WED2) })
+    check('提出: 保存した値(詳細 0〜14時 / 午後 12〜22時 / 終日NG 0 / 終日OK)・選んでいない日は書き込まない', mask(SINGLE) === String((1 << 14) - 1) && mask(NC1) === String(AFTERNOON) && mask(NC2) === '0' && mask(C1) === String(FULL) && mask(WED2) === '-', { SINGLE: mask(SINGLE), NC1: mask(NC1), NC2: mask(NC2), C1: mask(C1), WED2: mask(WED2) })
     // チーム全体の集計(SCHEDULE のチーム全体の表示)と同じ取得: 参加可能(0以外)・終日NG(0)
     const agg = await fetch(`${REST}/player_availability?select=date,hour_mask&player_id=eq.${P1}&date=in.(${NC1},${NC2})&hour_mask=not.is.null&order=date`, { headers: { authorization: `Bearer ${USER}` } }).then((r) => r.json())
     check('集計: チームのメンバーの取得(SCHEDULE のチーム全体)に、午後のみOK(参加可能)と終日NG(0)として反映される', JSON.stringify(agg) === JSON.stringify([{ date: NC1, hour_mask: AFTERNOON }, { date: NC2, hour_mask: 0 }]), agg)
@@ -232,10 +272,59 @@ try {
     await page.unroute('**/rest/v1/rpc/save_shared_availability')
     await submit(page)
     await completed(page).waitFor({ timeout: 15000 }).catch(() => {})
-    check('未定への変更: 以前の時間帯を残さない(既存の未入力 = null。集計に含めない)・終日NGへの変更は 0', (await completed(page).count()) === 1 && ['null', '-'].includes(mask(SINGLE)) && mask(NC1) === '0', { SINGLE: mask(SINGLE), NC1: mask(NC1) })
+    check('未定への変更: 未定としてサーバーに保存し、以前の時間帯を残さない(hour_mask = null・undecided)・終日NGへの変更は 0', (await completed(page).count()) === 1 && mask(SINGLE) === 'nullU' && mask(NC1) === '0', { SINGLE: mask(SINGLE), NC1: mask(NC1) })
     const agg = await fetch(`${REST}/player_availability?select=date&player_id=eq.${P1}&date=eq.${SINGLE}&hour_mask=not.is.null`, { headers: { authorization: `Bearer ${USER}` } }).then((r) => r.json())
-    check('未定: チーム全体の集計の取得に含まれない', Array.isArray(agg) && agg.length === 0, agg)
+    check('未定: 時間帯の集計(hour_mask が null 以外)の取得に含まれない', Array.isArray(agg) && agg.length === 0, agg)
     await ctx.close()
+  }
+
+  // ===== 3b. 未定の再表示(別のブラウザ = 別端末)・回答の変更・未回答との区別 =====
+  {
+    const { ctx, page } = await openShared(390)
+    check('未定: 再読み込み・別のブラウザで開いても未定と表示する(未回答と区別)', (await answerOf(page, SINGLE)) === 'undecided' && (await day(page, SINGLE).getByTestId('availability-day-status').textContent()) === '未定' && (await answerOf(page, C2)) === '')
+    await answerBtn(page, SINGLE, 'morning').tap()
+    await answerBtn(page, C2, 'undecided').tap()
+    await submit(page)
+    await completed(page).waitFor({ timeout: 15000 }).catch(() => {})
+    check('未定 → 参加可能(午前): 未定は外れる / 未回答 → 未定: 未定として保存', mask(SINGLE) === String(MORNING) && mask(C2) === 'nullU', { SINGLE: mask(SINGLE), C2: mask(C2) })
+    await ctx.close()
+  }
+  {
+    const { ctx, page } = await openShared(390)
+    await answerBtn(page, C2, 'undecided').tap() // 選択中の未定をもう一度押す = 未回答に戻す
+    await answerBtn(page, NC1, 'undecided').tap()
+    await submit(page)
+    await completed(page).waitFor({ timeout: 15000 }).catch(() => {})
+    check('未定 → 未回答(取り消し): 未定を外し、未回答として保存する(未定と区別)・終日NG → 未定', ['null', '-'].includes(mask(C2)) && mask(NC1) === 'nullU', { C2: mask(C2), NC1: mask(NC1) })
+    await ctx.close()
+  }
+
+  // ===== 3c. カレンダー形式・表示形式のないリンク(048 の前に発行)=====
+  {
+    // 単一の日(1週目)・連続しない日(3週目の月・水)と、月をまたぐ日
+    const nextMonthDay = (() => { const t = new Date(`${base}T00:00:00Z`); return new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 2, 2)).toISOString().slice(0, 10) })()
+    const CAL = [SINGLE, NC1, NC2]
+    const cal = await rpc('create_schedule_share_typed', { p_team_id: TEAM, p_dates: CAL, p_availability_dates: CAL, p_event_ids: null, p_title: 'ブロック', p_deadline: null, p_display_type: 'calendar' })
+    const legacy = await rpc('create_schedule_share_dates', { p_team_id: TEAM, p_dates: [SINGLE, nextMonthDay], p_availability_dates: [SINGLE, nextMonthDay], p_event_ids: null, p_title: 'ブロック', p_deadline: null })
+    {
+      const { ctx, page } = await openShared(390, cal.data?.[0]?.token, 'week-grid')
+      check('カレンダー形式: 単一の日・連続しない日もカレンダーで表示する(日付ごとのブロックは出さない)', (await page.getByTestId('availability-day').count()) === 0 && (await page.locator(`[data-block="${SINGLE}|9"]`).count()) === 1)
+      check('カレンダー形式: 選んでいない日は入力できない(同じ週の日)', await page.locator(`[data-block="${addDays(SINGLE, 1)}|9"]`).isDisabled())
+      await page.getByRole('button', { name: '次の週' }).tap().catch(() => {})
+      await page.locator(`[data-block="${NC1}|9"]`).waitFor({ timeout: 5000 }).catch(() => {})
+      check('カレンダー形式: 日付のある週へ移れる(日付のない2週目は出さない)', (await page.locator(`[data-block="${NC1}|9"]`).count()) === 1 && !(await page.locator(`[data-block="${NC1}|9"]`).isDisabled()) && (await page.locator(`[data-block="${addDays(NC1, 1)}|9"]`).isDisabled()))
+      check('カレンダー形式: 横にはみ出さない(390px)', await noOverflow(page))
+      await shot(page, 'blocks_04_カレンダー形式')
+      await ctx.close()
+    }
+    {
+      const { ctx, page } = await openShared(390, legacy.data?.[0]?.token, 'week-grid')
+      check('048 の前に発行したリンク(表示形式なし): 従来どおりカレンダー', (await page.getByTestId('availability-day').count()) === 0 && (await page.locator(`[data-block="${SINGLE}|9"]`).count()) === 1)
+      await page.getByRole('button', { name: '次の週' }).tap().catch(() => {})
+      await page.locator(`[data-block="${nextMonthDay}|9"]`).waitFor({ timeout: 5000 }).catch(() => {})
+      check('複数月: 月をまたいだ日付の週へ移れる(入力できる)', (await page.locator(`[data-block="${nextMonthDay}|9"]`).count()) === 1 && !(await page.locator(`[data-block="${nextMonthDay}|9"]`).isDisabled()))
+      await ctx.close()
+    }
   }
 
   // ===== 4. 共有範囲外の日 =====

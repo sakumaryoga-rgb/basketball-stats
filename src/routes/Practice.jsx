@@ -17,6 +17,7 @@ import { createPracticeSession, sessionHeld, sessionPlace } from '@/lib/practice
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
+import { useShareAvailable } from '@/hooks/useShareAvailable'
 import { PracticeSessionCard } from '@/components/practice/PracticeSessionCard'
 import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
 import { Button } from '@/components/ui/button'
@@ -54,6 +55,8 @@ export function Practice({ teamId }) {
   const scheduleFeature = feature('schedule')
   const scheduleEntitled = !!scheduleFeature?.active
   const attendanceBackend = scheduleEntitled ? scheduleBackend : null
+  // スケジュールの共有(カレンダーの共有ボタン): プロ版の利用権限があり、共有リンクが使える(SCHEDULE の共有ボタンと同じ条件)チームだけ
+  const shareAvailable = useShareAvailable(scheduleBackend, teamId, scheduleEntitled)
   const { sessions, officialGames, loading, available, refresh } = usePracticeSessions(teamId)
   const { players: allPlayers } = usePlayers(teamId)
   const players = useMemo(() => teamRoster(allPlayers), [allPlayers])
@@ -115,6 +118,8 @@ export function Practice({ teamId }) {
         roster={players}
         availabilityBackend={attendanceBackend}
         onDayClick={handleDayClick}
+        // 共有画面(SCHEDULE のチーム全体の表示の上に開く)へ直接移る。日付は未選択・表示形式はブロック形式から始める
+        onShare={scheduleEntitled && scheduleBackend === 'supabase' && shareAvailable ? () => navigate('/practice/schedule?mode=team&share=1') : null}
       />
 
       <Dialog open={!!dayChoice} onOpenChange={(next) => !next && setDayChoice(null)}>

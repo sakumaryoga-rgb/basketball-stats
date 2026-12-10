@@ -195,13 +195,13 @@ function SharedContent({ meta, today, onReload }) {
     (date) => (availabilityDates ? availabilityDates.has(date) : date >= share.start_date && date <= share.end_date),
     [availabilityDates, share.start_date, share.end_date]
   )
-  // 表示の形式: 入力できる日を日曜〜土曜の週に分け、同じ週に連続した日(2日以上)がある週はカレンダー(週間グリッド)、
-  // それ以外の日は日付ごとのブロック(lib/scheduleShare.js の availabilityLayout)。形式は表示だけで、入力できる日(isEditableDate)は変えない
+  // 表示の形式: 共有した人が選んだ形式(share.display_type。Migration 048 の後に発行したリンク)。ブロック形式は日付ごとのブロック、
+  // カレンダー形式と、048 の前に発行したリンク(null)はカレンダー(週間グリッド)。形式は表示だけで、入力できる日(isEditableDate)は変えない
   const layout = useMemo(
-    () => availabilityLayout(availabilityDates ? [...availabilityDates] : datesInRange(share.start_date, share.end_date)),
-    [availabilityDates, share.start_date, share.end_date]
+    () => availabilityLayout(availabilityDates ? [...availabilityDates] : datesInRange(share.start_date, share.end_date), share.display_type ?? null),
+    [availabilityDates, share.start_date, share.end_date, share.display_type]
   )
-  // カレンダーで表示する週(入力できる日がない週・ブロックで表示する日だけの週は出さない)
+  // カレンダーで表示する週(入力できる日がない週は出さない)
   const weeks = layout.calendarWeeks
   const firstWeek = weeks[0] ?? weekStartOf(share.start_date)
   const lastWeek = weeks.at(-1) ?? firstWeek
@@ -236,25 +236,15 @@ function SharedContent({ meta, today, onReload }) {
     onNotesStopped: onReload,
   })
   const { member } = ctl
-  // 日付ごとのブロックで「未定」を選んだ日(未定は未入力と同じ値で保存しないため、選んだことは画面の中だけで表示する)。選手を変えたら消す
-  const [undecided, setUndecided] = useState(() => new Set())
-  if (memberForFetch !== member) {
-    setMemberForFetch(member)
-    setUndecided(new Set())
-  }
-  function answerDay(date, mask, isUndecided) {
+  if (memberForFetch !== member) setMemberForFetch(member)
+  // 日付ごとのブロックの回答(未定は UNDECIDED。Migration 048 の適用後は未定として保存する)
+  function answerDay(date, mask) {
     // 選手の未選択・Previewの閲覧のみ・入力できない日は、editDay がそれぞれの案内をして変更しない
     if (!member || previewReadOnly || !ctl.isEditableDate(date)) {
       ctl.editDay(date, (cur) => cur)
       return
     }
     ctl.editDay(date, () => mask)
-    setUndecided((prev) => {
-      const next = new Set(prev)
-      if (isUndecided) next.add(date)
-      else next.delete(date)
-      return next
-    })
   }
   function openDayDetail(date) {
     if (!member || previewReadOnly || !ctl.isEditableDate(date)) {
@@ -336,8 +326,7 @@ function SharedContent({ meta, today, onReload }) {
                   key={date}
                   date={date}
                   mask={ctl.maskOf(date)}
-                  undecided={undecided.has(date)}
-                  onAnswer={(mask, isUndecided) => answerDay(date, mask, isUndecided)}
+                  onAnswer={(mask) => answerDay(date, mask)}
                   onDetail={() => openDayDetail(date)}
                 />
               ))}

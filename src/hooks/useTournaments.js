@@ -15,6 +15,25 @@ export function useTournamentScheduleAvailable() {
   return available
 }
 
+// 大会の作成(GAMES の「大会を作成」と、スケジュールの共有の「予定を作成」で共通)。
+// startTime / endTime: 開始・終了時刻('HH:MM' | '')。041 の適用後だけ渡す(未入力は null = 未設定で保存する)
+export async function insertTournament(teamId, { name, gameDate, location, periodSystem, startTime, endTime }) {
+  const { data, error } = await supabase
+    .from('tournaments')
+    .insert({
+      team_id: teamId,
+      name,
+      game_date: gameDate,
+      location: location || null,
+      period_system: periodSystem,
+      ...(startTime !== undefined ? { start_time: startTime || null, end_time: endTime || null } : {}),
+    })
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
 // チームの大会(tournament)一覧。GAMEタブは大会単位の一覧になり、各大会の中に
 // 複数の公式試合(games.tournament_id経由)をぶら下げる(スクリメージ/シューティングは対象外)
 export function useTournaments(teamId) {
@@ -52,21 +71,8 @@ export function useTournaments(teamId) {
     return () => supabase.removeChannel(channel)
   }, [teamId, refresh])
 
-  // startTime / endTime: 開始・終了時刻('HH:MM' | '')。041 の適用後だけ渡す(未入力は null = 未設定で保存する)
-  async function createTournament({ name, gameDate, location, periodSystem, startTime, endTime }) {
-    const { data, error } = await supabase
-      .from('tournaments')
-      .insert({
-        team_id: teamId,
-        name,
-        game_date: gameDate,
-        location: location || null,
-        period_system: periodSystem,
-        ...(startTime !== undefined ? { start_time: startTime || null, end_time: endTime || null } : {}),
-      })
-      .select()
-      .single()
-    if (error) throw error
+  async function createTournament(fields) {
+    const data = await insertTournament(teamId, fields)
     // realtimeの反映を待たず即座に一覧へ反映する(created_at降順なので先頭に追加)
     setTournaments((prev) => [data, ...prev])
     return data

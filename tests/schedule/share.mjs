@@ -302,6 +302,8 @@ try {
   await tapDate(N8)
   await tapDate(N15)
   await sheet.locator(`[data-testid="share-day"][data-date="${D1}"][data-type="attendance"]`).waitFor({ timeout: 10000 })
+  // 3日以上は折りたたむ(最初の2日だけ)。開いてから確かめる
+  if ((await sheet.getByTestId('share-days-toggle').count()) > 0 && (await sheet.getByTestId('share-days-toggle').getAttribute('aria-expanded')) === 'false') await sheet.getByTestId('share-days-toggle').tap()
   const dayTypes = await sheet.getByTestId('share-day').evaluateAll((els) => els.map((e) => `${e.dataset.date}:${e.dataset.type}`))
   check('自動判定: 予定のある日は出欠、予定のない日は参加可能時間(連続しない日付・日付の順)', JSON.stringify(dayTypes) === JSON.stringify([`${D1}:attendance`, `${N8}:availability`, `${N15}:availability`]), dayTypes)
   check('予定のある日は点で示す(予定のない日には付けない)', (await dayCell(N15).locator('[data-event-dot]').count()) === 0)

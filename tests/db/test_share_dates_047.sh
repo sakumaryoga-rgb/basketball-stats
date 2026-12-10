@@ -23,7 +23,7 @@ as_anon() { $T -c "set role anon; set request.jwt.claims = ''; $1" 2>&1; }
 key() { $T -c "select app_private.practice_session_key(s) from practice_sessions s where s.id = '$1'"; }
 err() { grep -o "$1" | head -1; }
 
-check 'Migration 036〜045 の原本を変更していない(main との差分なし。046・047 は未適用の新しい Migration)' "$(git diff --name-only origin/main -- supabase/migrations | grep -v -e '046_' -e '047_' | wc -l | tr -d ' ')|$(git status --porcelain supabase/migrations | grep -v -e '046_' -e '047_' | wc -l | tr -d ' ')" '0|0'
+check 'Migration 036〜045 の原本を変更していない(main との差分なし。046・047 は未適用の新しい Migration)' "$(git diff --name-only origin/main -- supabase/migrations | grep -v -e '046_' -e '047_' -e '048_' | wc -l | tr -d ' ')|$(git status --porcelain supabase/migrations | grep -v -e '046_' -e '047_' -e '048_' | wc -l | tr -d ' ')" '0|0'
 
 bash tests/db/load_base.sh $DB >/dev/null 2>&1
 for f in 036_practice_schedule 037_paid_features 038_schedule_retention 039_schedule_share 040_practice_sessions; do
