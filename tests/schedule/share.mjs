@@ -1,5 +1,5 @@
 // スケジュール共有リンク(/s#トークン)の画面を、実際のアプリ(index.html)とローカルのDB(PostgREST)で確認する。本番には接続しない。
-//   前提: bash tests/db/cluster.sh start && bash tests/billing/setup_stack.sh(036〜039を適用)
+//   前提: bash tests/db/cluster.sh start && bash tests/billing/setup_stack.sh + 041〜045・047 を適用
 //   実行: node tests/schedule/share.mjs
 //   確認: ログイン情報のないブラウザ・LINE内ブラウザ相当で開いても、匿名ユーザー・チーム所属が増えず、オンボーディングへ移らないこと。
 //         共有された内容だけの表示、選んだメンバー1人分の回答、保存の範囲、SCHEDULEとの同期、連続操作・低速通信・取り直しとの競合、
@@ -48,7 +48,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const bits = (...h) => h.reduce((m, x) => m | (1 << x), 0)
 
 // --- 通信を操作できる中継(ブラウザ → この中継 → PostgREST)。共有用の関数の保存だけ遅延・失敗させる ---
-const ctl = { writeDelays: [], seen: [] }
+const ctl = { writeDelays: [], seen: [], failCreate: 0 }
 const isShareWrite = (url) => /rpc\/save_shared_/.test(url)
 const proxy = http.createServer(async (req, res) => {
   const chunks = []
@@ -56,6 +56,12 @@ const proxy = http.createServer(async (req, res) => {
   const body = Buffer.concat(chunks)
   ctl.seen.push({ url: req.url, body: body.toString() })
   if (isShareWrite(req.url)) await sleep(ctl.writeDelays.length ? ctl.writeDelays.shift() : 0)
+  if (ctl.failCreate > 0 && /rpc\/create_schedule_share/.test(req.url)) {
+    ctl.failCreate -= 1
+    res.writeHead(503, { 'content-type': 'application/json' })
+    res.end('{"message":"unavailable"}')
+    return
+  }
   const headers = { ...req.headers }
   delete headers.host
   const upstream = await fetch(REST + req.url, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : body })
@@ -256,59 +262,132 @@ try {
   await btn('参加').tap()
   await saved(a)
 
-  // ===== 3b. 共有する側(SCHEDULEの共有アイコン → 共有設定 → リンク作成 → メッセージ・コピー → 開ける) =====
+  // ===== 3b. 共有する側(SCHEDULEの共有アイコン → 日付をカレンダーで選ぶ → 回答の種類は自動 → 「リンクを作成し共有する」) =====
   await ctxApp.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://localhost:5314' })
+  const createCalls = () => ctl.seen.filter((r) => r.url.includes('rpc/create_schedule_share')).length
+  const setShareApi = (mode) =>
+    app.evaluate((m) => {
+      window.__shared = null
+      window.__shareCalls = 0
+      const value =
+        m === 'none'
+          ? undefined
+          : async (data) => {
+              window.__shareCalls += 1
+              if (m === 'abort') throw new DOMException('cancel', 'AbortError')
+              if (m === 'notallowed') throw new DOMException('gesture', 'NotAllowedError')
+              window.__shared = data
+            }
+      Object.defineProperty(navigator, 'share', { configurable: true, value })
+    }, mode)
   await app.getByRole('button', { name: 'スケジュールを共有' }).tap()
   const sheet = app.getByRole('dialog')
   await sheet.getByText('スケジュールを共有').waitFor()
-  check('共有設定: 共有内容の選択肢は「参加可能時間」「出欠回答」の2つ(「練習予定」はない)', (await sheet.getByRole('button', { name: '参加可能時間', exact: true }).count()) === 1 && (await sheet.getByRole('button', { name: '出欠回答', exact: true }).count()) === 1 && (await sheet.getByRole('button', { name: '練習予定', exact: true }).count()) === 0)
-  await sheet.getByRole('button', { name: '来週' }).tap()
-  await sheet.getByRole('button', { name: '出欠回答' }).tap()
-  const msg0 = await sheet.getByLabel('共有メッセージ').inputValue()
-  check('共有設定: 来週 × 参加可能時間+出欠 のメッセージを自動で作る(URLは作成前は仮の表示)', msg0.startsWith('【TEAM A｜来週のスケジュール確認】') && msg0.includes('参加できる時間帯の入力と、練習の出欠の回答をお願いします。') && msg0.includes('［共有URL］'), msg0)
-  await sheet.getByLabel('共有メッセージ').fill(`${msg0.replace('お願いします。', 'お願いします!')}\n編集した一文`)
-  await sheet.getByRole('button', { name: 'リンクを作成' }).tap()
-  await sheet.getByRole('button', { name: '全文をコピー' }).waitFor({ timeout: 10000 })
+  const cal = sheet.getByTestId('share-calendar')
+  const dayCell = (date) => cal.locator(`[data-date="${date}"]`)
+  // カレンダーを、その日の月まで進めてタップする
+  const tapDate = async (date) => {
+    for (let i = 0; i < 6 && (await dayCell(date).count()) === 0; i++) await sheet.getByTestId('share-calendar-next').tap()
+    await dayCell(date).tap()
+  }
+  check('共有設定: 共有内容の選択(参加可能時間・出欠回答)とメッセージの編集欄はない(回答の種類・文面は自動)', (await sheet.getByRole('button', { name: '出欠回答', exact: true }).count()) === 0 && (await sheet.locator('textarea').count()) === 0)
+  if ((await sheet.getByTestId('share-clear-dates').count()) > 0) await sheet.getByTestId('share-clear-dates').tap()
+  check('一括解除: 選択がなくなり、発行できない', (await sheet.getByTestId('share-day').count()) === 0 && (await sheet.getByTestId('share-create').isDisabled()))
+  // 予定のある日(D1)と、予定のない日(8日後・15日後 = 連続しない日付。月をまたぐことがある)
+  const N8 = addDays(D, 8)
+  const N15 = addDays(D, 15)
+  await tapDate(D1)
+  await sheet.getByTestId('share-calendar-prev').tap().catch(() => {})
+  await tapDate(N8)
+  await tapDate(N15)
+  await sheet.locator(`[data-testid="share-day"][data-date="${D1}"][data-type="attendance"]`).waitFor({ timeout: 10000 })
+  const dayTypes = await sheet.getByTestId('share-day').evaluateAll((els) => els.map((e) => `${e.dataset.date}:${e.dataset.type}`))
+  check('自動判定: 予定のある日は出欠、予定のない日は参加可能時間(連続しない日付・日付の順)', JSON.stringify(dayTypes) === JSON.stringify([`${D1}:attendance`, `${N8}:availability`, `${N15}:availability`]), dayTypes)
+  check('予定のある日は点で示す(予定のない日には付けない)', (await dayCell(N15).locator('[data-event-dot]').count()) === 0)
+  check('予定のない日に「予定を作成」が出る(予定のある日には出ない)', (await sheet.locator(`[data-testid="share-day"][data-date="${N8}"] [data-testid="share-create-event"]`).count()) === 1 && (await sheet.locator(`[data-testid="share-day"][data-date="${D1}"] [data-testid="share-create-event"]`).count()) === 0)
+  // 選択済みの日をもう一度タップすると解除、もう一度で選択
+  await tapDate(N15)
+  check('選択済みの日をタップすると解除', (await sheet.locator(`[data-testid="share-day"][data-date="${N15}"]`).count()) === 0)
+  await tapDate(N15)
+  const preview0 = await sheet.getByTestId('share-message').textContent()
+  check('メッセージを自動で作る(チーム名・参加可能時間の日・出欠の予定・依頼文。URLは作成前は仮の表示)', preview0.startsWith('【TEAM A｜スケジュール確認】') && preview0.includes('■ 参加できる時間帯の入力') && preview0.includes('■ 出欠の回答') && preview0.includes('06:30〜07:00') && preview0.includes('参加できる時間帯の入力と、練習の出欠の回答をお願いします。') && !/\/s#/.test(preview0), preview0)
+  // 予定を含めないと、その日は発行できない(予定のある日で何も聞かない日を作らない)
+  await sheet.locator(`[data-testid="share-day"][data-date="${D1}"] [data-testid="share-event"]`).tap()
+  check('予定のある日で予定をすべて外すと発行できない(理由を表示)', (await sheet.getByTestId('share-create').isDisabled()) && (await sheet.getByTestId('share-error').textContent()).includes('予定がある日'))
+  await sheet.locator(`[data-testid="share-day"][data-date="${D1}"] [data-testid="share-event"]`).tap()
+  // 発行 → 共有メニュー(連打しても発行は1回)
+  await setShareApi('ok')
+  const before3b = createCalls()
+  await sheet.getByTestId('share-create').evaluate((el) => {
+    el.click()
+    el.click()
+    el.click()
+  })
+  await app.waitForFunction(() => !!window.__shared, null, { timeout: 15000 })
+  const shared1 = await app.evaluate(() => window.__shared)
+  const issuedUrl = shared1.text.match(/http:\/\/localhost:5314\/s#[A-Za-z0-9_-]{43}/)?.[0]
+  check('「リンクを作成し共有する」: 連打しても発行は1回・共有メニューは1回', createCalls() - before3b === 1 && (await app.evaluate(() => window.__shareCalls)) === 1, { creates: createCalls() - before3b })
+  check('共有メニューに、発行したURLを入れたメッセージを渡す', !!issuedUrl && shared1.text.startsWith('【TEAM A｜スケジュール確認】') && shared1.text.trim().endsWith(issuedUrl), shared1)
+  const issuedRow = sql(`select array_to_string(kinds, ',') || ' ' || array_to_string(selected_dates, ',') || ' ' || array_to_string(availability_dates, ',') || ' ' || array_to_string(event_ids, ',') from schedule_shares where team_id = '${TEAM}' order by created_at desc limit 1`)
+  check('発行: 選んだ日付だけ(間の日を含めない)・参加可能時間の日・選んだ予定だけをDBに保存', issuedRow === `attendance,availability ${D1},${N8},${N15} ${N8},${N15} ${SID}`, issuedRow)
+  // 共有を続ける: もう一度共有しても発行しない(同じリンク)
+  await setShareApi('ok')
+  await sheet.getByTestId('share-again').tap()
+  await app.waitForFunction(() => !!window.__shared)
+  check('発行後の「共有する」: 同じリンクを使い、発行し直さない', createCalls() - before3b === 1 && (await app.evaluate(() => window.__shared.text)).includes(issuedUrl))
+  // 共有をキャンセルしても、同じリンクを使える
+  await setShareApi('abort')
+  await sheet.getByTestId('share-again').tap()
+  await app.getByTestId('share-notice').filter({ hasText: 'キャンセル' }).waitFor()
+  check('共有をキャンセル: 案内を出し、発行済みのリンクを再利用できる(発行し直さない)', createCalls() - before3b === 1 && (await sheet.getByTestId('share-again').count()) === 1)
   await sheet.getByRole('button', { name: '全文をコピー' }).tap()
   await app.getByRole('status').filter({ hasText: 'コピーしました' }).waitFor()
-  await shot(app, 'share-sheet')
-  const copied = await app.evaluate(() => navigator.clipboard.readText())
-  const issuedUrl = copied.match(/http:\/\/localhost:5314\/s#[A-Za-z0-9_-]{43}/)?.[0]
-  check('共有設定: 編集したメッセージに、作成したURLが入ってコピーされる', !!issuedUrl && copied.includes('編集した一文') && !copied.includes('［共有URL］'), copied)
+  check('全文をコピー: 発行したURLを含むメッセージ', (await app.evaluate(() => navigator.clipboard.readText())).includes(issuedUrl))
   await sheet.getByRole('button', { name: 'URLだけコピー' }).tap()
-  check('共有設定: URLだけをコピーできる', (await app.evaluate(() => navigator.clipboard.readText())) === issuedUrl)
-  // OSの共有メニュー(Web Share API)がある環境: メッセージとURLを渡す
-  await app.evaluate(() => {
-    Object.defineProperty(navigator, 'share', { configurable: true, value: async (data) => { window.__shared = data } })
-  })
-  await sheet.getByRole('button', { name: '共有', exact: true }).tap()
-  await app.waitForFunction(() => !!window.__shared)
-  const sharedData = await app.evaluate(() => window.__shared)
-  check('共有ボタン: OSの共有メニューに、URLを含むメッセージを渡す', sharedData.text.includes(issuedUrl) && sharedData.text.includes('編集した一文'), sharedData)
-  // 共有メニューが無い環境: メッセージをコピーする
-  await app.evaluate(() => Object.defineProperty(navigator, 'share', { configurable: true, value: undefined }))
-  await app.evaluate(() => navigator.clipboard.writeText(''))
-  await sheet.getByRole('button', { name: '共有', exact: true }).tap()
-  await app.getByRole('status').filter({ hasText: 'メッセージをコピーしました' }).waitFor()
-  check('共有ボタン: OSの共有メニューが使えない環境では、メッセージをコピーする', (await app.evaluate(() => navigator.clipboard.readText())).includes(issuedUrl))
-  const issuedRow = sql(`select array_to_string(kinds, ',') || ' ' || start_date || ' ' || end_date from schedule_shares where team_id = '${TEAM}' order by created_at desc limit 1`)
-  const nextSun = addDays(D, 7 - new Date(`${D}T00:00:00Z`).getUTCDay())
-  check('共有設定: 来週(日曜〜土曜)の具体的な日付で発行される', issuedRow === `attendance,availability ${nextSun} ${addDays(nextSun, 6)}`, issuedRow)
+  check('URLだけコピー', (await app.evaluate(() => navigator.clipboard.readText())) === issuedUrl)
+  await shot(app, 'share-sheet')
+  // 発行したURLを、ログイン情報のないブラウザで開く: 選んだ日付・予定だけ
   const opened = await openShare(issuedUrl.split('#')[1])
   await opened.getByTestId('shared-team').waitFor({ timeout: 15000 })
-  check('発行したURLを、ログイン情報のないブラウザで開ける', (await opened.getByTestId('shared-team').textContent()) === 'TEAM A')
-  // 設定を変えると、作り直すまでコピーできない(前の設定のURLを送らない)
-  await sheet.getByRole('button', { name: '参加可能時間', exact: true }).tap()
-  check('共有設定: 設定を変えると「リンクを作成」に戻る', (await sheet.getByRole('button', { name: 'リンクを作成' }).count()) === 1 && (await sheet.getByRole('button', { name: '全文をコピー' }).count()) === 0)
+  const openedDates = await opened.getByTestId('shared-dates').textContent()
+  check('発行したURLを開ける: 選んだ日付を表示(連続しない日付)', (await opened.getByTestId('shared-team').textContent()) === 'TEAM A' && openedDates.split('・').length === 3, openedDates)
+  // 選択を変えると、発行済みのリンクは使わない(古いリンクをメッセージに入れない)。iOS で共有メニューを開けない場合(NotAllowedError)
+  await tapDate(N15)
+  check('選択を変えると「リンクを作成し共有する」に戻る(前のリンクは使わない)', (await sheet.getByTestId('share-create').count()) === 1 && (await sheet.getByTestId('share-again').count()) === 0)
+  await setShareApi('notallowed')
+  await sheet.getByTestId('share-create').tap()
+  await sheet.getByTestId('share-again').waitFor({ timeout: 15000 })
+  await app.getByTestId('share-notice').filter({ hasText: '「共有する」を押して' }).waitFor()
+  await sheet.getByRole('button', { name: '全文をコピー' }).tap()
+  await app.getByRole('status').filter({ hasText: 'コピーしました' }).waitFor()
+  const copied2 = await app.evaluate(() => navigator.clipboard.readText())
+  const issuedUrl2 = copied2.match(/http:\/\/localhost:5314\/s#[A-Za-z0-9_-]{43}/)?.[0]
+  check('共有メニューを開けない(iOS で発行の通信の後): 発行済みのリンクの「共有する」「コピー」を出す・新しいURLだけを入れる', createCalls() - before3b === 2 && !!issuedUrl2 && issuedUrl2 !== issuedUrl && !copied2.includes(issuedUrl), { creates: createCalls() - before3b })
+  await setShareApi('ok')
+  await sheet.getByTestId('share-again').tap()
+  await app.waitForFunction(() => !!window.__shared)
+  check('「共有する」(新しいユーザー操作)で共有メニューを開く・発行し直さない', createCalls() - before3b === 2 && (await app.evaluate(() => window.__shared.text)).includes(issuedUrl2))
+  // 共有メニューが無い環境: 発行してメッセージをコピー
+  await tapDate(N8)
+  await setShareApi('none')
+  await app.evaluate(() => navigator.clipboard.writeText(''))
+  await sheet.getByTestId('share-create').tap()
+  await app.getByTestId('share-notice').filter({ hasText: 'メッセージをコピーしました' }).waitFor({ timeout: 15000 })
+  check('共有メニューが無い環境: 発行し、URLを含むメッセージをコピーする', /\/s#[A-Za-z0-9_-]{43}/.test(await app.evaluate(() => navigator.clipboard.readText())))
+  // 発行に失敗したときは、共有メニューを開かない
+  await tapDate(N8)
+  await setShareApi('ok')
+  ctl.failCreate = 1
+  await sheet.getByTestId('share-create').tap()
+  await sheet.getByTestId('share-error').filter({ hasText: 'リンクを作成できませんでした' }).waitFor({ timeout: 15000 })
+  check('発行に失敗: 共有メニューを開かず、理由を表示する(もう一度押せる)', (await app.evaluate(() => window.__shareCalls)) === 0 && (await sheet.getByTestId('share-create').isEnabled()))
   // 発行済みのリンク: 同じ端末で発行したURLを再コピー → 無効化
   await sheet.getByRole('button', { name: /発行済みのリンク/ }).tap()
   const issuedList = sheet.getByTestId('issued-links')
   await issuedList.getByRole('button', { name: 'URLをコピー' }).first().waitFor({ timeout: 10000 })
-  await issuedList.getByRole('button', { name: 'URLをコピー' }).first().tap()
-  check('発行済みのリンク: 同じ端末で発行したURLを再コピーできる', (await app.evaluate(() => navigator.clipboard.readText())) === issuedUrl)
-  await issuedList.getByRole('button', { name: '無効化' }).first().tap()
-  await issuedList.getByRole('button', { name: '無効にする' }).first().tap()
-  await app.getByRole('status').filter({ hasText: 'リンクを無効にしました' }).waitFor()
+  const firstId = sql(`select id from schedule_shares where team_id = '${TEAM}' and selected_dates is not null order by created_at limit 1`)
+  await sheet.getByRole('button', { name: /発行済みのリンク/ }).tap()
+  await rest('/rpc/manage_schedule_share', { method: 'POST', body: JSON.stringify({ p_share_id: firstId, p_action: 'revoke' }) }, USER)
   await visible(opened)
   await opened.getByText('このリンクは無効になりました').waitFor({ timeout: 10000 })
   check('発行済みのリンク: 無効化すると、開いている共有画面もすぐに使えなくなる', true)
@@ -318,9 +397,9 @@ try {
   await app.getByRole('button', { name: /練習 06:30〜07:00/ }).first().tap()
   await app.getByRole('button', { name: 'この予定の出欠を共有' }).tap()
   const sheet2 = app.getByRole('dialog')
-  await app.waitForFunction(() => document.querySelector('textarea[aria-label="共有メッセージ"]')?.value.includes('06:30'), null, { timeout: 10000 }).catch(() => {})
-  const msg2 = await sheet2.getByLabel('共有メッセージ').inputValue()
-  check('練習予定の詳細から: その予定だけの出欠回答として開く', msg2.startsWith('【TEAM A｜練習の出欠確認】') && msg2.includes('06:30〜07:00') && msg2.includes('練習の出欠の回答をお願いします。') && (await sheet2.getByRole('checkbox', { checked: true }).count()) >= 1, msg2)
+  await sheet2.locator(`[data-testid="share-day"][data-date="${D1}"][data-type="attendance"]`).waitFor({ timeout: 10000 })
+  const msg2 = await sheet2.getByTestId('share-message').textContent()
+  check('練習予定の詳細から: その日・その予定を選んだ状態で開く(出欠)', msg2.includes('■ 出欠の回答') && msg2.includes('06:30〜07:00') && msg2.includes('練習の出欠の回答をお願いします。') && (await sheet2.getByTestId('share-day').count()) === 1 && (await sheet2.getByRole('checkbox', { checked: true }).count()) === 1, msg2)
   await app.keyboard.press('Escape')
 
   // ===== 4. 再読み込み(同じブラウザ): メンバーは端末に記憶せず、選び直す =====

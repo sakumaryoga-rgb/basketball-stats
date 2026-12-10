@@ -1,7 +1,9 @@
 // スケジュール共有(LINE等で送るリンク)の、期間の確定・メッセージの作成・発行したURLの端末内の保存。
-// 期間・有効期限の上限はサーバー(create_schedule_share)でも確認する。ここでは発行前に画面で案内するために同じ規則を使う
+// 期間・有効期限の上限はサーバー(create_schedule_share・create_schedule_share_dates)でも確認する。ここでは発行前に画面で案内するために同じ規則を使う
 import { addDays, formatEventTime, weekStartOf } from '@/lib/schedule'
 import { parseLocalDate, toDateStr } from '@/lib/dates'
+import { CANONICAL_ORIGIN } from '@/lib/announcementShare'
+import { isPreviewDeployment } from '@/lib/deployEnv'
 
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
 
@@ -105,8 +107,105 @@ export function expiryDate(end, deadline) {
   return addDays(lastDay(end, deadline), EXPIRES_AFTER_DAYS)
 }
 
-export function shareUrl(token, origin = typeof window !== 'undefined' ? window.location.origin : '') {
+// 共有リンクのURLの origin。本番(と本番の別名・アプリ内ブラウザ)では常に本番の正規のURL。
+// Preview・手元の開発環境では、その環境で開けるよう表示中の origin(Preview はチームの開発・テスト専用の確認だけに使う)
+export function shareOrigin() {
+  if (typeof window === 'undefined') return CANONICAL_ORIGIN
+  const host = window.location.hostname
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || isPreviewDeployment()) return window.location.origin
+  return CANONICAL_ORIGIN
+}
+
+export function shareUrl(token, origin = shareOrigin()) {
   return `${origin}/s#${token}`
+}
+
+// --- 日付を個別に選ぶ共有(Migration 047 の create_schedule_share_dates) ---
+// 回答の種類は日ごとに自動で決める: 予定のない日 = 参加可能時間、予定のある日 = 選んだ予定の出欠。
+// 1日に複数の予定がある場合は、予定ごとに含める/含めないを選べる(含めない予定は、リンクから見えず回答もできない。サーバーでも拒否する)
+export const MAX_SHARE_EVENTS = 100
+
+// dates: 選んだ日付(順不同)、events: 予定(練習・公式戦・大会)、excluded: 含めない予定の ID の Set
+// 戻り値: 日付の順に { date, type: 'availability' | 'attendance', events: その日のすべての予定, chosen: 含める予定 }
+export function planShareDays(dates, events, excluded = new Set()) {
+  return [...new Set(dates)].sort().map((date) => {
+    const all = events.filter((e) => e.game_date === date)
+    return { date, type: all.length ? 'attendance' : 'availability', events: all, chosen: all.filter((e) => !excluded.has(e.id)) }
+  })
+}
+
+// サーバーへ送る値
+export function datesShareRequest(days) {
+  return {
+    dates: days.map((d) => d.date),
+    availabilityDates: days.filter((d) => d.type === 'availability').map((d) => d.date),
+    eventIds: days.flatMap((d) => (d.type === 'attendance' ? d.chosen.map((e) => e.id) : [])),
+  }
+}
+
+export function shareKindsOf(days) {
+  const kinds = []
+  if (days.some((d) => d.type === 'attendance')) kinds.push('attendance')
+  if (days.some((d) => d.type === 'availability')) kinds.push('availability')
+  return kinds
+}
+
+// 発行できる設定か(できない場合は理由)。サーバー(create_schedule_share_dates)と同じ規則
+export function validateDatesShare({ days, deadline }, today) {
+  if (!days.length) return '共有する日付を選んでください'
+  if (days.length > MAX_SPAN_DAYS) return `共有できる日付は${MAX_SPAN_DAYS}日までです`
+  const start = days[0].date
+  const end = days.at(-1).date
+  const base = validateShare({ start, end, kinds: ['availability'], deadline }, today)
+  if (base) return base.replace('共有できる期間は', '最初の日から最後の日までは')
+  const empty = days.find((d) => d.type === 'attendance' && d.chosen.length === 0)
+  if (empty) return `${dateWithDay(empty.date)}は予定がある日のため、共有する予定を1つ以上選んでください(または日付の選択を解除してください)`
+  if (days.reduce((n, d) => n + d.chosen.length, 0) > MAX_SHARE_EVENTS) return `共有できる予定は${MAX_SHARE_EVENTS}件までです`
+  return null
+}
+
+// 日付の一覧の表示(連続する日は「〜」でまとめる): 12/6(日)・12/13(日) / 12/1(火)〜12/3(木)
+export function formatDateList(dates) {
+  const sorted = [...new Set(dates)].sort()
+  const runs = []
+  for (const d of sorted) {
+    const last = runs.at(-1)
+    if (last && addDays(last.end, 1) === d) last.end = d
+    else runs.push({ start: d, end: d })
+  }
+  return runs
+    .map((r) => (r.start === r.end ? dateWithDay(r.start) : daysBetween(r.start, r.end) === 1 ? `${dateWithDay(r.start)}・${dateWithDay(r.end)}` : `${dateWithDay(r.start)}〜${dateWithDay(r.end)}`))
+    .join('・')
+}
+
+function eventLine(e) {
+  return e.kind === 'tournament' ? `大会${e.name ? ` ${e.name}` : ''}` : e.kind === 'official' ? `公式戦${e.opponent_name ? ` vs ${e.opponent_name}` : ''}` : '練習'
+}
+
+// 共有メッセージ(自動作成。編集はしない): チーム名・対象日・参加可能時間/出欠の依頼・回答期限・リンク
+export function buildDatesShareMessage({ teamName, days, deadline, url }) {
+  const avail = days.filter((d) => d.type === 'availability').map((d) => d.date)
+  const chosen = days.flatMap((d) => (d.type === 'attendance' ? d.chosen : []))
+  const lines = [`【${teamName}｜スケジュール確認】`, '']
+  if (avail.length) {
+    lines.push('■ 参加できる時間帯の入力', formatDateList(avail), '')
+  }
+  if (chosen.length) {
+    lines.push('■ 出欠の回答')
+    for (const e of chosen) {
+      lines.push(`${dateWithDay(e.game_date)}${e.start_time ? formatEventTime(e) : ` ${formatEventTime(e)}`} ${eventLine(e)}`)
+      if (e.location) lines.push(e.location)
+    }
+    lines.push('')
+  }
+  if (deadline) lines.push(`回答期限:${dateWithDay(deadline)}`, '')
+  const notOnlyPractice = chosen.some((e) => e.kind === 'official' || e.kind === 'tournament')
+  const attendanceAsk = notOnlyPractice ? '出欠の回答' : '練習の出欠の回答'
+  if (avail.length && chosen.length) lines.push(`参加できる時間帯の入力と、${attendanceAsk}をお願いします。`)
+  else if (avail.length) lines.push('参加できる時間帯の入力をお願いします。')
+  else lines.push(`${attendanceAsk}をお願いします。`)
+  lines.push('', url)
+  return lines.join('\n')
 }
 
 // 共有メッセージ(LINE等にそのまま送れる文面)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, ChevronLeft, CloudOff, Loader2, Plus, Share2, Users, UserRound } from 'lucide-react'
 import { usePlayers } from '@/hooks/usePlayers'
@@ -135,8 +135,31 @@ export function PracticeSchedule({ teamId, teamName }) {
   }
 
   const [openEventId, setOpenEventId] = useState(null)
-  const [create, setCreate] = useState(null) // 練習の作成({ defaults: 日付・時刻 })
-  const [shareInitial, setShareInitial] = useState(null) // 共有シートの初期値(開いている間だけ)
+  const [create, setCreate] = useState(null) // 練習の作成({ defaults: 日付・時刻, fromShare: 共有シートの「予定を作成」から })
+  // 共有シート: { key, initial }(共有の操作の間だけ)。予定の作成・練習予定の詳細へ移る間は閉じる(shareOpen = false)が、
+  // シートの状態(選んだ日付・予定・回答期限・発行済みのリンク)は残し、戻ったときに続きから操作できる
+  const [share, setShare] = useState(null)
+  const [shareOpen, setShareOpen] = useState(false)
+  const shareSeq = useRef(0)
+  const [shareEventsVersion, setShareEventsVersion] = useState(0)
+  const [returnToShare, setReturnToShare] = useState(false) // 練習予定の詳細を閉じたら共有シートへ戻る
+  const createSaved = useRef(false) // 共有シートから始めた作成が成功した(閉じたときに共有シートへ戻さず、練習予定の詳細を表示する)
+  function openShare(initial) {
+    shareSeq.current += 1
+    setShare({ key: shareSeq.current, initial })
+    setShareOpen(true)
+    setReturnToShare(false)
+  }
+  function closeShare() {
+    setShareOpen(false)
+    setShare(null)
+    setReturnToShare(false)
+  }
+  function resumeShare() {
+    setReturnToShare(false)
+    setShareEventsVersion((v) => v + 1)
+    setShareOpen(true)
+  }
   const shareAvailable = useShareAvailable(detected, teamId, entitled)
   // この端末に保存した共有リンクのURLのうち、有効期限を過ぎたものを消す
   useEffect(() => {
@@ -243,7 +266,7 @@ export function PracticeSchedule({ teamId, teamName }) {
             variant="outline"
             size="icon"
             aria-label="スケジュールを共有"
-            onClick={() => setShareInitial({ periodKey: 'custom', custom: { start: weekStart, end: weekEnd }, kinds: ['availability'] })}
+            onClick={() => openShare({ dates: dates.filter((d) => d >= today) })}
           >
             <Share2 className="size-4" />
           </Button>
@@ -421,19 +444,34 @@ export function PracticeSchedule({ teamId, teamName }) {
             <p className="text-xs font-bold text-muted-foreground">未回答</p>
             <PlayerChips players={onDay.unset} />
           </div>
-          {backend === 'supabase' && (
-            <div className="border-t pt-3">
-              <Button
-                variant="outline"
-                className="h-11 w-full rounded-xl text-xs"
-                onClick={() =>
-                  !blockedInPreview() &&
-                  setCreate({ defaults: { date: activeDate, start: '', end: '' } })
-                }
-              >
-                <Plus className="size-4" />
-                この日に練習を作成
-              </Button>
+          {(backend === 'supabase' || shareAvailable) && (
+            <div className="flex flex-col gap-2 border-t pt-3">
+              {backend === 'supabase' && (
+                <Button
+                  variant="outline"
+                  className="h-11 w-full rounded-xl text-xs"
+                  onClick={() =>
+                    !blockedInPreview() &&
+                    setCreate({ defaults: { date: activeDate, start: '', end: '' } })
+                  }
+                >
+                  <Plus className="size-4" />
+                  この日に練習を作成
+                </Button>
+              )}
+              {/* その日を選んだ状態で共有シートを開く(予定の有無で、参加可能時間/出欠の確認を自動で決める)。権限は SCHEDULE の共有と同じ */}
+              {shareAvailable && (
+                <Button
+                  variant="outline"
+                  className="h-11 w-full rounded-xl text-xs"
+                  disabled={activeDate < today}
+                  onClick={() => openShare({ dates: [activeDate] })}
+                  data-testid="share-this-day"
+                >
+                  <Share2 className="size-4" />
+                  この日のスケジュール確認を共有する
+                </Button>
+              )}
             </div>
           )}
         </section>
@@ -501,7 +539,11 @@ export function PracticeSchedule({ teamId, teamName }) {
       <EventSheet
         key={openEventId ?? 'none'}
         event={openEvent}
-        onOpenChange={(next) => !next && setOpenEventId(null)}
+        onOpenChange={(next) => {
+          if (next) return
+          setOpenEventId(null)
+          if (returnToShare) resumeShare()
+        }}
         roster={roster}
         masksByPlayer={availability.byDate.get(openEvent?.game_date) ?? new Map()}
         responses={openEvent ? ctl.responsesFor(openEvent) : new Map()}
@@ -514,31 +556,60 @@ export function PracticeSchedule({ teamId, teamName }) {
           shareAvailable
             ? (event) => {
                 setOpenEventId(null)
-                setShareInitial({ periodKey: 'custom', custom: { start: event.game_date, end: event.game_date }, kinds: ['attendance'], eventIds: [event.id], singleEvent: true })
+                // 共有シートの「予定を作成」から来たときは、選択を残した共有シートへ戻る(作成した予定はその日の出欠の確認に含まれる)
+                if (returnToShare) resumeShare()
+                else openShare({ dates: [event.game_date], eventIds: [event.id] })
               }
             : null
         }
       />
 
-      {shareInitial && (
+      {share && (
         <ScheduleShareSheet
-          open
-          onOpenChange={(next) => !next && setShareInitial(null)}
+          key={share.key}
+          open={shareOpen}
+          onOpenChange={(next) => !next && closeShare()}
           teamId={teamId}
           teamName={teamName}
           backend={backend}
-          initial={shareInitial}
+          initial={share.initial}
           readOnly={previewReadOnly}
+          eventsVersion={shareEventsVersion}
+          onCreateEvent={
+            backend === 'supabase'
+              ? (date) => {
+                  if (blockedInPreview()) return
+                  setShareOpen(false)
+                  setCreate({ defaults: { date, start: '', end: '' }, fromShare: true })
+                }
+              : null
+          }
         />
       )}
 
       {create && (
         <PracticeSessionSheet
           open
-          onOpenChange={(next) => !next && setCreate(null)}
+          onOpenChange={(next) => {
+            if (next) return
+            const fromShare = create.fromShare
+            const saved = createSaved.current
+            createSaved.current = false
+            setCreate(null)
+            // 共有シートから作成を始めてキャンセルしたときは、選択を残した共有シートへ戻る(作成に成功したときは練習予定の詳細へ移る)
+            if (fromShare && !saved) resumeShare()
+          }}
           defaults={create.defaults}
           onSave={async (form) => {
-            await createPracticeSession(teamId, form)
+            const row = await createPracticeSession(teamId, form)
+            if (create.fromShare) {
+              // 作成した練習予定の詳細(チーム全体の表示で練習予定をタップしたときと同じ画面)へ移る。リンクは発行しない。
+              // 詳細を閉じる・「共有」を押すと、選択を残した共有シートへ戻る
+              createSaved.current = true
+              updateParams({ date: row.session_date, week: weekStartOf(row.session_date) })
+              setOpenEventId(row.id)
+              setReturnToShare(true)
+            }
             await refreshEvents()
           }}
         />

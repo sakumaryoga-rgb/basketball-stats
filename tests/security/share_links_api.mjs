@@ -79,6 +79,11 @@ const shAttend = await mkShare(['events', 'attendance'], jstDate(0), jstDate(7),
 const shRevoked = await mkShare(['events', 'attendance'], jstDate(0), jstDate(7), 'SECRET-SHARE-TITLE-3')
 const shExpired = await mkShare(['events', 'attendance'], jstDate(0), jstDate(7), 'SECRET-SHARE-TITLE-4')
 const tokenOf = (x) => x?.token ?? x?.[0]?.token
+// 日付を個別に選んだ共有リンク(Migration 047。047 を適用したDBだけ): 予定のある日(3日後・練習 IN だけ)と、予定のない日(5日後・参加可能時間)。間の4日後は含めない
+const HAS047 = sql(`select to_regprocedure('public.create_schedule_share_dates(uuid, date[], date[], uuid[], text, date)') is not null`) === 't'
+const shDates = HAS047
+  ? JSON.parse((await rpc('create_schedule_share_dates', { p_team_id: A, p_dates: [jstDate(3), jstDate(5)], p_availability_dates: [jstDate(5)], p_event_ids: ['aaaaaaaa-5555-0000-0000-000000000001'], p_title: 'SECRET-SHARE-TITLE-5', p_deadline: null }, MEMBER)).text)
+  : null
 const shareIdOf = (x) => x?.id ?? x?.share_id ?? x?.[0]?.id ?? x?.[0]?.share_id
 check('準備: 招待リンク・共有リンクを発行できた(メンバー)', typeof inviteToken === 'string' && [shEvents, shAttend, shRevoked, shExpired].every((x) => typeof tokenOf(x) === 'string'), { inviteToken: typeof inviteToken, shEvents })
 await rpc('manage_schedule_share', { p_share_id: shareIdOf(shRevoked), p_action: 'revoke' }, MEMBER)
@@ -233,6 +238,42 @@ const wAtt = await rest('/event_attendance', { method: 'POST', body: { team_id: 
 const wAv = await rest('/player_availability', { method: 'POST', body: { team_id: B, player_id: PLAYER_B, date: jstDate(6), hour_mask: 7 }, token: U2T })
 check('プロ版: 権限のないチームのメンバーは、自分のチームでも出欠・参加できる日時を書き込めない(RLS の RESTRICTIVE ポリシー)', wAtt.status >= 400 && wAv.status >= 400 && sql(`select count(*) from event_attendance where team_id = '${B}'`) === '0' && sql(`select count(*) from player_availability where team_id = '${B}' and date = '${jstDate(6)}'`) === '0', [wAtt.status, wAv.status])
 info('get_team_entitlements(TEAM B・自チーム)', ent.text.slice(0, 160))
+
+// ===== 日付を個別に選んだ共有リンク(Migration 047) =====
+if (HAS047) {
+  // リンクを開くと、その共有リンクの利用回数(last_used_at・calls_on・calls_today。039 の上限の判定用)だけが変わる。
+  // それ以外が変わらないことを確かめるため、試行の前の利用回数を控え、試行の後に戻してから比べる
+  sql(`drop table if exists public.tmp_share_counters; create table public.tmp_share_counters as select id, last_used_at, calls_on, calls_today from schedule_shares where team_id = '${A}'`)
+  const fp047 = fingerprint()
+  const anonTok = jwt({ role: 'anon' })
+  const t5 = tokenOf(shDates)
+  check('047: 日付を個別に選んだリンクを発行できた(メンバー)', typeof t5 === 'string' && t5.length === 43, shDates)
+  const g5 = JSON.parse((await rpc('get_shared_schedule', { p_token: t5, p_player_id: PLAYER_A }, anonTok)).text)
+  check('047: 選んだ予定だけを返す(期間外・選んでいない予定の場所を含まない)', JSON.stringify(g5.events.map((e) => e.id)) === JSON.stringify(['aaaaaaaa-5555-0000-0000-000000000001']) && !JSON.stringify(g5).includes('SECRET-PRACTICE-LOC-OUT'), g5.events)
+  check('047: 選んだ選手の参加可能時間は、参加可能時間を聞く日だけ返す(間の日の登録を返さない)', JSON.stringify(g5.member.availability) === '[]', g5.member)
+  check('047: 選んだ日付・参加可能時間の日を返す(連続しない)', JSON.stringify(g5.share.selected_dates) === JSON.stringify([jstDate(3), jstDate(5)]) && JSON.stringify(g5.share.availability_dates) === JSON.stringify([jstDate(5)]))
+  const out1 = JSON.parse((await rpc('save_shared_availability', { p_token: t5, p_player_id: PLAYER_A, p_changes: [{ date: jstDate(4), hour_mask: 1 }] }, anonTok)).text)
+  const out2 = JSON.parse((await rpc('save_shared_availability', { p_token: t5, p_player_id: PLAYER_A, p_changes: [{ date: jstDate(3), hour_mask: 1 }] }, anonTok)).text)
+  const out3 = JSON.parse((await rpc('save_shared_attendance', { p_token: t5, p_game_id: 'aaaaaaaa-5555-0000-0000-000000000002', p_player_id: PLAYER_A, p_response: 'no', p_schedule_key: 'x' }, anonTok)).text)
+  const out4 = JSON.parse((await rpc('save_shared_attendance_note', { p_token: t5, p_game_id: 'aaaaaaaa-5555-0000-0000-000000000002', p_player_id: PLAYER_A, p_note: 'x' }, anonTok)).text)
+  check('047: 範囲外への書き込みはサーバーで拒否(間の日・予定の日の参加可能時間、選んでいない予定の出欠・メモ)', [out1, out2, out3, out4].every((r) => r.status === 'out_of_scope'), [out1, out2, out3, out4])
+  // 改ざん: リンクの範囲(選んだ日付・予定)を、テーブルの直接の変更で広げられない
+  const id5 = shareIdOf(shDates)
+  const tamper1 = await rest(`/schedule_shares?id=eq.${id5}`, { method: 'PATCH', body: { selected_dates: null, availability_dates: null, event_ids: null }, token: MEMBER })
+  const tamper2 = await rest(`/schedule_shares?id=eq.${id5}`, { method: 'PATCH', body: { selected_dates: null }, token: anonTok })
+  check('047: メンバー・未ログインとも、テーブルの直接の変更で範囲を広げられない', tamper1.status >= 400 && tamper2.status >= 400 && sql(`select selected_dates is not null and availability_dates is not null and event_ids is not null from schedule_shares where id = '${id5}'`) === 't', [tamper1.status, tamper2.status])
+  const cAnon = await rpc('create_schedule_share_dates', { p_team_id: A, p_dates: [jstDate(5)], p_availability_dates: [jstDate(5)] }, anonTok)
+  const cOutsider = await rpc('create_schedule_share_dates', { p_team_id: A, p_dates: [jstDate(5)], p_availability_dates: [jstDate(5)] }, personas.チーム未所属の匿名ユーザー)
+  const cOther = await rpc('create_schedule_share_dates', { p_team_id: B, p_dates: [jstDate(5)], p_availability_dates: [jstDate(5)] }, personas.他チームのメンバー)
+  const cForeignEvent = await rpc('create_schedule_share_dates', { p_team_id: A, p_dates: [jstDate(6)], p_availability_dates: null, p_event_ids: [sql(`select id from practice_sessions where team_id = '${B}' limit 1`) || '00000000-0000-0000-0000-000000000000'] }, MEMBER)
+  check('047: 未ログイン・チーム未所属・プロ版の権限のないチーム・他チームの予定の指定では発行できない', [cAnon, cOutsider, cOther, cForeignEvent].every((r) => r.status >= 400), [cAnon.status, cOutsider.status, cOther.status, cForeignEvent.status])
+  const gLegacy = JSON.parse((await rpc('get_shared_schedule', { p_token: tokenOf(shAttend), p_player_id: PLAYER_A }, anonTok)).text)
+  check('047: 既存のリンク(047 の前に発行)は従来どおり(期間内の予定・参加可能時間の範囲を変えない)', gLegacy.share.selected_dates === null && gLegacy.events.some((e) => e.id === 'aaaaaaaa-5555-0000-0000-000000000001'), gLegacy.share)
+  sql(`update schedule_shares s set last_used_at = t.last_used_at, calls_on = t.calls_on, calls_today = t.calls_today from public.tmp_share_counters t where s.id = t.id; drop table public.tmp_share_counters`)
+  check('047: 試行の前後で TEAM A のデータは変わらない(共有リンクの利用回数を除く)', fingerprint() === fp047)
+} else {
+  info('047', '未適用のDB(047 の確認は省略)')
+}
 
 // ===== いいね(Migration 046 は未適用) =====
 const likeFns = await rpc('get_announcement_like', { p_announcement_id: '2026-12-08-update' }, u3)

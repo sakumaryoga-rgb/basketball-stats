@@ -13,7 +13,7 @@ function BackToSchedule({ date }) {
 }
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <MemoryRouter initialEntries={[`/practice/schedule?date=${q.get('date')}`]}>
+    <MemoryRouter initialEntries={[`/practice/schedule?date=${q.get('date')}${q.get('mode') ? `&mode=${q.get('mode')}` : ''}`]}>
       <div className="mx-auto max-w-lg p-4">
         <Routes>
           <Route path="/practice/schedule" element={<PracticeSchedule teamId={q.get('team')} teamName="TEAM A" />} />

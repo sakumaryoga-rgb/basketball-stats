@@ -50,13 +50,22 @@ export async function likeWriteAvailability() {
   return data?.session?.access_token ? 'ok' : 'no-session'
 }
 
+// サーバーが拒否した理由(Migration 046 の set_announcement_like のエラーコード)。画面の案内の切り替えにだけ使う(判定はサーバー側)
+//   42501 + 同意 … 最新の利用規約・プライバシーポリシーに同意した記録がない / 54000 … 呼び出しの回数の上限 / 55000 … 受付の停止中
+export function likeErrorReason(error) {
+  if (error?.code === '42501' && /同意/.test(error?.message ?? '')) return 'consent'
+  if (error?.code === '54000') return 'rateLimited'
+  if (error?.code === '55000') return 'stopped'
+  return null
+}
+
 // 自分のいいねを指定の状態にする(トグルではない。連打・再送しても結果は同じ)。{ status: 'ok', count, liked } | { status: 'error' }
 export async function setAnnouncementLike(announcementId, liked) {
   if (!ANNOUNCEMENT_LIKES_ENABLED || isPreviewDeployment()) return { status: 'error' }
   const { data, error } = await supabase.rpc('set_announcement_like', { p_announcement_id: announcementId, p_liked: liked })
   if (error) {
     console.error('いいねの保存に失敗しました', error.code ?? '', error.status ?? '')
-    return { status: 'error' }
+    return { status: 'error', reason: likeErrorReason(error) }
   }
   const row = Array.isArray(data) ? data[0] : data
   if (!row) return { status: 'error' }

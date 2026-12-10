@@ -7,14 +7,17 @@ drop function if exists public.set_announcement_like(text, boolean);
 drop function if exists public.get_announcement_like(text);
 drop function if exists public.get_announcement_likes(text[]);
 drop table if exists public.announcement_likes;
+drop table if exists public.announcement_like_calls;
+drop table if exists public.announcement_like_settings;
 drop table if exists public.announcement_like_targets;
 notify pgrst, 'reload schema';
 commit;
 
--- 期待値: 5つとも false
+-- 期待値: 6つとも false
 select
   to_regclass('public.announcement_like_targets') is not null                as targets_table,
   to_regclass('public.announcement_likes') is not null                       as likes_table,
   to_regprocedure('public.get_announcement_like(text)') is not null          as get_fn,
   to_regprocedure('public.set_announcement_like(text, boolean)') is not null as set_fn,
-  to_regprocedure('public.get_announcement_likes(text[])') is not null       as get_list_fn;
+  to_regprocedure('public.get_announcement_likes(text[])') is not null       as get_list_fn,
+  to_regclass('public.announcement_like_settings') is not null or to_regclass('public.announcement_like_calls') is not null as settings_tables;

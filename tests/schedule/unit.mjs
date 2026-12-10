@@ -129,6 +129,29 @@ check('日付タップ: 同じ日に練習と(大会に属さない)公式戦2�
 check('予定の種類の表示: 練習 = PRACTICE、公式戦 = GAME', S.eventTypeLabel({ kind: 'practice' }) === 'PRACTICE' && S.eventTypeLabel(officialEvent) === 'GAME')
 check('共有メッセージ: メンバーの名前・回答状況は入れない', !/未回答|参加者|人/.test(m1 + m2 + m3 + m4 + m6 + m7))
 check('共有URL: /s#トークン(トークンは # 以降)', H.shareUrl('abc', 'https://example.com') === 'https://example.com/s#abc')
+check('共有URL(v23.4.1): 画面のない環境・本番では本番の正規のURL', H.shareUrl('abc') === 'https://basketball-stats-mu.vercel.app/s#abc' && H.shareOrigin() === 'https://basketball-stats-mu.vercel.app')
+// 日付を個別に選ぶ共有(v23.4.1・Migration 047)
+const pe = [
+  { id: 'p1', kind: 'practice', game_date: '2026-12-13', start_time: '19:00:00', end_time: '21:00:00', location: '高円寺体育館' },
+  { id: 'p2', kind: 'practice', game_date: '2026-12-13', start_time: '09:00:00', end_time: '11:00:00', location: null },
+  { id: 'g1', kind: 'official', game_date: '2026-12-27', start_time: '10:00:00', end_time: null, location: '市民体育館', opponent_name: '相手' },
+]
+const sundays = ['2026-12-20', '2026-12-06', '2026-12-27', '2026-12-13']
+const plan = H.planShareDays(sundays, pe)
+check('自動判定: 日付の順・予定のない日は参加可能時間・予定のある日は出欠(連続しない日曜日だけ)', plan.map((d) => `${d.date}:${d.type}:${d.chosen.length}`).join(',') === '2026-12-06:availability:0,2026-12-13:attendance:2,2026-12-20:availability:0,2026-12-27:attendance:1')
+const req = H.datesShareRequest(H.planShareDays(sundays, pe, new Set(['p2'])))
+check('送る値: 選んだ日付・参加可能時間の日・選んだ予定だけ(外した予定 p2 を含めない・間の日を含めない)', JSON.stringify(req) === JSON.stringify({ dates: ['2026-12-06', '2026-12-13', '2026-12-20', '2026-12-27'], availabilityDates: ['2026-12-06', '2026-12-20'], eventIds: ['p1', 'g1'] }), req)
+check('回答の種類: 混在 = 出欠・参加可能時間の両方', JSON.stringify(H.shareKindsOf(plan)) === JSON.stringify(['attendance', 'availability']) && JSON.stringify(H.shareKindsOf(H.planShareDays(['2026-12-06'], pe))) === JSON.stringify(['availability']))
+const vd = (days, deadline = null, today = '2026-12-01') => H.validateDatesShare({ days, deadline }, today)
+check('検証: 日付なし・予定をすべて外した日・62日を超える範囲・過去の回答期限', vd([]) === '共有する日付を選んでください' && vd(H.planShareDays(['2026-12-13'], pe, new Set(['p1', 'p2']))).includes('予定がある日') && vd(H.planShareDays(['2026-12-02', '2027-02-05'], [])).includes('62日') && vd(plan, '2026-11-30') === '回答期限は今日以降にしてください' && vd(plan) === null)
+check('日付の一覧の表示: 連続する日をまとめる', H.formatDateList(['2026-12-03', '2026-12-01', '2026-12-02', '2026-12-06', '2026-12-08', '2026-12-09']) === '12/1(火)〜12/3(木)・12/6(日)・12/8(火)・12/9(水)')
+const dm = H.buildDatesShareMessage({ teamName: 'WEST PALACE', days: H.planShareDays(sundays, pe, new Set(['p2'])), deadline: '2026-12-05', url: 'https://x/s#t' })
+check('自動メッセージ: チーム名・参加可能時間の日・出欠の予定(外した予定なし)・回答期限・依頼文・最後にURL', dm === '【WEST PALACE｜スケジュール確認】\n\n■ 参加できる時間帯の入力\n12/6(日)・12/20(日)\n\n■ 出欠の回答\n12/13(日)19:00〜21:00 練習\n高円寺体育館\n12/27(日)10:00〜 公式戦 vs 相手\n市民体育館\n\n回答期限:12/5(土)\n\n参加できる時間帯の入力と、出欠の回答をお願いします。\n\nhttps://x/s#t', dm)
+const dmA = H.buildDatesShareMessage({ teamName: 'T', days: H.planShareDays(['2026-12-06'], []), url: 'u' })
+check('自動メッセージ: 参加可能時間だけ', dmA === '【T｜スケジュール確認】\n\n■ 参加できる時間帯の入力\n12/6(日)\n\n参加できる時間帯の入力をお願いします。\n\nu', dmA)
+check('自動メッセージ: メンバーの名前・回答状況は入れない', !/未回答|参加者|人/.test(dm + dmA))
+const C = await vite.ssrLoadModule('/src/lib/shareCalendar.js')
+check('カレンダー: 月の日付(日曜始まり・前後は空)・月の移動(年をまたぐ)', C.monthCells('2026-12-01').filter(Boolean).length === 31 && C.monthCells('2026-12-01').indexOf('2026-12-01') === 2 && C.monthCells('2026-12-01').length % 7 === 0 && C.shiftMonth('2026-12-01', 1) === '2027-01-01' && C.shiftMonth('2027-01-01', -1) === '2026-12-01' && C.monthStartOf('2026-12-27') === '2026-12-01')
 
 await vite.close()
 console.log(results.join('\n'))

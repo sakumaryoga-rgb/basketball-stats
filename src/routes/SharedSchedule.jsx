@@ -7,7 +7,7 @@ import { useAvailability } from '@/hooks/useAvailability'
 import { useAttendance } from '@/hooks/useAttendance'
 import { usePersonalSchedule } from '@/hooks/usePersonalSchedule'
 import { addDays, todayStr, weekDates, weekStartOf } from '@/lib/schedule'
-import { dateWithDay } from '@/lib/scheduleShare'
+import { dateWithDay, formatDateList } from '@/lib/scheduleShare'
 import { Basketball } from '@/components/fun/Basketball'
 import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
@@ -187,14 +187,29 @@ function SharedContent({ meta, today, onReload }) {
   const events = meta.events
   const joined = useJoinedTeam(teamId)
 
-  const firstWeek = weekStartOf(share.start_date)
-  const lastWeek = weekStartOf(share.end_date)
+  // 参加可能時間を入力できる日: 日付を個別に選んだリンク(migration 047 の後に発行。share.availability_dates)はその日だけ、
+  // それ以前のリンクは共有期間のすべての日(従来どおり)。サーバーも同じ範囲だけを保存する
+  const availabilityDates = useMemo(() => (Array.isArray(share.availability_dates) ? new Set(share.availability_dates) : null), [share.availability_dates])
+  const isEditableDate = useCallback(
+    (date) => (availabilityDates ? availabilityDates.has(date) : date >= share.start_date && date <= share.end_date),
+    [availabilityDates, share.start_date, share.end_date]
+  )
+  // 表示する週: 入力できる日を含む週だけ(連続しない日付のリンクで、入力できる日がない週は飛ばす)
+  const weeks = useMemo(() => {
+    if (availabilityDates) return [...new Set([...availabilityDates].map(weekStartOf))].sort()
+    const out = []
+    for (let w = weekStartOf(share.start_date); w <= weekStartOf(share.end_date); w = addDays(w, 7)) out.push(w)
+    return out
+  }, [availabilityDates, share.start_date, share.end_date])
+  const firstWeek = weeks[0] ?? weekStartOf(share.start_date)
+  const lastWeek = weeks.at(-1) ?? firstWeek
   const [weekStart, setWeekStart] = useState(() => {
     const w = weekStartOf(today)
-    return w >= firstWeek && w <= lastWeek ? w : firstWeek
+    return weeks.includes(w) ? w : (weeks.find((x) => x >= w) ?? firstWeek)
   })
+  const weekIndex = weeks.indexOf(weekStart)
   const dates = useMemo(() => weekDates(weekStart), [weekStart])
-  const editableDates = useMemo(() => new Set(dates.filter((d) => d >= share.start_date && d <= share.end_date)), [dates, share.start_date, share.end_date])
+  const editableDates = useMemo(() => new Set(dates.filter(isEditableDate)), [dates, isEditableDate])
 
   // 選んだ選手1人分だけを取得する(選手を選ぶまでは取得しない)。他の選手の回答は取得・表示しない
   const [memberForFetch, setMemberForFetch] = useState(null)
@@ -208,7 +223,7 @@ function SharedContent({ meta, today, onReload }) {
     roster,
     availability,
     attendance,
-    isEditableDate: (date) => date >= share.start_date && date <= share.end_date,
+    isEditableDate,
     blocked: blockedInPreview,
     autoAsk: writable,
     // 出欠のメモ: 共有リンクの関数が対応している(migration 043 の適用後。share.notes_supported)、出欠回答を含むリンクだけ。
@@ -250,8 +265,8 @@ function SharedContent({ meta, today, onReload }) {
         </h1>
         <p className="text-sm font-bold">{heading}</p>
         <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground tabular-nums">
-          <span>
-            {dateWithDay(share.start_date)}〜{dateWithDay(share.end_date)}
+          <span data-testid="shared-dates">
+            {Array.isArray(share.selected_dates) ? formatDateList(share.selected_dates) : `${dateWithDay(share.start_date)}〜${dateWithDay(share.end_date)}`}
           </span>
           {share.deadline && (
             <span className={cn('rounded-full px-2 py-0.5 font-bold', pastDeadline ? 'bg-destructive/10 text-destructive' : 'bg-muted text-foreground')} data-testid="shared-deadline">
@@ -269,10 +284,10 @@ function SharedContent({ meta, today, onReload }) {
           {firstWeek !== lastWeek && (
             <WeekNav
               label={`${dateWithDay(dates[0])} 〜 ${dateWithDay(dates[6])}`}
-              onPrev={() => setWeekStart(addDays(weekStart, -7))}
-              onNext={() => setWeekStart(addDays(weekStart, 7))}
-              prevDisabled={weekStart <= firstWeek}
-              nextDisabled={weekStart >= lastWeek}
+              onPrev={() => setWeekStart(weeks[weekIndex - 1] ?? weekStart)}
+              onNext={() => setWeekStart(weeks[weekIndex + 1] ?? weekStart)}
+              prevDisabled={weekIndex <= 0}
+              nextDisabled={weekIndex < 0 || weekIndex >= weeks.length - 1}
             />
           )}
           <PersonalScheduleGrid

@@ -1,30 +1,31 @@
-import { useEffect, useMemo, useState } from 'react'
-import { CalendarRange, Check, ChevronDown, Copy, Link2, ListChecks, MessageSquareText, Send, Timer } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CalendarPlus, CalendarRange, Check, ChevronDown, Copy, Link2, ListChecks, Loader2, Send, Share2, Timer } from 'lucide-react'
 import { GameSetupSheet, SetupSection } from '@/components/fun/GameSetupSheet'
+import { ShareCalendar } from '@/components/schedule/ShareCalendar'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { supabase } from '@/supabaseClient'
-import { formatEventTime, todayStr } from '@/lib/schedule'
+import { addDays, formatEventTime, todayStr } from '@/lib/schedule'
+import { monthStartOf } from '@/lib/shareCalendar'
 import {
-  PERIODS,
   KIND_LABELS,
-  SHARE_KINDS,
-  buildShareMessage,
+  buildDatesShareMessage,
   dateWithDay,
+  datesShareRequest,
   expiryDate,
   forgetLink,
   maxDeadline,
+  planShareDays,
   rememberLink,
-  resolvePeriod,
   savedLinks,
   shareUrl,
   shortDate,
-  validateShare,
+  validateDatesShare,
 } from '@/lib/scheduleShare'
 import { cn } from '@/lib/utils'
 
-const URL_PLACEHOLDER = '［共有URL］'
+const SELECTABLE_DAYS = 120 // 今日から選べる日数(リンクの有効期限の上限に合わせる。サーバーでも確認する)
 
 async function copyText(text) {
   try {
@@ -163,173 +164,229 @@ function IssuedLinks({ teamId, refreshKey, onNotice }) {
   )
 }
 
-// スケジュールの共有(LINE等で送るリンクとメッセージ)。SCHEDULE画面の右上と、練習予定の詳細(EventSheet)から開く。
-// 期間・内容・対象の予定・回答期限を選んでリンクを作り、メッセージと一緒に共有・コピーする
-export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backend, initial, readOnly }) {
+// スケジュールの共有(LINE等で送るリンクとメッセージ)。SCHEDULE画面の右上・チーム全体の日付の詳細・練習予定の詳細(EventSheet)から開く。
+// 共有する日付をカレンダーで選ぶ(1日・連続しない複数の日・なぞって範囲・月をまたいで選べる)。回答の種類は日ごとに自動で決める:
+//   予定のない日 = 参加可能時間、予定のある日 = 出欠(1日に複数の予定がある場合は予定ごとに含める/含めないを選べる)
+// メッセージは自動で作る(編集しない)。「リンクを作成し共有する」で、確認 → 発行 → 発行したURLをメッセージに入れる → OSの共有メニューの順に進む。
+//   ・発行中は重ねて発行しない(押せない・ローディング表示)。発行に失敗したときは共有メニューを開かない
+//   ・共有メニューを開けなかった(iOS で発行の通信の後にユーザー操作の扱いが切れた等)・キャンセルした場合は、発行済みのリンクを
+//     そのまま使う「共有する」「コピー」を表示する(もう一度発行しない)
+//   ・選んだ日付・予定・回答期限を変えると、発行済みのリンクは使わない(古いリンクをメッセージに入れない)
+// initial: { dates: ['YYYY-MM-DD', ...], eventIds?: [予定ID](その日の予定のうち、含める予定を限定する) }
+// onCreateEvent(date): 予定のない日の「予定を作成」(呼び出し側が作成の画面を開く。選択はこのシートの状態として残る)
+// eventsVersion: 予定を作成したときに呼び出し側が増やす(予定を取り直し、その日を出欠の確認に切り替える)
+export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backend, initial, readOnly, onCreateEvent, eventsVersion = 0 }) {
   const today = todayStr()
-  const [periodKey, setPeriodKey] = useState(initial?.periodKey ?? 'thisWeek')
-  const [custom, setCustom] = useState(initial?.custom ?? { start: today, end: today })
-  const [kinds, setKinds] = useState(initial?.kinds ?? ['availability'])
-  const [eventIds, setEventIds] = useState(initial?.eventIds ?? null) // null = 期間内のすべて
+  const lastSelectable = addDays(today, SELECTABLE_DAYS)
+  const [selected, setSelected] = useState(() => new Set((initial?.dates ?? []).filter((d) => d >= today)))
+  // 予定を限定した日: 日付 → 含める予定の ID の Set(ない日は、その日のすべての予定を含める)
+  const [picks, setPicks] = useState(() => {
+    const m = new Map()
+    if (initial?.eventIds?.length && initial?.dates?.length === 1) m.set(initial.dates[0], new Set(initial.eventIds))
+    return m
+  })
+  const [month, setMonth] = useState(() => monthStartOf([...(initial?.dates ?? [])].sort()[0] ?? today))
   const [deadline, setDeadline] = useState('')
-  const [edited, setEdited] = useState(null) // 編集したメッセージ(null = 自動作成のまま)
-  const [link, setLink] = useState(null) // { key, id, url, expiresAt }
+  const [link, setLink] = useState(null) // { key, id, url, expiresAt, message }
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [issuedVersion, setIssuedVersion] = useState(0)
 
-  const period = resolvePeriod(periodKey, today, custom)
-  const singleEvent = !!initial?.singleEvent
-  const usesEvents = kinds.includes('attendance')
-  const { events: periodEvents } = usePracticeEvents(backend, teamId, period.start, period.end)
-  // 練習・公式戦・大会(大会は migration 041 の適用後に予定として届く。共有リンクの関数も 041 で大会に対応)
-  const events = useMemo(() => periodEvents.filter((e) => !e.demo), [periodEvents])
-  const selectedEvents = usesEvents ? (eventIds ? events.filter((e) => eventIds.includes(e.id)) : events) : []
-  // 選んだ予定のうち、共有期間内のものだけを送る(期間を変えて期間外になった予定は含めない。サーバーでも確認する)
-  const selectedIds = usesEvents && eventIds ? selectedEvents.map((e) => e.id).sort() : null
-  const settings = { start: period.start, end: period.end, kinds: [...kinds].sort(), eventIds: selectedIds, deadline: deadline || null }
-  const settingsKey = JSON.stringify(settings)
-  const current = link?.key === settingsKey ? link : null
-  const invalid = validateShare({ ...settings, kinds }, today) || (selectedIds && selectedIds.length === 0 ? '共有する予定を選んでください' : null)
+  // 予定の取得範囲: 表示中の月と、選んだ日付を含む範囲
+  const sortedDates = useMemo(() => [...selected].sort(), [selected])
+  const monthEnd = addDays(monthStartOf(addDays(month, 31)), -1)
+  const from = sortedDates[0] && sortedDates[0] < month ? sortedDates[0] : month
+  const to = sortedDates.at(-1) && sortedDates.at(-1) > monthEnd ? sortedDates.at(-1) : monthEnd
+  const { events: rangeEvents, refresh: refreshEvents } = usePracticeEvents(backend, teamId, from, to)
+  // 練習・公式戦・大会(デモの予定は共有しない)
+  const events = useMemo(() => rangeEvents.filter((e) => !e.demo), [rangeEvents])
+  const eventDates = useMemo(() => new Set(events.map((e) => e.game_date)), [events])
+  // 予定を作成して戻ったとき・シートを開き直したときは、予定を取り直す(その日が出欠の確認に切り替わる)
+  useEffect(() => {
+    if (open) refreshEvents()
+  }, [open, eventsVersion, refreshEvents])
 
-  const auto = buildShareMessage({
-    teamName,
-    kinds,
-    start: period.start,
-    end: period.end,
-    title: period.title,
-    events: selectedEvents,
-    deadline: deadline || null,
-    url: current?.url ?? URL_PLACEHOLDER,
-    singleEvent,
-  })
-  const message = edited ?? auto
-  // 送る文面: 編集した文面でもURLが必ず入るようにする
-  function finalText() {
-    if (!current) return message
-    if (message.includes(current.url)) return message
-    if (message.includes(URL_PLACEHOLDER)) return message.replace(URL_PLACEHOLDER, current.url)
-    return `${message.trimEnd()}\n\n${current.url}`
-  }
+  const excluded = useMemo(() => {
+    const ex = new Set()
+    for (const e of events) {
+      const p = picks.get(e.game_date)
+      if (p && !p.has(e.id)) ex.add(e.id)
+    }
+    return ex
+  }, [events, picks])
+  const days = useMemo(() => planShareDays(sortedDates, events, excluded), [sortedDates, events, excluded])
+  const request = datesShareRequest(days)
+  const settingsKey = JSON.stringify({ ...request, eventIds: [...request.eventIds].sort(), deadline: deadline || null })
+  const current = link?.key === settingsKey ? link : null
+  const invalid = validateDatesShare({ days, deadline: deadline || null }, today)
+  const end = sortedDates.at(-1)
 
   function flash(text) {
     setNotice(text)
-    setTimeout(() => setNotice((n) => (n === text ? '' : n)), 2500)
+    setTimeout(() => setNotice((n) => (n === text ? '' : n)), 3000)
   }
 
-  function toggleKind(key) {
-    setKinds((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))
-  }
-
-  function toggleEvent(id) {
-    setEventIds((prev) => {
-      const base = prev ?? events.map((e) => e.id)
-      const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id]
-      return next.length === events.length && events.every((e) => next.includes(e.id)) ? null : next
+  function toggleEvent(date, id) {
+    setPicks((prev) => {
+      const next = new Map(prev)
+      const dayEvents = events.filter((e) => e.game_date === date)
+      const base = prev.get(date) ?? new Set(dayEvents.map((e) => e.id))
+      const set = new Set(base)
+      if (set.has(id)) set.delete(id)
+      else set.add(id)
+      if (dayEvents.every((e) => set.has(e.id))) next.delete(date)
+      else next.set(date, set)
+      return next
     })
   }
 
-  async function createLink() {
+  // 発行済みのリンクで共有する(発行はしない)。OSの共有メニュー → 使えなければメッセージをコピー
+  async function shareIssued(l) {
+    if (navigator.share) {
+      try {
+        await navigator.share({ text: l.message })
+        flash('共有しました')
+        return
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          flash('共有をキャンセルしました。下のボタンから同じリンクをもう一度共有できます')
+          return
+        }
+        // NotAllowedError(発行の通信の後にユーザー操作の扱いが切れた等)・非対応: 下の「共有する」「コピー」を使う
+        if (err?.name === 'NotAllowedError') {
+          flash('リンクを作成しました。「共有する」を押して送ってください')
+          return
+        }
+      }
+    }
+    flash((await copyText(l.message)) ? 'リンクを作成し、メッセージをコピーしました' : 'リンクを作成しました。下のボタンからコピーしてください')
+  }
+
+  async function createAndShare() {
+    if (busyRef.current) return
+    if (current) {
+      await shareIssued(current)
+      return
+    }
+    if (invalid) return
     if (readOnly) {
       setError('Preview版では、開発・テスト専用チーム以外のリンクは作成できません')
       return
     }
+    busyRef.current = true
     setBusy(true)
     setError('')
-    const { data, error: err } = await supabase.rpc('create_schedule_share', {
-      p_team_id: teamId,
-      p_kinds: kinds,
-      p_start: settings.start,
-      p_end: settings.end,
-      p_event_ids: settings.eventIds,
-      p_title: period.title,
-      p_deadline: settings.deadline,
-    })
-    setBusy(false)
-    const row = Array.isArray(data) ? data[0] : data
-    if (err || !row?.token) {
-      setError(err?.message && /[ぁ-んァ-ン一-龥]/.test(err.message) ? err.message : 'リンクを作成できませんでした。通信状況を確認してください')
-      return
+    // 送る内容は、押した時点の選択で固定する(発行中に選択を変えても、発行したリンクとメッセージは一致する)
+    const key = settingsKey
+    const snapshot = days
+    const snapDeadline = deadline || null
+    try {
+      const { data, error: err } = await supabase.rpc('create_schedule_share_dates', {
+        p_team_id: teamId,
+        p_dates: request.dates,
+        p_availability_dates: request.availabilityDates,
+        p_event_ids: request.eventIds,
+        p_title: '',
+        p_deadline: snapDeadline,
+      })
+      const row = Array.isArray(data) ? data[0] : data
+      if (err || !row?.token) {
+        setError(err?.message && /[ぁ-んァ-ン一-龥]/.test(err.message) ? err.message : 'リンクを作成できませんでした。通信状況を確認してください')
+        return
+      }
+      const url = shareUrl(row.token)
+      const message = buildDatesShareMessage({ teamName, days: snapshot, deadline: snapDeadline, url })
+      rememberLink(row.id, url, row.expires_at, teamId)
+      const issued = { key, id: row.id, url, expiresAt: row.expires_at, message }
+      setLink(issued)
+      setIssuedVersion((v) => v + 1)
+      await shareIssued(issued)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
     }
-    const url = shareUrl(row.token)
-    rememberLink(row.id, url, row.expires_at, teamId)
-    setLink({ key: settingsKey, id: row.id, url, expiresAt: row.expires_at })
-    setIssuedVersion((v) => v + 1)
   }
 
-  async function share() {
-    const text = finalText()
-    if (navigator.share) {
-      try {
-        await navigator.share({ text })
-        return
-      } catch (err) {
-        if (err?.name === 'AbortError') return
-        // 共有メニューを使えなかった場合はコピーにする
-      }
-    }
-    flash((await copyText(text)) ? 'メッセージをコピーしました' : 'コピーできませんでした')
-  }
+  const preview = buildDatesShareMessage({ teamName, days, deadline: deadline || null, url: current?.url ?? '(リンクを作成すると、ここにURLが入ります)' })
 
   return (
     <GameSetupSheet open={open} onOpenChange={onOpenChange} eyebrow="SHARE" title="スケジュールを共有" onSubmit={(e) => e.preventDefault()}>
-      <SetupSection icon={CalendarRange} title="PERIOD" sub={`${dateWithDay(period.start)}〜${dateWithDay(period.end)}`}>
-        <div className="grid grid-cols-3 gap-1.5">
-          {PERIODS.map((p) => (
-            <Chip key={p.key} active={periodKey === p.key} onClick={() => setPeriodKey(p.key)}>
-              {p.label}
-            </Chip>
-          ))}
-        </div>
-        {periodKey === 'custom' && (
-          <div className="grid grid-cols-2 gap-2">
-            <Input aria-label="開始日" type="date" value={custom.start} onChange={(e) => setCustom((c) => ({ start: e.target.value, end: c.end < e.target.value ? e.target.value : c.end }))} className="h-11 rounded-xl text-base" />
-            <Input aria-label="終了日" type="date" value={custom.end} min={custom.start} onChange={(e) => setCustom((c) => ({ ...c, end: e.target.value }))} className="h-11 rounded-xl text-base" />
-          </div>
+      <SetupSection icon={CalendarRange} title="PERIOD" sub={selected.size ? `${selected.size}日を選択中` : '日付をタップ・なぞって選択'}>
+        <ShareCalendar
+          month={month}
+          onMonthChange={setMonth}
+          minMonth={monthStartOf(today)}
+          maxMonth={monthStartOf(lastSelectable)}
+          selected={selected}
+          onChange={setSelected}
+          eventDates={eventDates}
+          isSelectable={(d) => d >= today && d <= lastSelectable}
+        />
+        {selected.size > 0 && (
+          <button type="button" onClick={() => setSelected(new Set())} className="self-end text-xs font-bold text-primary" data-testid="share-clear-dates">
+            一括解除
+          </button>
         )}
       </SetupSection>
 
-      <SetupSection icon={ListChecks} title="CONTENT">
-        <div className="grid grid-cols-1 gap-1.5">
-          {SHARE_KINDS.map((k) => (
-            <Chip key={k.key} active={kinds.includes(k.key)} onClick={() => toggleKind(k.key)} className="justify-start px-3">
-              {k.label}
-            </Chip>
-          ))}
-        </div>
-        {!usesEvents && (
-          <p className="text-xs text-muted-foreground" data-testid="share-no-events-hint">
-            参加可能時間だけのリンクには、練習・公式戦・大会の予定は表示されません。予定も表示するには「出欠回答」も選んでください。
-          </p>
-        )}
-        {usesEvents && (
-          <ul className="flex flex-col gap-1 rounded-2xl border p-1" aria-label="共有する予定">
-            {events.length === 0 && <li className="p-2 text-xs text-muted-foreground">この期間の練習・公式戦・大会はありません</li>}
-            {events.map((e) => {
-              const checked = !eventIds || eventIds.includes(e.id)
-              return (
-                <li key={e.id}>
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={checked}
-                    onClick={() => toggleEvent(e.id)}
-                    className="press flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left hover:bg-muted"
+      <SetupSection icon={ListChecks} title="CONTENT" sub="回答の種類は自動で決まります">
+        {days.length === 0 ? (
+          <p className="rounded-xl bg-muted px-3 py-3 text-center text-xs text-muted-foreground">カレンダーで共有する日付を選んでください</p>
+        ) : (
+          <ul className="flex flex-col gap-1.5" aria-label="共有する日付と内容" data-testid="share-days">
+            {days.map((d) => (
+              <li key={d.date} className="flex flex-col gap-1 rounded-xl border p-2" data-testid="share-day" data-date={d.date} data-type={d.type}>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold tabular-nums">{dateWithDay(d.date)}</span>
+                  <span
+                    className={cn(
+                      'rounded-full px-2 py-0.5 text-[10px] font-bold',
+                      d.type === 'attendance' ? 'bg-secondary text-secondary-foreground' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    )}
                   >
-                    <span className={cn('flex size-5 shrink-0 items-center justify-center rounded border', checked ? 'border-secondary bg-secondary text-secondary-foreground' : 'bg-background')}>
-                      {checked && <Check className="size-3.5" strokeWidth={3} />}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-sm font-bold tabular-nums">
-                      {dateWithDay(e.game_date)} {formatEventTime(e)}
-                    </span>
-                    <span className={cn('shrink-0 rounded px-1 text-[10px] font-bold', e.kind === 'official' || e.kind === 'tournament' ? 'bg-secondary text-secondary-foreground' : 'bg-primary/10 text-primary')}>
-                      {e.kind === 'tournament' ? '大会' : e.kind === 'official' ? '公式戦' : '練習'}
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
+                    {d.type === 'attendance' ? '出欠' : '参加可能時間'}
+                  </span>
+                  {d.type === 'availability' && onCreateEvent && !readOnly && (
+                    <Button type="button" size="sm" variant="outline" className="ml-auto h-8 rounded-lg text-xs" onClick={() => onCreateEvent(d.date)} data-testid="share-create-event">
+                      <CalendarPlus className="size-3.5" />
+                      予定を作成
+                    </Button>
+                  )}
+                </div>
+                {d.type === 'attendance' && (
+                  <ul className="flex flex-col gap-0.5">
+                    {d.events.map((e) => {
+                      const checked = d.chosen.includes(e)
+                      return (
+                        <li key={e.id}>
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={checked}
+                            onClick={() => toggleEvent(d.date, e.id)}
+                            className="press flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted"
+                            data-testid="share-event"
+                          >
+                            <span className={cn('flex size-5 shrink-0 items-center justify-center rounded border', checked ? 'border-secondary bg-secondary text-secondary-foreground' : 'bg-background')}>
+                              {checked && <Check className="size-3.5" strokeWidth={3} />}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-xs font-bold tabular-nums">
+                              {formatEventTime(e)}
+                              {e.location ? ` ${e.location}` : ''}
+                            </span>
+                            <span className={cn('shrink-0 rounded px-1 text-[10px] font-bold', e.kind === 'official' || e.kind === 'tournament' ? 'bg-secondary text-secondary-foreground' : 'bg-primary/10 text-primary')}>
+                              {e.kind === 'tournament' ? '大会' : e.kind === 'official' ? '公式戦' : '練習'}
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </li>
+            ))}
           </ul>
         )}
       </SetupSection>
@@ -343,28 +400,21 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
         </div>
       </SetupSection>
 
-      <SetupSection icon={MessageSquareText} title="MESSAGE" sub={current ? `リンクの有効期限 ${dateWithDay(current.expiresAt.slice(0, 10))}まで` : `リンクの有効期限 ${dateWithDay(expiryDate(period.end, deadline || null))}まで`}>
-        <textarea
-          aria-label="共有メッセージ"
-          value={message}
-          onChange={(e) => setEdited(e.target.value)}
-          rows={Math.min(14, message.split('\n').length + 1)}
-          className="w-full resize-y rounded-xl border bg-background px-3 py-2 text-sm leading-relaxed"
-        />
-        {edited != null && edited !== auto && (
-          <button type="button" onClick={() => setEdited(null)} className="self-start text-xs font-bold text-primary">
-            自動作成の文面に戻す
-          </button>
+      <SetupSection icon={Share2} title="SHARE" sub={end ? `リンクの有効期限 ${dateWithDay(current ? current.expiresAt.slice(0, 10) : expiryDate(end, deadline || null))}まで` : undefined}>
+        {days.length > 0 && (
+          <pre className="max-h-48 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words rounded-xl border bg-muted/30 px-3 py-2 font-sans text-xs leading-relaxed" aria-label="共有メッセージ" data-testid="share-message">
+            {preview}
+          </pre>
         )}
-        {(invalid || error) && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive">{error || invalid}</p>}
+        {(invalid || error) && days.length > 0 && <p className="rounded-lg bg-destructive/10 px-2 py-1.5 text-xs font-bold text-destructive" data-testid="share-error">{error || invalid}</p>}
         {current ? (
-          <div className="flex flex-col gap-2">
-            <Button type="button" className="h-12 rounded-xl font-bold" onClick={share}>
+          <div className="flex flex-col gap-2" data-testid="share-issued">
+            <Button type="button" className="h-12 rounded-xl font-bold" onClick={() => shareIssued(current)} data-testid="share-again">
               <Send className="size-4" />
-              共有
+              共有する
             </Button>
             <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={async () => flash((await copyText(finalText())) ? 'メッセージをコピーしました' : 'コピーできませんでした')}>
+              <Button type="button" variant="outline" className="h-11 rounded-xl" onClick={async () => flash((await copyText(current.message)) ? 'メッセージをコピーしました' : 'コピーできませんでした')}>
                 <Copy className="size-4" />
                 全文をコピー
               </Button>
@@ -375,13 +425,13 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
             </div>
           </div>
         ) : (
-          <Button type="button" className="h-12 rounded-xl font-bold" disabled={!!invalid || busy} onClick={createLink}>
-            <Link2 className="size-4" />
-            {busy ? '作成中...' : 'リンクを作成'}
+          <Button type="button" className="h-12 rounded-xl font-bold" disabled={!!invalid || busy} aria-busy={busy} onClick={createAndShare} data-testid="share-create">
+            {busy ? <Loader2 className="size-4 animate-spin" /> : <Share2 className="size-4" />}
+            {busy ? '作成中...' : 'リンクを作成し共有する'}
           </Button>
         )}
         {notice && (
-          <p role="status" className="rounded-lg bg-emerald-500/10 px-2 py-1.5 text-center text-xs font-bold text-emerald-700 dark:text-emerald-400">
+          <p role="status" className="rounded-lg bg-emerald-500/10 px-2 py-1.5 text-center text-xs font-bold text-emerald-700 dark:text-emerald-400" data-testid="share-notice">
             {notice}
           </p>
         )}

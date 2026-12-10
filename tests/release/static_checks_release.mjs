@@ -135,7 +135,7 @@ try {
 
   // ===== 9. 依存関係・バージョン =====
   const pkg = JSON.parse(read('package.json')), pkgMain = JSON.parse(git('show', `${MAIN}:package.json`))
-  check('バージョン: 23.4.0(正式リリース候補)・package-lock と一致', pkg.version === '23.4.0' && JSON.parse(read('package-lock.json')).version === '23.4.0')
+  check('バージョン: 23.4.x(23.4.0 の正式リリース以降)・package-lock と一致', /^23\.4\.\d+$/.test(pkg.version) && JSON.parse(read('package-lock.json')).version === pkg.version)
   check('依存関係: dependencies は main と同じ(無関係なライブラリ更新なし)', JSON.stringify(pkg.dependencies) === JSON.stringify(pkgMain.dependencies))
   const devDiff = Object.keys({ ...pkg.devDependencies, ...pkgMain.devDependencies }).filter((k) => pkg.devDependencies?.[k] !== pkgMain.devDependencies?.[k])
   check('依存関係: devDependencies の差はテスト用の playwright-core だけ', JSON.stringify(devDiff) === '["playwright-core"]', devDiff)

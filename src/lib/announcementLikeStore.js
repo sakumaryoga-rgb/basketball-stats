@@ -41,7 +41,7 @@ export async function loadAnnouncementLikes(ids) {
 }
 
 // いいねする/取り消す。押した結果をその場で反映し、保存に失敗したら元に戻す。保存中は次の操作を受け付けない。
-// 戻り値: 案内の種類(null = 案内なし)'preview' | 'noSession' | 'likeFailed'
+// 戻り値: 案内の種類(null = 案内なし)'preview' | 'noSession' | 'likeFailed' | 'likeConsent' | 'likeRateLimited' | 'likeStopped'
 export async function toggleAnnouncementLike(id) {
   const before = states.get(id)
   if (!ANNOUNCEMENT_LIKES_ENABLED || !before || before.status !== 'ok' || before.busy) return null
@@ -57,6 +57,9 @@ export async function toggleAnnouncementLike(id) {
       return null
     }
     update(id, { count: before.count, liked: before.liked })
+    if (r.reason === 'consent') return 'likeConsent'
+    if (r.reason === 'rateLimited') return 'likeRateLimited'
+    if (r.reason === 'stopped') return 'likeStopped'
     return 'likeFailed'
   } finally {
     update(id, { busy: false })
