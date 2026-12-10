@@ -70,5 +70,6 @@ export function useAvailability(backend, teamId, from, to, roster) {
     return map
   }, [server, usable, from, to])
 
-  return { byDate, loaded, loadError, refresh }
+  // usable: 保存済みの値を表示できるか(一度も取得できていない = false。取得に失敗した日を「未回答」として表示しないため)
+  return { byDate, loaded, usable, loadError, refresh }
 }

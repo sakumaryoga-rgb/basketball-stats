@@ -100,7 +100,7 @@ export function isScheduleReady(backend) {
 // --- スケジュール共有リンク ---
 // トークンは画面のメモリ上にだけ持つ(URLの # 以降から読み、サーバーへは関数の引数(POSTの本文)としてだけ送る)
 let shareToken = null
-let shareUndecided = false // 共有リンクのサーバーが未定を保存できるか(get_shared_schedule の結果)
+let shareUndecided = null // 共有リンクのサーバーが未定を保存できるか(get_shared_schedule の結果。null = まだ確認できていない)
 
 export function setShareToken(token) {
   shareToken = token
@@ -217,14 +217,26 @@ function demoSeedRow(event, playerId) {
 // --- 参加可能日時 ---
 
 // 未定(Migration 048 の player_availability.undecided)を保存できるか。
+//   true = 048 の適用後 / false = 048 の適用前と確認できた(列がない)。
 //   048 の適用前のDB(本番の適用前・Preview)では、未定を保存しない(従来どおり: 未定は未回答として送り、もともと未回答の日は何も送らない)。
-//   未適用と判定した結果は5分だけ使い回す(アプリを開いたまま 048 が適用された場合も、開き直さずに未定を保存できるように)
+//   通信の障害・権限のエラーなどで確認できないときは false にせず、エラーを投げる(Promise を reject する)。
+//   呼び出し側は、未定を未回答に変えたり保存を省いたりせず、入力を残して失敗として扱う(再試行できる)。
+//   未適用と判定した結果は5分だけ使い回す(アプリを開いたまま 048 が適用された場合も、開き直さずに未定を保存できるように)。
+//   確認できなかった結果は使い回さない(次の呼び出しで確かめ直す)
 let undecidedProbe = null
 let undecidedProbeAt = 0
-export function undecidedAvailable(backend) {
-  if (backend === 'demo') return Promise.resolve(true)
-  if (backend === 'share') return Promise.resolve(shareUndecided)
-  if (backend !== 'supabase') return Promise.resolve(false)
+export async function undecidedAvailable(backend) {
+  if (backend === 'demo') return true
+  if (backend === 'share') {
+    // 共有リンクは get_shared_schedule の結果で判定する。まだ確認できていなければ取得して確かめる(失敗はそのままエラー)
+    if (shareUndecided === null) {
+      const data = await fetchSharedSchedule()
+      if (data?.status !== 'ok') throw shareStatusError(data?.status)
+    }
+    if (shareUndecided === null) throw Object.assign(new Error('share_undecided_unknown'), { code: '54000' })
+    return shareUndecided
+  }
+  if (backend !== 'supabase') return false
   if (undecidedProbe && undecidedProbe.result === false && Date.now() - undecidedProbeAt > PROBE_FALSE_TTL_MS) undecidedProbe = null
   if (!undecidedProbe) {
     undecidedProbeAt = Date.now()
@@ -234,8 +246,12 @@ export function undecidedAvailable(backend) {
       .limit(1)
       .then(({ error }) => {
         if (!error) return (probe.result = true)
-        if (!isMissingRelation(error)) undecidedProbe = null // 通信エラー等は、次に呼ばれたときに確かめ直す
-        return (probe.result = false)
+        if (isMissingRelation(error)) return (probe.result = false) // 列がない = 048 の適用前
+        throw error // 通信の障害・権限のエラーなど: 未適用とは扱わない
+      })
+      .catch((err) => {
+        if (undecidedProbe === probe) undecidedProbe = null // 確認できなかった結果は使い回さず、次に呼ばれたときに確かめ直す
+        throw err
       })
     undecidedProbe = probe
   }

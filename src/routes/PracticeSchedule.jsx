@@ -131,7 +131,7 @@ export function PracticeSchedule({ teamId, teamName }) {
   const [firstLoaded, setFirstLoaded] = useState(false)
   if (!firstLoaded && (availability.loaded || loadFailed)) setFirstLoaded(true)
   function reloadAll() {
-    availability.refresh()
+    availability.refresh().catch(() => {})
     refreshEvents()
     attendance.refresh()
   }
@@ -442,10 +442,20 @@ export function PracticeSchedule({ teamId, teamName }) {
         <section className="flex flex-col gap-3 rounded-2xl border bg-card p-3 shadow-xs">
           <div className="flex items-baseline justify-between gap-2">
             <p className="font-bold tabular-nums" data-testid="team-selected-date">{dayLabel(activeDate)}</p>
-            <p className="text-xs text-muted-foreground">
-              参加可能 <span className="font-heading text-lg text-emerald-700 dark:text-emerald-400">{onDay.available.length}</span> / {roster.length}人
-            </p>
+            {availability.usable && (
+              <p className="text-xs text-muted-foreground">
+                参加可能 <span className="font-heading text-lg text-emerald-700 dark:text-emerald-400">{onDay.available.length}</span> / {roster.length}人
+              </p>
+            )}
           </div>
+          {/* 参加可能時間を一度も取得できていない(通信の障害など)ときは、全員を「未回答」として表示しない */}
+          {!availability.usable && availability.loadError && (
+            <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="team-availability-unknown">
+              回答を読み込めませんでした。上の「再試行」を押してください
+            </p>
+          )}
+          {availability.usable && (
+          <>
           {/* その日に一部でも参加可能な時間帯を登録している選手が「参加可能」。「未定」と回答した選手は「未定」(回答済み。参加可能の人数・
               時間帯の集計には含めない)、終日NGは「参加不可」、回答がない選手は「未回答」 */}
           <div className="flex flex-col gap-1" data-testid="team-available">
@@ -464,6 +474,8 @@ export function PracticeSchedule({ teamId, teamName }) {
             <p className="text-xs font-bold text-muted-foreground">未回答 {onDay.unset.length}人</p>
             <PlayerChips players={onDay.unset} />
           </div>
+          </>
+          )}
           {(backend === 'supabase' || shareAvailable) && (
             <div className="flex flex-col gap-2 border-t pt-3">
               {backend === 'supabase' && (

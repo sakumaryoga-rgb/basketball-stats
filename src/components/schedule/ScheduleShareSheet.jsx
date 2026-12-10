@@ -239,11 +239,16 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   })
   const [month, setMonth] = useState(() => monthStartOf([...(initial?.dates ?? [])].sort()[0] ?? today))
   const [displayType, setDisplayType] = useState(DEFAULT_DISPLAY_TYPE)
-  // 表示形式を保存できるサーバーか(Migration 048。未定の列の有無で判定する。048 は1つのトランザクションで適用する)。null = 確認中
+  // 表示形式を保存できるサーバーか(Migration 048。未定の列の有無で判定する。048 は1つのトランザクションで適用する)。
+  //   null = 確認中 / true = 048 の適用後 / false = 048 の適用前と確認できた / 'error' = 通信の障害などで確認できない
+  //   確認できないときは、カレンダー形式に切り替えて発行しない(発行のときに確かめ直し、それでも確認できなければエラーを表示する)
   const [typedSupported, setTypedSupported] = useState(null)
   useEffect(() => {
     let cancelled = false
-    undecidedAvailable(backend).then((ok) => !cancelled && setTypedSupported(ok === true))
+    undecidedAvailable(backend).then(
+      (ok) => !cancelled && setTypedSupported(ok === true),
+      () => !cancelled && setTypedSupported('error')
+    )
     return () => {
       cancelled = true
     }
@@ -294,7 +299,7 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   }
   const days = useMemo(() => planShareDays(sortedDates, events, excluded), [sortedDates, events, excluded])
   const request = datesShareRequest(days)
-  const effectiveType = typedSupported ? displayType : null
+  const effectiveType = typedSupported === true ? displayType : null
   const settingsKey = JSON.stringify({ ...request, eventIds: [...request.eventIds].sort(), deadline: deadline || null, displayType: effectiveType })
   const current = link?.key === settingsKey ? link : null
   const invalid = validateDatesShare({ days, deadline: deadline || null }, today)
@@ -365,8 +370,23 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
     busyRef.current = true
     setBusy(true)
     setError('')
+    // 表示形式に対応しているか確認できていない(通信の障害など)ときは、ここで確かめ直す。
+    // 確認できなければ発行しない(選んだ表示形式と違うカレンダー形式のリンクを作らない)。選択はそのまま残す
+    let supported = typedSupported
+    if (supported === 'error') {
+      try {
+        supported = (await undecidedAvailable(backend)) === true
+        setTypedSupported(supported)
+      } catch {
+        setError('サーバーの対応状況を確認できませんでした。通信状況を確認して、もう一度お試しください')
+        busyRef.current = false
+        setBusy(false)
+        return
+      }
+    }
+    const sendType = supported === true ? displayType : null
     // 送る内容は、押した時点の選択で固定する(発行中に選択を変えても、発行したリンクとメッセージは一致する)
-    const key = settingsKey
+    const key = supported === typedSupported ? settingsKey : JSON.stringify({ ...JSON.parse(settingsKey), displayType: sendType })
     const snapshot = days
     const snapDeadline = deadline || null
     const args = {
@@ -379,8 +399,8 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
     }
     try {
       // 表示形式を保存できるサーバー(048)では、表示形式を指定して発行する。それ以外は 047 の発行の関数(表示形式なし = カレンダー形式)
-      const { data, error: err } = effectiveType
-        ? await supabase.rpc('create_schedule_share_typed', { ...args, p_display_type: effectiveType })
+      const { data, error: err } = sendType
+        ? await supabase.rpc('create_schedule_share_typed', { ...args, p_display_type: sendType })
         : await supabase.rpc('create_schedule_share_dates', args)
       const row = Array.isArray(data) ? data[0] : data
       if (err || !row?.token) {
@@ -440,7 +460,13 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
       <SetupSection
         icon={LayoutGrid}
         title="TYPE"
-        sub={typedSupported === false ? 'サーバーの更新後に選べます(現在はカレンダー形式で表示されます)' : '共有リンクの回答画面の表示形式'}
+        sub={
+          typedSupported === false
+            ? 'サーバーの更新後に選べます(現在はカレンダー形式で表示されます)'
+            : typedSupported === 'error'
+              ? 'サーバーの対応状況を確認できませんでした。リンクの作成時にもう一度確認します'
+              : '共有リンクの回答画面の表示形式'
+        }
       >
         <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="回答画面の表示形式" data-testid="share-types">
           {DISPLAY_TYPES.map((t) => {

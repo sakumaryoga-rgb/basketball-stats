@@ -13,7 +13,7 @@ const check = (l, ok, d) => results.push(`${ok ? 'PASS' : 'FAIL'} | ${l}${ok ? '
 const changed = (paths) => git('diff', '--name-only', MAIN, '--', ...paths).trim().split('\n').filter(Boolean)
 
 const migs = git('ls-files', 'supabase/migrations').trim().split('\n').map((p) => p.split('/').pop())
-check('Migration: 045 より後は 046_announcement_likes.sql と 047_schedule_share_dates.sql の2つだけ(いいねと共有を分ける)', JSON.stringify(migs.filter((m) => m >= '046')) === JSON.stringify(['046_announcement_likes.sql', '047_schedule_share_dates.sql']), migs.filter((m) => m >= '046'))
+check('Migration: 045 より後は 046_announcement_likes.sql・047_schedule_share_dates.sql・048_availability_undecided.sql の3つだけ(いいねと共有を分ける)', JSON.stringify(migs.filter((m) => m >= '046')) === JSON.stringify(['046_announcement_likes.sql', '047_schedule_share_dates.sql', '048_availability_undecided.sql']), migs.filter((m) => m >= '046'))
 check('Migration: 036〜045 を変更していない', changed(['supabase/migrations/03[6-9]_*', 'supabase/migrations/04[0-5]_*']).length === 0, changed(['supabase/migrations/03[6-9]_*', 'supabase/migrations/04[0-5]_*']))
 check('041 の修復SQL(supabase/ops/repair_041)を変更していない', changed(['supabase/ops/repair_041']).length === 0)
 const m047 = read('supabase/migrations/047_schedule_share_dates.sql')
