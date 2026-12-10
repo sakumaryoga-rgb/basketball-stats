@@ -13,8 +13,11 @@ import {
   extractBodyImagePaths,
   isSafeImagePath,
   parseFrontMatter,
+  validateAddendumMeta,
   validateAnnouncementMeta,
+  ADDENDUM_KEY_PATTERN,
 } from '../src/lib/announcementSchema.js'
+import { NEXT_PRIVACY_EFFECTIVE_LABEL, NEXT_PRIVACY_PATH, NEXT_PRIVACY_VERSION } from '../src/lib/legalNext.js'
 
 const VIRTUAL_INDEX = 'virtual:announcements'
 const VIRTUAL_BODY = 'virtual:announcements/body/'
@@ -27,10 +30,33 @@ const MAX_IMAGE_BYTES = 1024 * 1024 // 1枚 1MB を超える画像はビルド�
 const WARN_IMAGE_BYTES = 400 * 1024 // 400KB を超える画像は警告する
 const WARN_IMAGE_PIXELS = 2400 // 長い辺が 2400px を超える画像は警告する(表示幅は最大でも 512px 程度)
 
-export function announcementsPlugin({ contentDir = 'src/content/announcements', publicDir = 'public' } = {}) {
+// 追記の本文で使える置き換え(プライバシーポリシーの新版の版・URL・施行日は lib/legalNext.js の値を使い、記事に二重に書かない)
+export function addendumTokens(privacyNext) {
+  return {
+    '{{PRIVACY_NEXT_VERSION}}': privacyNext.version,
+    '{{PRIVACY_NEXT_PATH}}': privacyNext.path,
+    '{{PRIVACY_NEXT_EFFECTIVE}}': privacyNext.effectiveLabel || '(施行日未定)',
+  }
+}
+
+// 「2026年12月20日」→ その日の 0:00(JST)の時刻。読めなければ null
+export function parseJaDateLabel(label) {
+  const m = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(String(label ?? ''))
+  return m ? Date.parse(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}T00:00:00+09:00`) : null
+}
+
+export function announcementsPlugin({
+  contentDir = 'src/content/announcements',
+  publicDir = 'public',
+  privacyNext = { version: NEXT_PRIVACY_VERSION, path: NEXT_PRIVACY_PATH, effectiveLabel: NEXT_PRIVACY_EFFECTIVE_LABEL },
+} = {}) {
   let root = process.cwd()
   let isServe = false
   let cache = null
+  let env = {}
+  // ビルドの設定(Vite が読み込んだ .env と VITE_ で始まる環境変数 = アプリの import.meta.env と同じ値)。追記の表示の条件(requires)に使う
+  const buildFlag = (name) => env[name] === 'enabled'
+  const requirementMet = { 'privacy-next': () => buildFlag('VITE_PRIVACY_NEXT'), likes: () => buildFlag('VITE_ANNOUNCEMENT_LIKES') }
 
   const extraDir = () => (process.env.ANNOUNCEMENTS_EXTRA_DIR ? path.resolve(process.env.ANNOUNCEMENTS_EXTRA_DIR) : null)
   const includeDrafts = () => isServe || process.env.ANNOUNCEMENTS_INCLUDE_DRAFTS === '1'
@@ -99,7 +125,8 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
           continue
         }
         if (value.status === 'draft' && !includeDrafts()) continue
-        items.push({ ...value, images, body, source: rel })
+        const addenda = loadAddenda(dir, value.id, errors, warnings)
+        items.push({ ...value, images, body, source: rel, addenda })
       }
     }
     const seen = new Map()
@@ -111,18 +138,66 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
     return cache
   }
 
+  // 記事の追記(<記事のフォルダ>/<記事ID>/addenda/*.md)。表示する追記だけを公開日時の順に返す
+  function loadAddenda(dir, id, errors, warnings) {
+    const adir = path.join(dir, id, 'addenda')
+    if (!fs.existsSync(adir)) return []
+    const out = []
+    for (const name of fs.readdirSync(adir).sort()) {
+      if (!name.endsWith('.md') || name.startsWith('_') || /^readme\.md$/i.test(name)) continue
+      const file = path.join(adir, name)
+      const rel = path.relative(root, file)
+      const key = name.slice(0, -3)
+      const { meta, body, errors: fmErrors } = parseFrontMatter(fs.readFileSync(file, 'utf8'))
+      const { ok, value, errors: metaErrors } = validateAddendumMeta(meta)
+      const fileErrors = [...fmErrors, ...metaErrors]
+      if (!ADDENDUM_KEY_PATTERN.test(key)) fileErrors.push('追記のファイル名は英小文字・数字・ハイフン(32文字まで)+ .md にしてください')
+      if (!body.trim()) fileErrors.push('追記の本文がありません')
+      if (extractBodyImagePaths(body).length) fileErrors.push('追記には画像を使えません(画像は記事の本文に置いてください)')
+      if (/^#{1,2}\s/m.test(body)) fileErrors.push('追記の本文の見出しは「###」から使ってください(「## 追記(日付)」は自動で付けます)')
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/m.test(body)) fileErrors.push('追記の本文に区切り線を書かないでください(区切り線は自動で付けます)')
+      const unknownToken = (body.match(/\{\{[A-Z_]+\}\}/g) ?? []).filter((t) => !(t in addendumTokens(privacyNext)))
+      if (unknownToken.length) fileErrors.push(`追記の本文の置き換え ${[...new Set(unknownToken)].join('・')} は使えません`)
+      if (ok && value.status === 'published' && value.requires.includes('privacy-next')) {
+        const effective = parseJaDateLabel(privacyNext.effectiveLabel)
+        if (effective == null) fileErrors.push('プライバシーポリシーの新版の施行日(lib/legalNext.js の NEXT_PRIVACY_EFFECTIVE_LABEL)が未定のため、この追記は公開できません')
+        else if (value.publishedTime < effective) fileErrors.push(`追記の公開日時が、プライバシーポリシーの新版の施行日(${privacyNext.effectiveLabel})より前です(施行の前に「改定しました」と表示しないため)`)
+      }
+      if (fileErrors.length) {
+        errors.push(`${rel}\n  - ${fileErrors.join('\n  - ')}`)
+        continue
+      }
+      if (value.status === 'draft' && !includeDrafts()) continue
+      const unmet = value.requires.filter((r) => !requirementMet[r]())
+      if (unmet.length) {
+        if (value.status === 'published') warnings.push(`${rel}: このビルドでは表示しません(条件 ${unmet.join('・')} を満たさない)`)
+        continue
+      }
+      let text = body.trim()
+      for (const [t, v] of Object.entries(addendumTokens(privacyNext))) text = text.replaceAll(t, v)
+      // 下書き(開発サーバー)は公開日時がなくても表示を確かめられるよう、ビルドした時刻を仮の公開日時にする
+      const publishedAt = value.publishedAt ?? new Date().toISOString()
+      out.push({ key, publishedAt, body: text, source: rel })
+    }
+    return out.sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt) || (a.key < b.key ? -1 : 1))
+  }
+
   return {
     name: 'basketball-stats-announcements',
     configResolved(config) {
       root = config.root
       isServe = config.command === 'serve'
+      env = config.env ?? {}
     },
     buildStart() {
       cache = null
       const { errors, warnings } = load()
       for (const w of warnings) this.warn(w)
       if (errors.length) this.error(`お知らせの記事に誤りがあります。\n${errors.join('\n')}`)
-      for (const it of load().items) this.addWatchFile(path.resolve(root, it.source))
+      for (const it of load().items) {
+        this.addWatchFile(path.resolve(root, it.source))
+        for (const ad of it.addenda) this.addWatchFile(path.resolve(root, ad.source))
+      }
     },
     resolveId(id) {
       if (id === VIRTUAL_INDEX || id.startsWith(VIRTUAL_BODY)) return RESOLVED_PREFIX + id
@@ -134,14 +209,14 @@ export function announcementsPlugin({ contentDir = 'src/content/announcements', 
       const { items, errors } = load()
       if (errors.length) throw new Error(`お知らせの記事に誤りがあります。\n${errors.join('\n')}`)
       if (vid === VIRTUAL_INDEX) {
-        const list = items.map(({ body: _body, source: _source, publishedTime: _p, updatedTime: _u, ...meta }) => meta)
+        const list = items.map(({ body: _body, source: _source, publishedTime: _p, updatedTime: _u, addenda, ...meta }) => ({ ...meta, addenda: addenda.map(({ key, publishedAt }) => ({ key, publishedAt })) }))
         const loaders = items.map((it) => `  ${JSON.stringify(it.id)}: () => import(${JSON.stringify(VIRTUAL_BODY + it.id)}),`).join('\n')
         return `export const announcements = ${JSON.stringify(list)};\nexport const bodyLoaders = {\n${loaders}\n};\n`
       }
       if (vid.startsWith(VIRTUAL_BODY)) {
         const it = items.find((x) => x.id === vid.slice(VIRTUAL_BODY.length))
-        if (!it) return 'export default null;\n'
-        return `export default ${JSON.stringify(it.body)};\n`
+        if (!it) return 'export default null;\nexport const addenda = {};\n'
+        return `export default ${JSON.stringify(it.body)};\nexport const addenda = ${JSON.stringify(Object.fromEntries(it.addenda.map((a) => [a.key, a.body])))};\n`
       }
       return null
     },

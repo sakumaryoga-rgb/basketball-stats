@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { useAnnouncements } from '@/lib/announcementReadState'
+import { isAnnouncementRead, useAnnouncements } from '@/lib/announcementReadState'
 import { AnnouncementMetaLine, UnreadDot } from '@/components/announcements/AnnouncementMeta'
 import { AnnouncementLikeButton } from '@/components/announcements/AnnouncementLikeButton'
 import { ANNOUNCEMENT_MESSAGES } from '@/components/announcements/useAnnouncementShare'
@@ -55,7 +55,7 @@ export function Announcements() {
       ) : (
         <ul className="flex flex-col gap-3">
           {list.map((a) => {
-            const unread = !readIds.has(a.id)
+            const unread = !isAnnouncementRead(readIds, a)
             return (
               <li key={a.id} className="flex flex-col overflow-hidden rounded-xl border bg-card">
                 <Link to={`/announcements/${a.id}`} className="press group flex flex-col transition-colors hover:bg-muted/40">

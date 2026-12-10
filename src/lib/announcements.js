@@ -7,8 +7,14 @@
 //   - status が "published" の記事だけを表示する(下書きは本番用のビルドには含まれない)
 //   - 公開日時(publishedAt。JST 基準)より前は、一覧にも詳細にも表示しない
 //     (公開予定の記事もビルドには含まれるため、内容を秘密にしたい記事は公開日まで追加しない)
+//
+// 追記(既存の記事の末尾に日付ごとに加える文章。src/content/announcements/<記事ID>/addenda/*.md):
+//   - 追記の公開日時(publishedAt)を過ぎたものだけを、本文の末尾に「区切り線 + ## 追記(日付)」として古い順に加える
+//   - 記事の更新日時(表示)は、記事の updatedAt と表示中の追記の公開日時のうち新しい方
+//   - 記事のリビジョン(revision)は、表示中の最新の追記のキー。既読の判定に使う(lib/announcementReadState.js)。
+//     タイトル・本文の修正、いいねの件数の変化ではリビジョンは変わらない
 import { announcements as RAW_INDEX, bodyLoaders } from 'virtual:announcements'
-import { ANNOUNCEMENT_CATEGORIES, validateAnnouncementMeta } from '@/lib/announcementSchema'
+import { ADDENDUM_KEY_PATTERN, ANNOUNCEMENT_CATEGORIES, parseJstDateTime, validateAnnouncementMeta } from '@/lib/announcementSchema'
 
 let indexCache = null
 
@@ -25,7 +31,7 @@ function loadAnnouncementIndex() {
     }
     if (seen.has(value.id)) continue
     seen.add(value.id)
-    list.push({ ...value, images: sanitizeImages(raw.images) })
+    list.push({ ...value, images: sanitizeImages(raw.images), addenda: sanitizeAddenda(raw.addenda) })
   }
   indexCache = list
   return list
@@ -33,8 +39,29 @@ function loadAnnouncementIndex() {
 
 function stripDerived(raw) {
   if (!raw || typeof raw !== 'object') return raw
-  const { images: _images, ...meta } = raw
+  const { images: _images, addenda: _addenda, ...meta } = raw
   return meta
+}
+
+function sanitizeAddenda(addenda) {
+  if (!Array.isArray(addenda)) return []
+  return addenda
+    .filter((a) => a && typeof a.key === 'string' && ADDENDUM_KEY_PATTERN.test(a.key) && parseJstDateTime(a.publishedAt) != null)
+    .map((a) => ({ key: a.key, publishedTime: parseJstDateTime(a.publishedAt) }))
+    .sort((a, b) => a.publishedTime - b.publishedTime || (a.key < b.key ? -1 : 1))
+}
+
+// 表示中の追記(公開日時を過ぎたもの。古い順)
+function visibleAddenda(a, now) {
+  return (a.addenda ?? []).filter((ad) => ad.publishedTime <= now)
+}
+
+// 記事に、表示中の追記から決まる更新日時とリビジョンを加える
+function withAddenda(a, now) {
+  const shown = visibleAddenda(a, now)
+  const last = shown[shown.length - 1]
+  if (!last) return { ...a, revision: null }
+  return { ...a, updatedTime: Math.max(a.updatedTime ?? 0, last.publishedTime), revision: last.key }
 }
 
 function sanitizeImages(images) {
@@ -54,6 +81,7 @@ export function isAnnouncementVisible(a, now = Date.now()) {
 export function getPublishedAnnouncements(now = Date.now()) {
   return loadAnnouncementIndex()
     .filter((a) => isAnnouncementVisible(a, now))
+    .map((a) => withAddenda(a, now))
     .sort((a, b) => b.publishedTime - a.publishedTime || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
 }
 
@@ -61,16 +89,29 @@ export function getPublishedAnnouncements(now = Date.now()) {
 export function getAnnouncement(id, now = Date.now()) {
   if (typeof id !== 'string') return null
   const a = loadAnnouncementIndex().find((x) => x.id === id)
-  return isAnnouncementVisible(a, now) ? a : null
+  return isAnnouncementVisible(a, now) ? withAddenda(a, now) : null
 }
 
-// 記事の本文(Markdown の文字列)。公開中の記事だけを取得する
+// 記事の本文(Markdown の文字列)。公開中の記事だけを取得する。表示中の追記を末尾に加える
 export async function loadAnnouncementBody(id, now = Date.now()) {
-  if (!getAnnouncement(id, now)) return null
+  const a = getAnnouncement(id, now)
+  if (!a) return null
   const loader = Object.prototype.hasOwnProperty.call(bodyLoaders, id) ? bodyLoaders[id] : null
   if (!loader) return null
   const mod = await loader()
-  return typeof mod?.default === 'string' ? mod.default : null
+  if (typeof mod?.default !== 'string') return null
+  return composeAnnouncementBody(mod.default, visibleAddenda(a, now), mod.addenda)
+}
+
+// 本文 + 追記(区切り線・「## 追記(日付)」の見出しを付ける。日付は追記の公開日時の JST)
+export function composeAnnouncementBody(body, shown, texts) {
+  let out = body.replace(/\s+$/, '')
+  for (const ad of shown) {
+    const text = texts && Object.prototype.hasOwnProperty.call(texts, ad.key) ? texts[ad.key] : null
+    if (typeof text !== 'string' || !text.trim()) continue
+    out += `\n\n---\n\n## 追記（${formatAnnouncementDate(ad.publishedTime)}）\n\n${text.trim()}`
+  }
+  return `${out}\n`
 }
 
 export function categoryLabel(category) {

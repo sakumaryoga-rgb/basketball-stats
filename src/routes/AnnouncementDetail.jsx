@@ -25,26 +25,29 @@ export function AnnouncementDetail() {
   const { id } = useParams()
   const now = useNow()
   const announcement = getAnnouncement(id, now)
-  const [state, setState] = useState({ id: null, body: null, error: false })
+  const [state, setState] = useState({ id: null, revision: null, body: null, error: false })
   const [attempt, setAttempt] = useState(0)
 
   const aid = announcement?.id ?? null
+  // 追記が公開日時を迎えたら(開いたままでも)本文を読み込み直す
+  const revision = announcement?.revision ?? null
 
   useEffect(() => {
     if (!aid) return
     let cancelled = false
     loadAnnouncementBody(aid)
-      .then((body) => !cancelled && setState({ id: aid, body, error: body == null }))
-      .catch(() => !cancelled && setState({ id: aid, body: null, error: true }))
+      .then((body) => !cancelled && setState({ id: aid, revision, body, error: body == null }))
+      .catch(() => !cancelled && setState({ id: aid, revision, body: null, error: true }))
     return () => {
       cancelled = true
     }
-  }, [aid, attempt])
+  }, [aid, revision, attempt])
 
+  // 既読にするのは、表示した本文の版(追記を含めて読み込んだもの)
   const loaded = aid != null && state.id === aid && state.body != null
   useEffect(() => {
-    if (loaded) markAnnouncementRead(aid)
-  }, [loaded, aid])
+    if (loaded) markAnnouncementRead(aid, state.revision)
+  }, [loaded, aid, state.revision])
 
   if (!announcement) return <AnnouncementNotFound />
   return <AnnouncementArticle announcement={announcement} state={state} loaded={loaded} onRetry={() => setAttempt((n) => n + 1)} />

@@ -83,7 +83,7 @@ check('下書き: 開発サーバー(ローカル)では含める', dev.error ==
 const forced = run(files, { command: 'build', env: { ANNOUNCEMENTS_INCLUDE_DRAFTS: '1' } })
 check('下書き: ANNOUNCEMENTS_INCLUDE_DRAFTS=1 のときだけビルドに含める', forced.index?.includes('draft-article'))
 const draftBody = prod.plugin.load('\0virtual:announcements/body/draft-article')
-check('下書き: 本番用のビルドでは本文のモジュールも空', draftBody === 'export default null;\n')
+check('下書き: 本番用のビルドでは本文のモジュールも空(追記も空)', draftBody === 'export default null;\nexport const addenda = {};\n')
 check('下書きでも形式の誤りはビルドを止める', run({ 'bad-draft.md': article('bad-draft', { status: 'draft', category: 'X' }) }).error?.includes('category'))
 
 // 重複(通常の記事とテスト記事のフォルダで同じ ID)

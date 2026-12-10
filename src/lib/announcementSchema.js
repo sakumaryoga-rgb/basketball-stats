@@ -246,3 +246,30 @@ export function extractBodyImagePaths(body) {
   while ((m = ref.exec(String(body ?? '')))) if (/\.(?:webp|png|jpe?g|gif|avif|svg)$/i.test(m[1])) out.push(m[1])
   return out
 }
+
+// ===== 追記(既存の記事の末尾に、日付ごとに加える文章) =====
+// ファイル: src/content/announcements/<記事ID>/addenda/<追記のキー>.md
+//   publishedAt: 追記の公開日時(この日時から本文の末尾に表示し、見出しの日付・記事の更新日時・既読の判定に使う)
+//   status: published / draft(下書きは本番用のビルドに含めない。公開の手順は scripts/publish-announcement-addendum.mjs)
+//   requires: 表示の条件(ビルドの設定)。条件を満たさないビルドでは表示しない(機能の公開・規約の施行の前に「実施しました」と表示しないため)
+//     privacy-next … プライバシーポリシーの新版を施行したビルド(VITE_PRIVACY_NEXT=enabled)
+//     likes        … いいねを有効にしたビルド(VITE_ANNOUNCEMENT_LIKES=enabled)
+export const ADDENDUM_KEY_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/
+export const ADDENDUM_REQUIREMENTS = ['privacy-next', 'likes']
+const ADDENDUM_KEYS = ['publishedAt', 'status', 'requires']
+
+export function validateAddendumMeta(meta) {
+  const errors = []
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return { ok: false, errors: ['メタデータがありません'] }
+  for (const k of Object.keys(meta)) if (!ADDENDUM_KEYS.includes(k)) errors.push(`追記のメタデータ「${k}」は使えません(${ADDENDUM_KEYS.join('・')} のみ)`)
+  const status = meta.status
+  if (!ANNOUNCEMENT_STATUSES.includes(status)) errors.push('追記の「status」は published か draft にしてください')
+  const publishedAt = meta.publishedAt ?? null
+  const publishedTime = publishedAt == null ? null : parseJstDateTime(publishedAt)
+  if (publishedAt != null && (publishedTime == null || !DATE_TIME.test(publishedAt))) errors.push('追記の「publishedAt」は "2026-12-20T10:00:00+09:00" の形(日本時間・時刻付き)で指定してください')
+  if (status === 'published' && publishedAt == null) errors.push('公開する追記には「publishedAt」(実際の公開日時)が必要です')
+  const requires = meta.requires ?? []
+  if (!Array.isArray(requires) || !requires.every((r) => ADDENDUM_REQUIREMENTS.includes(r))) errors.push(`追記の「requires」は ${JSON.stringify(ADDENDUM_REQUIREMENTS)} から選んだ配列にしてください`)
+  if (errors.length) return { ok: false, errors }
+  return { ok: true, errors, value: { publishedAt, publishedTime, status, requires: [...requires] } }
+}

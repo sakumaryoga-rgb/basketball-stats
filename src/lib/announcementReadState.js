@@ -1,6 +1,9 @@
 // お知らせの既読状態(この端末・このブラウザごと。localStorage に記事IDの一覧として保存する)。
 //   - 記事の詳細を開いた時点で、その記事を既読にする
 //   - 記事IDで管理するため、本文・タイトルの修正や updatedAt の変更では既読は消えない
+//   - 記事に追記(lib/announcements.js の revision)が加わったときだけ、既読の利用者にも未読に戻す。
+//     追記を表示したうえで記事を開くと「<記事ID>#<追記のキー>」も保存し、既読に戻る。いいねの件数の変化は関係しない
+//     (保存の形式は従来と同じ文字列の配列。追記のない記事・他の記事の既読はそのまま)
 //   - チームの切り替え・チームへの参加・匿名アカウントとは関係しない(キーにチームIDを含めない)
 //   - サーバー(本番DB)には送らない
 import { useEffect, useState, useSyncExternalStore } from 'react'
@@ -60,11 +63,20 @@ export function getReadIds() {
   return getSnapshot()
 }
 
-export function markAnnouncementRead(id) {
+// 既読の判定(記事ID と、追記があるときは表示中の最新の追記)
+export function isAnnouncementRead(readIds, a) {
+  if (!a || !readIds.has(a.id)) return false
+  return !a.revision || readIds.has(revisionKey(a.id, a.revision))
+}
+
+const revisionKey = (id, revision) => `${id}#${revision}`
+
+export function markAnnouncementRead(id, revision = null) {
   if (typeof id !== 'string' || !id) return
   const ids = parseIds(readRaw())
-  if (ids.includes(id)) return
-  const next = JSON.stringify([...ids, id].slice(-MAX_IDS))
+  const add = [id, ...(typeof revision === 'string' && revision ? [revisionKey(id, revision)] : [])].filter((x) => !ids.includes(x))
+  if (!add.length) return
+  const next = JSON.stringify([...ids, ...add].slice(-MAX_IDS))
   try {
     window.localStorage.setItem(READ_STORAGE_KEY, next)
   } catch {
@@ -97,6 +109,6 @@ export function useAnnouncements() {
   const now = useNow()
   const readIds = useReadAnnouncementIds()
   const list = getPublishedAnnouncements(now)
-  const unreadCount = list.reduce((n, a) => n + (readIds.has(a.id) ? 0 : 1), 0)
+  const unreadCount = list.reduce((n, a) => n + (isAnnouncementRead(readIds, a) ? 0 : 1), 0)
   return { list, readIds, unreadCount, now }
 }
