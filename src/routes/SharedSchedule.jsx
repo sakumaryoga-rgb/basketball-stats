@@ -6,11 +6,12 @@ import { fetchSharedSchedule, setShareToken } from '@/lib/scheduleApi'
 import { useAvailability } from '@/hooks/useAvailability'
 import { useAttendance } from '@/hooks/useAttendance'
 import { usePersonalSchedule } from '@/hooks/usePersonalSchedule'
-import { addDays, todayStr, weekDates, weekStartOf } from '@/lib/schedule'
-import { dateWithDay, formatDateList } from '@/lib/scheduleShare'
+import { todayStr, weekDates, weekStartOf } from '@/lib/schedule'
+import { availabilityLayout, dateWithDay, datesInRange, formatDateList } from '@/lib/scheduleShare'
 import { Basketball } from '@/components/fun/Basketball'
 import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
+import { AvailabilityDayBlock } from '@/components/schedule/AvailabilityDayBlock'
 import { AttendanceNoteSlot } from '@/components/schedule/AttendanceNote'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
 import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
@@ -194,13 +195,14 @@ function SharedContent({ meta, today, onReload }) {
     (date) => (availabilityDates ? availabilityDates.has(date) : date >= share.start_date && date <= share.end_date),
     [availabilityDates, share.start_date, share.end_date]
   )
-  // 表示する週: 入力できる日を含む週だけ(連続しない日付のリンクで、入力できる日がない週は飛ばす)
-  const weeks = useMemo(() => {
-    if (availabilityDates) return [...new Set([...availabilityDates].map(weekStartOf))].sort()
-    const out = []
-    for (let w = weekStartOf(share.start_date); w <= weekStartOf(share.end_date); w = addDays(w, 7)) out.push(w)
-    return out
-  }, [availabilityDates, share.start_date, share.end_date])
+  // 表示の形式: 入力できる日を日曜〜土曜の週に分け、同じ週に連続した日(2日以上)がある週はカレンダー(週間グリッド)、
+  // それ以外の日は日付ごとのブロック(lib/scheduleShare.js の availabilityLayout)。形式は表示だけで、入力できる日(isEditableDate)は変えない
+  const layout = useMemo(
+    () => availabilityLayout(availabilityDates ? [...availabilityDates] : datesInRange(share.start_date, share.end_date)),
+    [availabilityDates, share.start_date, share.end_date]
+  )
+  // カレンダーで表示する週(入力できる日がない週・ブロックで表示する日だけの週は出さない)
+  const weeks = layout.calendarWeeks
   const firstWeek = weeks[0] ?? weekStartOf(share.start_date)
   const lastWeek = weeks.at(-1) ?? firstWeek
   const [weekStart, setWeekStart] = useState(() => {
@@ -214,7 +216,8 @@ function SharedContent({ meta, today, onReload }) {
   // 選んだ選手1人分だけを取得する(選手を選ぶまでは取得しない)。他の選手の回答は取得・表示しない
   const [memberForFetch, setMemberForFetch] = useState(null)
   const memberRoster = useMemo(() => (memberForFetch ? [memberForFetch] : []), [memberForFetch])
-  const availability = useAvailability(has('availability') && memberForFetch ? 'share' : null, teamId, weekStart, dates[6], memberRoster)
+  // 共有の期間のすべての日の分を1回で取得する(カレンダーの週と日付ごとのブロックで同じ値を使う。共有リンクでは選んだ選手1人分だけ)
+  const availability = useAvailability(has('availability') && memberForFetch ? 'share' : null, teamId, share.start_date, share.end_date, memberRoster)
   const attendance = useAttendance(has('attendance') && memberForFetch ? 'share' : null, teamId, events, memberRoster)
   // 個人の予定の入力(通常のSCHEDULEと共通)。選手を選ぶまで回答の入力・提出はできない(最初に「WHO ARE YOU?」を開く)。共有期間外の日は変更しない
   const ctl = usePersonalSchedule({
@@ -233,7 +236,33 @@ function SharedContent({ meta, today, onReload }) {
     onNotesStopped: onReload,
   })
   const { member } = ctl
-  if (memberForFetch !== member) setMemberForFetch(member)
+  // 日付ごとのブロックで「未定」を選んだ日(未定は未入力と同じ値で保存しないため、選んだことは画面の中だけで表示する)。選手を変えたら消す
+  const [undecided, setUndecided] = useState(() => new Set())
+  if (memberForFetch !== member) {
+    setMemberForFetch(member)
+    setUndecided(new Set())
+  }
+  function answerDay(date, mask, isUndecided) {
+    // 選手の未選択・Previewの閲覧のみ・入力できない日は、editDay がそれぞれの案内をして変更しない
+    if (!member || previewReadOnly || !ctl.isEditableDate(date)) {
+      ctl.editDay(date, (cur) => cur)
+      return
+    }
+    ctl.editDay(date, () => mask)
+    setUndecided((prev) => {
+      const next = new Set(prev)
+      if (isUndecided) next.add(date)
+      else next.delete(date)
+      return next
+    })
+  }
+  function openDayDetail(date) {
+    if (!member || previewReadOnly || !ctl.isEditableDate(date)) {
+      ctl.editDay(date, (cur) => cur)
+      return
+    }
+    ctl.setDayMenu(date)
+  }
 
   // 提出: すべて保存できたら完了のポップアップを出し、3秒後にアプリへ戻る(goToApp)。一部でも保存できなかった場合は、完了にせず入力内容を残す
   const [completed, setCompleted] = useState(false)
@@ -281,7 +310,7 @@ function SharedContent({ meta, today, onReload }) {
       {has('availability') && (
         <section className="flex flex-col gap-2">
           <h2 className="font-heading text-lg tracking-wide">参加可能時間</h2>
-          {firstWeek !== lastWeek && (
+          {weeks.length > 0 && firstWeek !== lastWeek && (
             <WeekNav
               label={`${dateWithDay(dates[0])} 〜 ${dateWithDay(dates[6])}`}
               onPrev={() => setWeekStart(weeks[weekIndex - 1] ?? weekStart)}
@@ -290,14 +319,30 @@ function SharedContent({ meta, today, onReload }) {
               nextDisabled={weekIndex < 0 || weekIndex >= weeks.length - 1}
             />
           )}
-          <PersonalScheduleGrid
-            ctl={ctl}
-            dates={dates}
-            today={today}
-            events={has('events') || has('attendance') ? weekEvents : []}
-            editableDates={editableDates}
-            onEventClick={(id) => document.getElementById(`shared-event-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
-          />
+          {weeks.length > 0 && (
+            <PersonalScheduleGrid
+              ctl={ctl}
+              dates={dates}
+              today={today}
+              events={has('events') || has('attendance') ? weekEvents : []}
+              editableDates={editableDates}
+              onEventClick={(id) => document.getElementById(`shared-event-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+            />
+          )}
+          {layout.blockDates.length > 0 && (
+            <ul className="flex flex-col gap-2" data-testid="availability-days">
+              {layout.blockDates.map((date) => (
+                <AvailabilityDayBlock
+                  key={date}
+                  date={date}
+                  mask={ctl.maskOf(date)}
+                  undecided={undecided.has(date)}
+                  onAnswer={(mask, isUndecided) => answerDay(date, mask, isUndecided)}
+                  onDetail={() => openDayDetail(date)}
+                />
+              ))}
+            </ul>
+          )}
         </section>
       )}
 

@@ -34,6 +34,27 @@ function monthRange(year, month) {
   return [toDateStr(start), toDateStr(end)]
 }
 
+// 日本時間(JST)の今日('YYYY-MM-DD')。端末のタイムゾーンや UTC への変換で日付がずれないよう、時刻に9時間を足して UTC の年月日として読む
+export function jstToday(now = Date.now()) {
+  return new Date(now + 9 * 3600 * 1000).toISOString().slice(0, 10)
+}
+
+// 共有の発行画面の期間ボタン(カレンダーの下の「今週」「来週」「来月」)
+export const SHARE_PRESETS = [
+  { key: 'thisWeek', label: '今週' },
+  { key: 'nextWeek', label: '来週' },
+  { key: 'nextMonth', label: '来月' },
+]
+
+// 期間ボタンで選ぶ日付(today は JST の今日)。今日より前の日・選べる最後の日より後は含めない(発行の対象にしない)。
+// 今週 = 今日を含む日曜〜土曜のうち今日以降 / 来週 = 翌週の日曜〜土曜 / 来月 = 翌月の1日〜末日(月の日数・年またぎ・うるう年は resolvePeriod の月の計算)
+export function presetDates(key, today, lastSelectable) {
+  const { start, end } = resolvePeriod(key, today)
+  const out = []
+  for (let d = start; d <= end; d = addDays(d, 1)) if (d >= today && (!lastSelectable || d <= lastSelectable)) out.push(d)
+  return out
+}
+
 // 期間の選択を具体的な日付に確定する。週は日曜〜土曜(SCHEDULEのカレンダーと同じ)
 export function resolvePeriod(key, today, custom = {}) {
   const d = parseLocalDate(today)
@@ -310,4 +331,31 @@ export function forgetLinksForTeam(teamId) {
   const links = savedLinks()
   for (const [id, l] of Object.entries(links)) if (l.teamId === teamId) delete links[id]
   saveLinks(links)
+}
+
+// 共有リンクの参加可能時間の表示形式。入力できる日を日曜〜土曜の週に分け、同じ週に連続した日(2日以上)がある週は
+// その週をカレンダー(週間グリッド)で、それ以外の日は日付ごとのブロックで表示する。
+// 表示の形式を決めるだけで、入力できる日(共有の範囲)は変えない(カレンダーの週でも、入力できる日以外は入力できない)
+export function availabilityLayout(dates) {
+  const byWeek = new Map()
+  for (const d of [...new Set(dates)].sort()) {
+    const w = weekStartOf(d)
+    if (!byWeek.has(w)) byWeek.set(w, [])
+    byWeek.get(w).push(d)
+  }
+  const calendarWeeks = []
+  const blockDates = []
+  for (const [w, list] of byWeek) {
+    const consecutive = list.some((d, i) => i > 0 && addDays(list[i - 1], 1) === d)
+    if (consecutive) calendarWeeks.push(w)
+    else blockDates.push(...list)
+  }
+  return { calendarWeeks, blockDates }
+}
+
+// 期間(開始日〜終了日)のすべての日(047 の前に発行したリンクの、参加可能時間を入力できる日)
+export function datesInRange(start, end) {
+  const out = []
+  for (let d = start; d <= end; d = addDays(d, 1)) out.push(d)
+  return out
 }

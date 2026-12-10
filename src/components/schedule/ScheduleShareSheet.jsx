@@ -6,16 +6,19 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { usePracticeEvents } from '@/hooks/usePracticeEvents'
 import { supabase } from '@/supabaseClient'
-import { addDays, formatEventTime, todayStr } from '@/lib/schedule'
+import { addDays, formatEventTime } from '@/lib/schedule'
 import { monthStartOf } from '@/lib/shareCalendar'
 import {
   KIND_LABELS,
+  SHARE_PRESETS,
   buildDatesShareMessage,
   dateWithDay,
   datesShareRequest,
   expiryDate,
   forgetLink,
   formatIssuedDates,
+  jstToday,
+  presetDates,
   maxDeadline,
   planShareDays,
   rememberLink,
@@ -51,9 +54,10 @@ async function copyText(text) {
   }
 }
 
-function Chip({ active, onClick, children, className }) {
+function Chip({ active, onClick, children, className, ...rest }) {
   return (
     <button
+      {...rest}
       type="button"
       aria-pressed={active}
       onClick={onClick}
@@ -178,11 +182,14 @@ function IssuedLinks({ teamId, refreshKey, onNotice }) {
 //   ・共有メニューを開けなかった(iOS で発行の通信の後にユーザー操作の扱いが切れた等)・キャンセルした場合は、発行済みのリンクを
 //     そのまま使う「共有する」「コピー」を表示する(もう一度発行しない)
 //   ・選んだ日付・予定・回答期限を変えると、発行済みのリンクは使わない(古いリンクをメッセージに入れない)
-// initial: { dates: ['YYYY-MM-DD', ...], eventIds?: [予定ID](その日の予定のうち、含める予定を限定する) }
+// initial: { dates: ['YYYY-MM-DD', ...], eventIds?: [予定ID](その日の予定のうち、含める予定を限定する) }。
+//   SCHEDULE の共有ボタンからは日付を選ばずに開く(dates: [])。日付の詳細(この日のスケジュール確認を共有する)・予定の詳細からはその日を選んだ状態で開く。
+// 日付の基準は日本時間(JST)の今日。今日より前の日は選べない(カレンダーで薄く表示し、タップ・なぞる操作・期間ボタンでも選ばない)。
+// カレンダーの下の「今週」「来週」「来月」は、選択中の日付を置き換える(その後も1日ずつの追加・解除・なぞる操作ができる)
 // onCreateEvent(date): 予定のない日の「予定を作成」(呼び出し側が作成の画面を開く。選択はこのシートの状態として残る)
 // eventsVersion: 予定を作成したときに呼び出し側が増やす(予定を取り直し、その日を出欠の確認に切り替える)
 export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backend, initial, readOnly, onCreateEvent, eventsVersion = 0 }) {
-  const today = todayStr()
+  const today = jstToday()
   const lastSelectable = addDays(today, SELECTABLE_DAYS)
   const [selected, setSelected] = useState(() => new Set((initial?.dates ?? []).filter((d) => d >= today)))
   // 予定を限定した日: 日付 → 含める予定の ID の Set(ない日は、その日のすべての予定を含める)
@@ -232,6 +239,16 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
   function flash(text) {
     setNotice(text)
     setTimeout(() => setNotice((n) => (n === text ? '' : n)), 3000)
+  }
+
+  // 期間ボタン: 選択を置き換える(予定の限定も解除する)。来月はそのカレンダーへ移る。今週・来週は、表示中の月に選んだ日がなければその月へ移る
+  function applyPreset(key) {
+    const dates = presetDates(key, today, lastSelectable)
+    setSelected(new Set(dates))
+    setPicks(new Map())
+    if (!dates.length) return
+    const first = monthStartOf(dates[0])
+    if (key === 'nextMonth' || !dates.some((d) => monthStartOf(d) === month)) setMonth(first)
   }
 
   function toggleEvent(date, id) {
@@ -338,6 +355,13 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
           eventDates={eventDates}
           isSelectable={(d) => d >= today && d <= lastSelectable}
         />
+        <div className="grid grid-cols-3 gap-1.5" data-testid="share-presets">
+          {SHARE_PRESETS.map((p) => (
+            <Chip key={p.key} active={false} onClick={() => applyPreset(p.key)} className="press" data-testid={`share-preset-${p.key}`}>
+              {p.label}
+            </Chip>
+          ))}
+        </div>
         {selected.size > 0 && (
           <button type="button" onClick={() => setSelected(new Set())} className="self-end text-xs font-bold text-primary" data-testid="share-clear-dates">
             一括解除

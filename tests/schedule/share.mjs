@@ -290,6 +290,7 @@ try {
     for (let i = 0; i < 6 && (await dayCell(date).count()) === 0; i++) await sheet.getByTestId('share-calendar-next').tap()
     await dayCell(date).tap()
   }
+  check('SCHEDULE の共有ボタンから開くと、日付は未選択(今週などを自動で選ばない)・発行できない', (await sheet.getByTestId('share-day').count()) === 0 && (await sheet.getByTestId('share-clear-dates').count()) === 0 && (await sheet.getByTestId('share-create').isDisabled()))
   check('共有設定: 共有内容の選択(参加可能時間・出欠回答)とメッセージの編集欄はない(回答の種類・文面は自動)', (await sheet.getByRole('button', { name: '出欠回答', exact: true }).count()) === 0 && (await sheet.locator('textarea').count()) === 0)
   if ((await sheet.getByTestId('share-clear-dates').count()) > 0) await sheet.getByTestId('share-clear-dates').tap()
   check('一括解除: 選択がなくなり、発行できない', (await sheet.getByTestId('share-day').count()) === 0 && (await sheet.getByTestId('share-create').isDisabled()))

@@ -266,7 +266,7 @@ export function PracticeSchedule({ teamId, teamName }) {
             variant="outline"
             size="icon"
             aria-label="スケジュールを共有"
-            onClick={() => openShare({ dates: dates.filter((d) => d >= today) })}
+            onClick={() => openShare({ dates: [] })}
           >
             <Share2 className="size-4" />
           </Button>

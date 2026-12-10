@@ -107,7 +107,10 @@ function Harness() {
         member={roster[0]}
         mask={daySheet ? (masks.get(daySheet) ?? null) : null}
         onOpenChange={(next) => !next && setDaySheet(null)}
-        onChange={(mask) => setMask(daySheet, mask)}
+        onConfirm={(mask) => {
+          setMask(daySheet, mask)
+          setDaySheet(null)
+        }}
         onPickMember={() => {}}
       />
     </div>

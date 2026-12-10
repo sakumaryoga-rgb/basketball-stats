@@ -172,7 +172,11 @@ export function PersonalScheduleDialogs({ ctl, onDiscarded }) {
         member={ctl.member}
         mask={ctl.dayMenu ? ctl.maskOf(ctl.dayMenu) : null}
         onOpenChange={(next) => !next && ctl.setDayMenu(null)}
-        onChange={(mask) => ctl.editDay(ctl.dayMenu, () => mask)}
+        onConfirm={(mask) => {
+          // 確定: 入力中の状態に入れて閉じる(保存は「スケジュールを提出する」)
+          ctl.editDay(ctl.dayMenu, () => mask)
+          ctl.setDayMenu(null)
+        }}
         onPickMember={() => {
           ctl.setDayMenu(null)
           ctl.setPickerOpen(true)

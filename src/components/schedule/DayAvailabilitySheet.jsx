@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Check, Clock, UserRound } from 'lucide-react'
 import { GameSetupSheet, SetupSection } from '@/components/fun/GameSetupSheet'
 import { PlayerIcon } from '@/components/fun/PlayerIcon'
@@ -15,10 +16,20 @@ function statusText(mask) {
 }
 
 // 1日分の参加可能時間の入力(選択中のメンバーの分だけを表示する。他のメンバーの入力状況は出さない)。
-// 2時間ごとのブロックをタップして選択・解除し、終日参加可能・参加不可・クリアもここでまとめて設定できる
-// 変更は画面の中だけに持ち、画面の「スケジュールを提出する」で保存する
-export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChange, onPickMember }) {
+// 2時間ごとのブロックをタップして選択・解除し、終日参加可能・参加不可・クリアもここでまとめて設定できる。
+// 開いたときの値(mask = 親の画面の入力中の値。確定済みの内容を含む)から始め、変更はこの画面の中だけに持つ。
+// 「確定」で親の画面の入力中の状態に渡して閉じる(onConfirm)。閉じる・戻る操作では、確定していない変更を捨てる(親の状態は変えない)。
+// サーバーへの保存は、親の画面の「スケジュールを提出する」で行う(確定だけでは保存しない)。
+// SCHEDULE の自分の予定(日付の見出し)と、共有リンクの日付ごとの回答の「詳細な時間を入力する」で共通に使う
+export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onConfirm, onPickMember }) {
   if (!date) return null
+  // 日付・メンバーが変わったら、その日の値から始め直す
+  return <DayAvailabilityForm key={`${date}|${member?.id ?? ''}`} date={date} member={member} initialMask={mask ?? null} onOpenChange={onOpenChange} onConfirm={onConfirm} onPickMember={onPickMember} />
+}
+
+function DayAvailabilityForm({ date, member, initialMask, onOpenChange, onConfirm, onPickMember }) {
+  const [mask, setMask] = useState(initialMask)
+  const onChange = setMask
   const status = dayStatus(mask)
   return (
     <GameSetupSheet
@@ -26,7 +37,11 @@ export function DayAvailabilitySheet({ date, member, mask, onOpenChange, onChang
       onOpenChange={onOpenChange}
       eyebrow="AVAILABILITY"
       title={formatDate(date)}
-      onSubmit={(e) => e.preventDefault()}
+      submitLabel={member ? '確定' : undefined}
+      onSubmit={(e) => {
+        e.preventDefault()
+        onConfirm(mask)
+      }}
     >
       <SetupSection icon={UserRound} title="MEMBER">
         <div className="flex items-center gap-3 rounded-2xl border-2 border-secondary bg-secondary/5 px-3 py-2">

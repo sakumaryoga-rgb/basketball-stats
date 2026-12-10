@@ -8,6 +8,16 @@ export const FULL_MASK = (1 << 24) - 1
 
 export const DAY_STATUS = { unset: 'unset', allDay: 'allDay', partial: 'partial', unavailable: 'unavailable' }
 
+// [startHour, endHour) の1時間枠のビット(例: rangeMask(12, 22) = 12:00〜22:00 = 12〜21時の10枠)
+export function rangeMask(startHour, endHour) {
+  let m = 0
+  for (let h = startHour; h < endHour; h++) m |= 1 << h
+  return m
+}
+// 共有リンクの日付ごとの回答の「午前のみOK」(0:00〜12:00)・「午後のみOK」(12:00〜22:00)。境界の12時は午後に含め、重ならない
+export const MORNING_MASK = rangeMask(0, 12)
+export const AFTERNOON_MASK = rangeMask(12, 22)
+
 export function dayStatus(mask) {
   if (mask == null) return DAY_STATUS.unset
   if (mask === 0) return DAY_STATUS.unavailable
