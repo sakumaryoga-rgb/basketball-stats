@@ -85,8 +85,12 @@ try {
     check('追記: 新版の施行日が未定のまま公開しようとするとビルドを止める', /施行日.*未定/.test(undecided.error ?? ''), undecided.error)
     const early = await runPlugin(publishedCopy('2026-12-19T23:59:00+09:00'), { env: FLAGS, privacyNext: PN })
     check('追記: 施行日より前の公開日時はビルドを止める(施行の前に「改定しました」と表示しない)', /施行日.*より前/.test(early.error ?? ''), early.error)
-    const repoScript = (() => { try { return execFileSync(process.execPath, ['scripts/publish-announcement-addendum.mjs', REAL, 'likes-privacy', '--published-at', '2026-12-20T10:00:00+09:00', '--check'], { cwd: ROOT, encoding: 'utf8', stdio: 'pipe' }) } catch (e) { return String(e.stderr) } })()
-    check('公開のスクリプト: 施行日が未定の間は公開できない(リポジトリの追記は下書きのまま)', /未定/.test(repoScript) && /status: "draft"/.test(readFileSync(path.join(ROOT, 'src/content/announcements', REAL, 'addenda/likes-privacy.md'), 'utf8')), repoScript)
+    // 新版の施行日は 2026年12月10日 に確定済み(lib/legalNext.js)。検査(--check)だけを行い、リポジトリの追記は書き換えない
+    const runScript = (at) => { try { return execFileSync(process.execPath, ['scripts/publish-announcement-addendum.mjs', REAL, 'likes-privacy', '--published-at', at, '--check'], { cwd: ROOT, encoding: 'utf8', stdio: 'pipe' }) } catch (e) { return String(e.stderr) } }
+    const repoEarly = runScript('2026-12-09T23:59:00+09:00')
+    check('公開のスクリプト: 施行日(2026年12月10日)より前の公開日時は拒否する', /施行日.*より前/.test(repoEarly), repoEarly)
+    const repoOk = runScript('2026-12-20T10:00:00+09:00')
+    check('公開のスクリプト: 施行日以降の公開日時は検査を通る(--check はリポジトリの追記を下書きのまま残す)', /検査のみ: OK/.test(repoOk) && /status: "draft"/.test(readFileSync(path.join(ROOT, 'src/content/announcements', REAL, 'addenda/likes-privacy.md'), 'utf8')), repoOk)
     const bad = mkdtempSync(path.join(tmpdir(), 'addendum-bad-'))
     cpSync(path.join(ROOT, 'src/content/announcements'), bad, { recursive: true })
     writeFileSync(path.join(bad, REAL, 'addenda', 'x.md'), '---\nstatus: "published"\npublishedAt: "2026-12-20T10:00:00+09:00"\n---\n\n## 見出し\n\n---\n\n{{UNKNOWN}}\n')

@@ -14,9 +14,10 @@ function Section({ title, children }) {
   )
 }
 
-// プライバシーポリシーの新版(案)の全文。お知らせの「いいね」(Migration 046)の記載と、日付を選んだスケジュール共有リンク(Migration 047)の表現を加えた版。
+// プライバシーポリシーの新版(確定版 2026-12-10-1・施行日 2026年12月10日)の全文。お知らせの「いいね」(Migration 046)の記載と、
+// 日付を選んだスケジュール共有リンク(Migration 047)の表現、未定の回答・回答画面の表示形式(Migration 048)を加えた版。
 // 2026-12-07-3(routes/PrivacyPolicy.jsx)からの変更: 第2項(7)・(8)、第3項、第5項2、第6項8・9。それ以外は 2026-12-07-3 と同じ。
-// VITE_PRIVACY_NEXT=enabled のビルドだけで読み込む(lib/legalNext.js。運営者の承認・施行日の決定まで公開しない)
+// VITE_PRIVACY_NEXT=enabled のビルドだけで読み込む(lib/legalNext.js。v23.4.1 の正式リリースで公開する)
 export function PrivacyPolicyNext({ standalone = false }) {
   const navigate = useNavigate()
 

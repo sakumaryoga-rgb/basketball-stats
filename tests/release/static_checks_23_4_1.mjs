@@ -36,7 +36,7 @@ const legalDefault = execFileSync(process.execPath, ['-e', "import('./src/lib/le
 check('規約: 既定のビルド(VITE_PRIVACY_NEXT 未設定)の版は 2026-12-07 / 2026-12-07-3 のまま(再同意を求めない)', legalDefault === '2026-12-07-3|2026-12-07', legalDefault)
 const app = read('src/App.jsx')
 check('プライバシーポリシーの新版: VITE_PRIVACY_NEXT=enabled のビルドだけで読み込む(ビルド時の値を直接比べ、未設定のビルドには本文を含めない)', app.includes("const PRIVACY_NEXT_BUILD = import.meta.env.VITE_PRIVACY_NEXT === 'enabled'") && /PrivacyPolicyNext = PRIVACY_NEXT_BUILD \? lazy\(/.test(app) && !/^import .*PrivacyPolicyNext/m.test(app))
-check('プライバシーポリシーの新版: 施行日は未定(運営者の承認後に決める)', read('src/lib/legalNext.js').includes("export const NEXT_PRIVACY_EFFECTIVE_LABEL = ''"))
+check('プライバシーポリシーの新版: 版 2026-12-10-1・施行日 2026年12月10日 に確定(運営者の決定 2026-12-10)', read('src/lib/legalNext.js').includes("export const NEXT_PRIVACY_VERSION = '2026-12-10-1'") && read('src/lib/legalNext.js').includes("export const NEXT_PRIVACY_EFFECTIVE_LABEL = '2026年12月10日'"))
 check('決済・有料の文書: 変更していない(api・課金の画面・有料の文書の公開設定)', changed(['api', 'src/lib/billing.js', 'src/components/billing', 'src/routes/Billing.jsx', 'src/lib/featureFlags.js']).length === 0, changed(['api', 'src/lib/billing.js', 'src/components/billing', 'src/routes/Billing.jsx', 'src/lib/featureFlags.js']))
 check('いいね: 本番の既定では無効(VITE_ANNOUNCEMENT_LIKES=enabled のときだけ有効)', read('src/lib/featureFlags.js').includes("ANNOUNCEMENT_LIKES_ENABLED = import.meta.env.VITE_ANNOUNCEMENT_LIKES === 'enabled'"))
 const pwa = ['vite.config.js', 'src/main.jsx', 'src/lib/swUpdate.js', 'src/components/UpdatePrompt.jsx', 'public/version.json']
