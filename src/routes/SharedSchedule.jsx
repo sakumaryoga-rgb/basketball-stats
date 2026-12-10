@@ -12,6 +12,7 @@ import { Basketball } from '@/components/fun/Basketball'
 import { FullScreenLoading } from '@/components/fun/LoadingState'
 import { AttendanceButtons } from '@/components/schedule/AttendanceButtons'
 import { AvailabilityDayBlock } from '@/components/schedule/AvailabilityDayBlock'
+import { AllDayAnswerSheet } from '@/components/schedule/AllDayAnswerSheet'
 import { AttendanceNoteSlot } from '@/components/schedule/AttendanceNote'
 import { SubmitBar } from '@/components/schedule/SubmitBar'
 import { SubmitCompletePopup } from '@/components/schedule/ScheduleDialogs'
@@ -246,6 +247,15 @@ function SharedContent({ meta, today, onReload }) {
     }
     ctl.editDay(date, () => mask)
   }
+  // カレンダー形式の終日ボタン: 回答(全日OK・未定・終日NG・解除)を選ぶ画面を開く
+  const [choiceDate, setChoiceDate] = useState(null)
+  function openDayChoice(date) {
+    if (!member || previewReadOnly || !ctl.isEditableDate(date)) {
+      ctl.editDay(date, (cur) => cur)
+      return
+    }
+    setChoiceDate(date)
+  }
   function openDayDetail(date) {
     if (!member || previewReadOnly || !ctl.isEditableDate(date)) {
       ctl.editDay(date, (cur) => cur)
@@ -317,6 +327,7 @@ function SharedContent({ meta, today, onReload }) {
               events={has('events') || has('attendance') ? weekEvents : []}
               editableDates={editableDates}
               onEventClick={(id) => document.getElementById(`shared-event-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+              onDayChoice={openDayChoice}
             />
           )}
           {layout.blockDates.length > 0 && (
@@ -395,6 +406,20 @@ function SharedContent({ meta, today, onReload }) {
       </footer>
 
       <PersonalScheduleDialogs ctl={ctl} />
+      <AllDayAnswerSheet
+        date={choiceDate}
+        mask={choiceDate ? ctl.maskOf(choiceDate) : null}
+        onOpenChange={(next) => !next && setChoiceDate(null)}
+        onChoose={(mask) => {
+          answerDay(choiceDate, mask)
+          setChoiceDate(null)
+        }}
+        onDetail={() => {
+          const date = choiceDate
+          setChoiceDate(null)
+          openDayDetail(date)
+        }}
+      />
     </Shell>
   )
 }

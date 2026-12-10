@@ -55,7 +55,8 @@ await new Promise((r) => proxy.listen(5399, r))
 // --- テスト用データ ---
 const jst = () => new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10)
 const addDays = (d, n) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10)
-const D = jst()
+// D〜D2 は同じ週(日曜始まり)に収める(横になぞる操作で3日を通るため)。金・土曜日に実行したときは、次の日曜日から始める
+const D = (() => { const t = jst(); const wd = new Date(`${t}T00:00:00Z`).getUTCDay(); return wd >= 5 ? addDays(t, 7 - wd) : t })()
 const D1 = addDays(D, 1)
 const D2 = addDays(D, 2)
 await rest('/team_feature_grants', { method: 'POST', body: JSON.stringify([{ team_id: TEAM, feature_key: 'schedule', grant_type: 'developer', reason: '共有テスト' }]) })
@@ -108,7 +109,10 @@ try {
   ctl.writes = []
   // タップ・終日・出欠の入力
   await block(a, D1, 9).tap(); await block(a, D1, 10).tap()
+  // 終日ボタン(v23.4.2): 回答を選ぶ画面で「全日OK」を選ぶ
   await a.locator(`[data-allday="${D2}"]`).tap()
+  await a.getByTestId('allday-choices').locator('[data-choice="allDay"]').tap()
+  await a.getByTestId('allday-choices').waitFor({ state: 'hidden', timeout: 5000 })
   await a.getByRole('button', { name: /A選手: 不参加/ }).first().tap().catch(() => {})
   // 縦になぞる(少し止めてから): 2→7
   const s2 = await center(a, D, 2)
@@ -184,6 +188,8 @@ try {
   await c.getByRole('link', { name: /SCHEDULE/ }).tap()
   const pk = c.getByRole('dialog').filter({ hasText: 'WHO ARE YOU?' }); await pk.waitFor({ timeout: 15000 })
   await pk.getByText('A選手2', { exact: true }).tap()
+  // D を次の週に移した場合(金・土曜日の実行)は、通常の画面(今週から表示)で次の週へ移る
+  if (D !== jst()) { await c.getByRole('button', { name: '次の週' }).waitFor({ timeout: 20000 }); await sleep(400); await c.getByRole('button', { name: '次の週' }).tap() }
   await block(c, D1, 6).waitFor({ timeout: 20000 }); await sleep(600)
   ctl.writes = []
   await block(c, D1, 6).tap(); await block(c, D1, 7).tap()

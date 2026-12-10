@@ -70,7 +70,8 @@ export function WeekGrid({
   onToggleBlock, // (date, block) 自分の入力: 2時間ブロックの切り替え(タップ)
   onPaintBlock, // (date, block, on) 自分の入力: なぞる操作で選択(on)・解除(off)
   onSelectCell, // (date) チーム表示: 日付の選択(時間帯のセルをタップしたとき)
-  onDayAllDay, // (date) 終日ボタン(未回答 → 終日OK → 終日NG → 未回答)
+  onDayAllDay, // (date) 終日ボタン(未回答 → 終日OK → 終日NG → 未回答。allDayChoice のときは回答を選ぶ画面を開く)
+  allDayChoice = false, // 終日ボタンで回答を選ぶ画面を開く(共有リンクのカレンダー形式)。ボタンには現在の回答を表示する
   onDayHeader, // (date) 日付見出しのタップ
   onEventClick, // (eventId) 練習予定のタップ
   editableDates, // Set(date) 入力できる日(スケジュール共有リンクの期間)。省略時はすべての日
@@ -163,7 +164,9 @@ export function WeekGrid({
                   onClick={(e) => isKeyboardClick(e) && onDayAllDay(date)}
                   data-state={status}
                   aria-label={`${d.getMonth() + 1}月${d.getDate()}日: ${
-                    status === DAY_STATUS.allDay ? '終日OK(タップで終日NG)' : status === DAY_STATUS.unavailable ? '終日NG(タップで未回答)' : status === DAY_STATUS.partial ? '一部の時間帯を入力済み(タップで終日OK)' : status === DAY_STATUS.undecided ? '未定(タップで終日OK)' : '未回答(タップで終日OK)'
+                    allDayChoice
+                      ? `${status === DAY_STATUS.allDay ? '全日OK' : status === DAY_STATUS.unavailable ? '終日NG' : status === DAY_STATUS.partial ? '一部の時間帯を入力済み' : status === DAY_STATUS.undecided ? '未定' : '未回答'}(タップで回答を選ぶ)`
+                      : status === DAY_STATUS.allDay ? '終日OK(タップで終日NG)' : status === DAY_STATUS.unavailable ? '終日NG(タップで未回答)' : status === DAY_STATUS.partial ? '一部の時間帯を入力済み(タップで終日OK)' : status === DAY_STATUS.undecided ? '未定(タップで終日OK)' : '未回答(タップで終日OK)'
                   }`}
                   className={cn(
                     'flex h-7 w-full items-center justify-center gap-0.5 rounded-md text-[10px] font-bold leading-none whitespace-nowrap disabled:invisible',
@@ -176,7 +179,17 @@ export function WeekGrid({
                           : 'border border-dashed border-muted-foreground/40 bg-background text-muted-foreground'
                   )}
                 >
-                  <span className="pointer-events-none">{status === DAY_STATUS.unavailable ? '終日NG' : status === DAY_STATUS.undecided ? '未定' : '終日OK'}</span>
+                  <span className="pointer-events-none">
+                    {status === DAY_STATUS.unavailable
+                      ? '終日NG'
+                      : status === DAY_STATUS.undecided
+                        ? '未定'
+                        : !allDayChoice || status === DAY_STATUS.allDay
+                          ? '終日OK'
+                          : status === DAY_STATUS.partial
+                            ? '時間指定'
+                            : '回答'}
+                  </span>
                 </button>
               ) : (
                 <span className="flex h-7 w-full flex-col items-center justify-center rounded-md bg-muted text-[9px] leading-none text-muted-foreground">

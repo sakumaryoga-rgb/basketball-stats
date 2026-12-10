@@ -1,4 +1,5 @@
-# ローカルの本番相当環境での検証
+(DB・PWA・規約・いいね・お知らせ・依存関係を main から変えていないこと、変更はカレンダー形式の回答の選択だけ)。
+- 静的な確認(v2# ローカルの本番相当環境での検証
 
 本番のSupabaseとは別に、手元のPostgreSQL・PostgRESTでSupabaseと同じ権限構成(anon / authenticated / service_role、
 auth.uid()、publicスキーマの既定権限)を再現し、migrationとサーバーAPIを検証する。本番DB・本番Stripeには接続しない。
@@ -38,7 +39,9 @@ Stripeのテストモードで実際の連携を確認する手順は `tests/bil
 
 ## 正式リリース(v23.4.0)の確認
 
-- 静的な確認(v23.4.1): `node tests/release/static_checks_23_4_1.mjs`(Migration 036〜045・041 の修復の不変性・046 と 047 の分離・いいねの既定の無効・規約の既定の版・PWA・依存関係)。
+- カレンダー形式の回答の選択(v23.4.2): `node tests/schedule/calendar_answer.mjs`
+- 静的な確認(v23.4.2): `node tests/release/static_checks_23_4_2.mjs`(DB・PWA・規約・いいね・お知らせ・依存関係を main から変えていないこと、変更はカレンダー形式の回答の選択だけ)。
+- 静的な確認(v23.4.1。リリース済み・他のバージョンでは対象外): `node tests/release/v23.4.1/static_checks_release.mjs`(Migration 036〜045・041 の修復の不変性・046 と 047 の分離・いいねの既定の無効・ポリシー新版の版と施行日・PWA・依存関係)。
 - v23.4.0(リリース済み)の確認: `node tests/release/v23.4.0/static_checks_release.mjs`(v23.4.0 の作業ツリーでだけ実行する。ほかのバージョンでは「対象外」と表示して終了する)。
   事前周知(v23.3.3)の確認は `tests/announcements/static_checks_notice.mjs`(main で実行)。
 - 回帰テストは Migration 036〜045 だけを適用したローカルDBで行う(046 は適用しない)。いいね(046)のテストは別に実行する

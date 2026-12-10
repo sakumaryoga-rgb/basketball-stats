@@ -105,7 +105,8 @@ export function ScheduleEventCard({ event, onClick, meta, trailing, children, id
 }
 
 // 個人の参加可能時間の週間グリッド(タップ・なぞる操作・終日ボタン・日付の見出しから1日分の入力)
-export function PersonalScheduleGrid({ ctl, dates, today, focusDate = null, events, editableDates, onEventClick }) {
+// onDayChoice(date): 指定すると、終日ボタンはタップごとの切り替え(未回答 → 終日OK → 終日NG)ではなく、回答を選ぶ画面を開く(共有リンクのカレンダー形式)
+export function PersonalScheduleGrid({ ctl, dates, today, focusDate = null, events, editableDates, onEventClick, onDayChoice = null }) {
   return (
     <WeekGrid
       dates={dates}
@@ -121,7 +122,8 @@ export function PersonalScheduleGrid({ ctl, dates, today, focusDate = null, even
       onToggleBlock={(date, block) => ctl.editDay(date, (cur) => toggleBlock(cur, block))}
       onPaintBlock={(date, block, on) => ctl.editDay(date, (cur) => setBlock(cur, block, on))}
       onSelectCell={() => {}}
-      onDayAllDay={(date) => ctl.editDay(date, cycleAllDay)}
+      onDayAllDay={onDayChoice ?? ((date) => ctl.editDay(date, cycleAllDay))}
+      allDayChoice={!!onDayChoice}
       onDayHeader={(date) => ctl.isEditableDate(date) && ctl.setDayMenu(date)}
       onEventClick={onEventClick}
     />

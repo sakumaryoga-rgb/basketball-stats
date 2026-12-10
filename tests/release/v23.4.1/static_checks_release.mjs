@@ -1,5 +1,7 @@
-// v23.4.1(feature/v23.4.1 → main 候補)の静的な確認。本番には接続しない。
-//   実行: node tests/release/static_checks_23_4_1.mjs [比較する main。既定 origin/main]
+// v23.4.1(リリース済み。main 8c9d937)のリリース前の静的な確認。本番には接続しない。
+//   実行: node tests/release/v23.4.1/static_checks_release.mjs [比較する main。既定 origin/main]
+//   v23.4.1 より後のブランチでは前提(main が 23.4.0 等)が成り立たないため、package.json の version が 23.4.1 でないときは
+//   「対象外」と表示して終了する。v23.4.2 の確認は tests/release/static_checks_23_4_2.mjs
 //   確認: 変更してはいけないもの(036〜045・041 の修復・既存の規約の版と本文・決済・PWA・依存関係・自動削除ジョブ)が main と同じこと、
 //         Migration は 046(いいね)と 047(スケジュール共有)が別々であること、いいねは本番で既定で無効のままであること
 import { execFileSync } from 'node:child_process'
@@ -8,6 +10,10 @@ import { readFileSync } from 'node:fs'
 const MAIN = process.argv[2] ?? 'origin/main'
 const git = (...a) => execFileSync('git', a, { encoding: 'utf8' })
 const read = (p) => readFileSync(p, 'utf8')
+if (JSON.parse(read('package.json')).version !== '23.4.1') {
+  console.log('対象外: v23.4.1 のリリース前の確認(リリース済み)。v23.4.2 の確認は node tests/release/static_checks_23_4_2.mjs')
+  process.exit(0)
+}
 const results = []
 const check = (l, ok, d) => results.push(`${ok ? 'PASS' : 'FAIL'} | ${l}${ok ? '' : ` | ${JSON.stringify(d)}`}`)
 const changed = (paths) => git('diff', '--name-only', MAIN, '--', ...paths).trim().split('\n').filter(Boolean)
