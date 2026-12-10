@@ -206,6 +206,9 @@ as_user $UA "select * from set_announcement_like('$AID', false)" >/dev/null
 $P -f supabase/ops/046_stop_like_writes.sql >/dev/null
 check '受付の停止中: いいねできない' "$(as_user $UA "select status from set_announcement_like('$AID', true)")" 'stopped'
 check '受付の停止中: いいね数は表示できる' "$(as_user $UA2 "select like_count || ',' || liked from get_announcement_like('$AID')")" '1,true'
+sed "s/'YYYY-MM-DD',/'2026-12-21',/; s/'YYYY-MM-DD-N',/'2026-12-21-1',/" supabase/ops/046_set_required_consent.sql | $P >/dev/null
+OUTR=$($P -f supabase/ops/046_resume_like_writes.sql 2>&1)
+check '受付の開始の手順: 要求する版への同意の記録がまだない(新版の公開・同意の確認の前)と中断し、受付は停止のまま' "$(echo "$OUTR" | grep -c '同意の記録がまだありません')|$($T -c "select writes_enabled from announcement_like_settings")" '1|f'
 sed "s/'YYYY-MM-DD',/'2026-12-20',/; s/'YYYY-MM-DD-N',/'2026-12-20-1',/" supabase/ops/046_set_required_consent.sql | $P >/dev/null
 check '受付の開始の手順: 要求する版を新版にした後は有効にできる' "$($P -f supabase/ops/046_resume_like_writes.sql 2>&1 | grep -c ERROR)|$($T -c "select writes_enabled from announcement_like_settings")" '0|t'
 sed "s/'YYYY-MM-DD',/'2026-12-07',/; s/'YYYY-MM-DD-N',/'2026-12-07-3',/" supabase/ops/046_set_required_consent.sql | $P >/dev/null
