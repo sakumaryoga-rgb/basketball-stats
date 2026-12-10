@@ -293,7 +293,15 @@ export function ScheduleShareSheet({ open, onOpenChange, teamId, teamName, backe
       })
       const row = Array.isArray(data) ? data[0] : data
       if (err || !row?.token) {
-        setError(err?.message && /[ぁ-んァ-ン一-龥]/.test(err.message) ? err.message : 'リンクを作成できませんでした。通信状況を確認してください')
+        // 発行の関数がない(Migration 047 の適用前のDB)ときは、通信の問題と区別して案内する
+        const missing = err?.code === 'PGRST202' || /Could not find the function/i.test(err?.message ?? '')
+        setError(
+          missing
+            ? 'サーバーの更新の前のため、この方法ではリンクを作成できません(運営者による更新をお待ちください)'
+            : err?.message && /[ぁ-んァ-ン一-龥]/.test(err.message)
+              ? err.message
+              : 'リンクを作成できませんでした。通信状況を確認してください'
+        )
         return
       }
       const url = shareUrl(row.token)

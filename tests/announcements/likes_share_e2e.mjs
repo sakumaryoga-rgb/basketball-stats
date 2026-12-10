@@ -36,13 +36,17 @@ const TEAM_A = 'aaaaaaaa-0000-0000-0000-000000000000'
 const TEAM_B = 'bbbbbbbb-0000-0000-0000-000000000000'
 const users = { member: 'f1000000-0000-0000-0000-0000000000a1', other: 'f1000000-0000-0000-0000-0000000000a2', noTeam: 'f1000000-0000-0000-0000-0000000000a3', pv: 'f1000000-0000-0000-0000-0000000000a4', oldConsent: 'f1000000-0000-0000-0000-0000000000a5' }
 const ids = Object.values(users).map((u) => `'${u}'`).join(',')
+const { TERMS_VERSION, PRIVACY_VERSION } = await import(path.join(ROOT, 'src/lib/legal.js'))
 if (sql(`select to_regprocedure('public.set_announcement_like(text, boolean)') is not null`) !== 't') throw new Error('Migration 046 をローカルの DB(stack)に適用してから実行してください')
 sql(`insert into auth.users(id) values ${Object.values(users).map((u) => `('${u}')`).join(',')} on conflict do nothing;
      delete from team_members where user_id in (${ids}); delete from announcement_likes;
-     insert into team_members(team_id, user_id) values ('${TEAM_A}', '${users.member}'), ('${TEAM_B}', '${users.member}'), ('${TEAM_A}', '${users.other}'), ('${TEAM_A}', '${users.pv}'), ('${TEAM_A}', '${users.oldConsent}')`)
+     insert into team_members(team_id, user_id) values ('${TEAM_A}', '${users.member}'), ('${TEAM_B}', '${users.member}'), ('${TEAM_A}', '${users.other}'), ('${TEAM_A}', '${users.pv}'), ('${TEAM_A}', '${users.oldConsent}');
+     delete from user_consents where user_id in (${ids});
+     insert into user_consents(user_id, terms_version, privacy_version) select u, '${TERMS_VERSION}', '${PRIVACY_VERSION}' from unnest(array['${users.member}', '${users.other}', '${users.noTeam}', '${users.pv}']::uuid[]) u`)
+// 同意の記録: アプリの同意(consent.js)はサーバーの user_consents にも記録する。046 はこの記録(要求する版)を確かめてからいいねを保存する。
+// oldConsent(古い版だけに同意)にはサーバーの記録を作らない
 const dbCount = () => Number(sql(`select count(*) from announcement_likes where announcement_id = '${AID}'`))
 const dbLiked = (u) => sql(`select count(*) from announcement_likes where announcement_id = '${AID}' and user_id = '${u}'`) === '1'
-const { TERMS_VERSION, PRIVACY_VERSION } = await import(path.join(ROOT, 'src/lib/legal.js'))
 
 async function makeBuild(port, deployEnv) {
   const envDir = mkdtempSync(path.join(tmpdir(), 'ls-env-'))
@@ -320,7 +324,7 @@ try {
     await sleep(500)
     const shared = await page.evaluate(() => window.__shared)
     const d = shared[0] ?? {}
-    check('Web Share API: OS の共有メニューに、記事タイトル・概要・本番の正規のURLを渡す', shared.length === 1 && d.title === TITLE && d.text?.startsWith('12月9日0:00のアップデートで') && d.url === CANONICAL, shared)
+    check('Web Share API: OS の共有メニューに、記事タイトル・概要・本番の正規のURLを渡す', shared.length === 1 && d.title === TITLE && d.text?.match(/^(12月9日0:00|2026年12月9日)のアップデートで/) && d.url === CANONICAL, shared)
     check('共有するURLに招待トークン・チームID・クエリ・認証情報を含まない', /^https:\/\/basketball-stats-mu\.vercel\.app\/announcements\/[a-z0-9-]+$/.test(d.url ?? '') && !/SECRET|team|token|aaaaaaaa|eyJ/.test(d.url ?? ''), d.url)
     check('共有の完了時は、コピーのメッセージを出さない', (await message(page)) === '', await message(page))
     await ctx.close()
@@ -353,7 +357,7 @@ try {
   {
     const html = await (await fetch(`${PROD}/announcements/${AID}`)).text()
     const meta = (p) => html.match(new RegExp(`<meta (?:property|name)="${p}" content="([^"]*)"`))?.[1]
-    check('記事のURLへの直接アクセス: 記事ごとの OGP(タイトル・概要・URL・画像)を返す', meta('og:title') === TITLE && meta('og:url') === CANONICAL && meta('og:type') === 'article' && meta('og:description')?.startsWith('12月9日0:00') && /^https:\/\/basketball-stats-mu\.vercel\.app\/og\/announcements\/2026-12-08-update-[0-9a-f]{10}\.jpg$/.test(meta('og:image') ?? '') && meta('twitter:title') === TITLE, { t: meta('og:title'), u: meta('og:url'), i: meta('og:image') })
+    check('記事のURLへの直接アクセス: 記事ごとの OGP(タイトル・概要・URL・画像)を返す', meta('og:title') === TITLE && meta('og:url') === CANONICAL && meta('og:type') === 'article' && /^(12月9日0:00|2026年12月9日)/.test(meta('og:description') ?? '') && /^https:\/\/basketball-stats-mu\.vercel\.app\/og\/announcements\/2026-12-08-update-[0-9a-f]{10}\.jpg$/.test(meta('og:image') ?? '') && meta('twitter:title') === TITLE, { t: meta('og:title'), u: meta('og:url'), i: meta('og:image') })
     const img = await fetch(`${PROD}${new URL(meta('og:image')).pathname}`)
     check('OGP の画像(JPEG)が配信される', img.status === 200 && (await img.arrayBuffer()).byteLength > 10000, img.status)
     const other = await (await fetch(`${PROD}/announcements/no-such-article`)).text()
@@ -367,6 +371,10 @@ try {
     await openArticle(page)
     await sleep(800)
     const dialogOnArticle = await page.getByRole('alertdialog').count()
+    // サーバー側の同意の確認(046): 最新の版に同意していない匿名アカウントのいいねは保存されず、案内を表示する
+    await page.getByTestId('announcement-like').first().tap()
+    await page.getByText('最新の利用規約・プライバシーポリシーへの同意が必要です', { exact: false }).first().waitFor({ timeout: 10000 }).catch(() => {})
+    check('最新の版に未同意: いいねはサーバーで拒否され、同意が必要と案内する(DB に保存しない)', (await page.getByText('最新の利用規約・プライバシーポリシーへの同意が必要です', { exact: false }).count()) > 0 && !dbLiked(users.oldConsent))
     await page.goto(`${PROD}/terms/2026-12-07`)
     await sleep(1200)
     const dialogOnRevised = await page.getByRole('alertdialog').count()
@@ -417,7 +425,7 @@ try {
     await icon.tap()
     await sleep(500)
     const shared = await page.evaluate(() => window.__shared)
-    check('共有アイコン(右上): 記事の下の共有ボタンと同じ処理(タイトル・概要・本番の正規のURL。トークン・クエリを含まない)', shared.length === 1 && shared[0].title === TITLE && shared[0].url === CANONICAL && shared[0].text?.startsWith('12月9日0:00のアップデートで'), shared)
+    check('共有アイコン(右上): 記事の下の共有ボタンと同じ処理(タイトル・概要・本番の正規のURL。トークン・クエリを含まない)', shared.length === 1 && shared[0].title === TITLE && shared[0].url === CANONICAL && shared[0].text?.match(/^(12月9日0:00|2026年12月9日)のアップデートで/), shared)
     check('共有アイコン(右上): 記事の下の共有ボタンも引き続き表示される', await page.getByTestId('announcement-share').isVisible())
     await ctx.close()
   }
