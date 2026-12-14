@@ -16,6 +16,8 @@ import { Glow } from '@/components/fun/Glow'
 import { GameSetupSheet, PeriodSystemPicker, SetupField, SetupSection } from '@/components/fun/GameSetupSheet'
 import { TimeRangeFields } from '@/components/fun/TimeRangeFields'
 import { validateTimes } from '@/lib/schedule'
+import { tournamentLastDate, tournamentPlanned } from '@/lib/practiceSessions'
+import { useToday } from '@/hooks/useToday'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -140,9 +142,11 @@ export function Tournaments({ teamId }) {
       groups.set(g.tournament_id, list)
     }
     const map = {}
-    for (const [id, list] of groups) map[id] = { ...summarizeRecord(list, scoresByGameId), total: list.length }
+    for (const [id, list] of groups) map[id] = { ...summarizeRecord(list, scoresByGameId), total: list.length, games: list }
     return map
   }, [officialGames, scoresByGameId])
+  // 大会の「予定」の表示(tournamentPlanned。PRACTICE と同じ判定: 予定日を過ぎた大会は、試合の作成・記録の有無にかかわらず予定にしない)
+  const today = useToday()
   // 既存の記録の大半が2Q制のため、デフォルトは2Q制(LEADERS/TEAMと同じ)
   const [heroPeriodSystem, setHeroPeriodSystem] = useState('2q')
   const heroTournamentCount = tournaments.filter((t) => t.period_system === heroPeriodSystem).length
@@ -300,7 +304,9 @@ export function Tournaments({ teamId }) {
                     ) : (
                       !rec?.live && (
                         <span className="text-[11px] text-muted-foreground">
-                          {rec?.total ? `${rec.total}試合 予定` : '試合未登録'}
+                          {rec?.total
+                            ? `${rec.total}試合${tournamentPlanned(rec.games, tournamentLastDate(t, rec.games), today) ? ' 予定' : ''}`
+                            : '試合未登録'}
                         </span>
                       )
                     )}

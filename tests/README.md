@@ -39,8 +39,10 @@ Stripeのテストモードで実際の連携を確認する手順は `tests/bil
 
 ## 正式リリース(v23.4.0)の確認
 
+- 練習・大会の予定の判定・カレンダーの参加可能人数(v23.4.3): `node tests/schedule/practice_status.mjs`
+- 静的な確認(v23.4.3): `node tests/release/static_checks_23_4_3.mjs`(DB・PWA・規約・いいね・お知らせ・依存関係を main から変えていないこと、変更は予定の判定・人数バッジだけ)。
 - カレンダー形式の回答の選択(v23.4.2): `node tests/schedule/calendar_answer.mjs`
-- 静的な確認(v23.4.2): `node tests/release/static_checks_23_4_2.mjs`(DB・PWA・規約・いいね・お知らせ・依存関係を main から変えていないこと、変更はカレンダー形式の回答の選択だけ)。
+- 静的な確認(v23.4.2。リリース済み・他のバージョンでは対象外): `node tests/release/v23.4.2/static_checks_release.mjs`(DB・PWA・規約・いいね・お知らせ・依存関係を main から変えていないこと、変更はカレンダー形式の回答の選択だけ)。
 - 静的な確認(v23.4.1。リリース済み・他のバージョンでは対象外): `node tests/release/v23.4.1/static_checks_release.mjs`(Migration 036〜045・041 の修復の不変性・046 と 047 の分離・いいねの既定の無効・ポリシー新版の版と施行日・PWA・依存関係)。
 - v23.4.0(リリース済み)の確認: `node tests/release/v23.4.0/static_checks_release.mjs`(v23.4.0 の作業ツリーでだけ実行する。ほかのバージョンでは「対象外」と表示して終了する)。
   事前周知(v23.3.3)の確認は `tests/announcements/static_checks_notice.mjs`(main で実行)。

@@ -105,18 +105,19 @@ export function AttendanceLine({ event, roster, responses, compact = false }) {
 
 // PRACTICE一覧の練習カード: 開催日・場所・時刻と、その日のスクリメージ・シューティングの結果。出欠は回答があるときだけ表示する
 // (予定の出欠の回答者・参加人数は表示しない。出欠はSCHEDULEで管理する)
-export function PracticeSessionCard({ session, index = 0, held, scores, shootingSummaries }) {
+// planned: 予定の表示(sessionPlanned。予定日を過ぎた練習は記録がなくても予定にしない)
+export function PracticeSessionCard({ session, index = 0, planned, scores, shootingSummaries }) {
   const place = sessionPlace(session)
   const scrimmages = session.games.filter((g) => g.game_type === 'practice')
   const shootings = session.games.filter((g) => g.game_type === 'shooting')
   return (
-    <div className={cn('animate-rise-in overflow-hidden rounded-2xl border bg-card shadow-xs', !held && 'border-dashed')} style={{ '--i': index }} data-testid="practice-card">
+    <div className={cn('animate-rise-in overflow-hidden rounded-2xl border bg-card shadow-xs', planned && 'border-dashed')} style={{ '--i': index }} data-testid="practice-card">
       <Link to={`/practice/sessions/${encodeURIComponent(session.id)}`} className="press flex items-center gap-3 p-2.5 hover:bg-muted/40">
         <DateTile date={session.session_date} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5 font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
             PRACTICE
-            {!held && <span className="rounded-full border border-dashed border-primary px-1.5 font-sans text-[9px] font-bold tracking-normal text-primary">予定</span>}
+            {planned && <span className="rounded-full border border-dashed border-primary px-1.5 font-sans text-[9px] font-bold tracking-normal text-primary">予定</span>}
           </span>
           <span className="flex items-center gap-1 truncate font-bold">
             <MapPin className="size-3.5 shrink-0 text-muted-foreground" />

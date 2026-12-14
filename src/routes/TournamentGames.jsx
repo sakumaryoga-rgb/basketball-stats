@@ -4,7 +4,8 @@ import { ChevronLeft, Clock, CloudOff, MapPin, Pencil, Plus, Shirt, Swords, Tras
 import { useTournamentScheduleAvailable, useTournaments } from '@/hooks/useTournaments'
 import { useProPlan } from '@/hooks/useProPlan'
 import { useAttendance, useNotesAvailable } from '@/hooks/useAttendance'
-import { tournamentAsEvent, tournamentPlanned } from '@/lib/practiceSessions'
+import { tournamentAsEvent, tournamentLastDate, tournamentPlanned } from '@/lib/practiceSessions'
+import { useToday } from '@/hooks/useToday'
 import { AttendanceOverview } from '@/components/schedule/AttendanceOverview'
 import { EventAttendanceAnswer } from '@/components/schedule/EventAttendanceAnswer'
 import { ProLockedPreview } from '@/components/pro/ProLockedPreview'
@@ -58,6 +59,7 @@ export function TournamentGames({ teamId }) {
   const teamScoresByGameId = useTeamScoresByGame(games.map((g) => g.id))
   const record = useMemo(() => summarizeRecord(games, teamScoresByGameId), [games, teamScoresByGameId])
 
+  const today = useToday()
   const [open, setOpen] = useState(false)
   const [opponentName, setOpponentName] = useState('')
   // 大会内の試合には開始・終了時刻を入力しない(時刻は大会全体で設定する。既存の試合に登録済みの時刻は消さない)
@@ -350,8 +352,8 @@ export function TournamentGames({ teamId }) {
         {readOnlyNotice && <p className="rounded-xl border border-dashed border-orange-400 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-300">{readOnlyNotice}</p>}
       </section>
 
-      {/* 予定の大会だけ(試合がまだない、または開始前の試合がある大会。開催済みの大会には出さない)。プロ版を利用できるチームで、出欠を読み込めた後 */}
-      {tournamentEvent && !gamesLoading && tournamentPlanned(games) && pro.active && pro.attendanceBackend && attendance.loaded && (
+      {/* 予定の大会だけ(予定日を過ぎていない大会で、試合がまだない、または開始前の試合がある。開催済みの大会には出さない)。プロ版を利用できるチームで、出欠を読み込めた後 */}
+      {tournamentEvent && !gamesLoading && tournamentPlanned(games, tournamentLastDate(tournament, games), today) && pro.active && pro.attendanceBackend && attendance.loaded && (
         <EventAttendanceAnswer
           teamId={teamId}
           event={tournamentEvent}

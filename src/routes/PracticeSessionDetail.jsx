@@ -10,7 +10,8 @@ import { useProPlan } from '@/hooks/useProPlan'
 import { useAttendance, useNotesAvailable } from '@/hooks/useAttendance'
 import { teamRoster } from '@/lib/roster'
 import { formatEventTime } from '@/lib/schedule'
-import { deletePracticeSession, sessionAsEvent, sessionHeld, sessionPlace, updatePracticeSession } from '@/lib/practiceSessions'
+import { deletePracticeSession, sessionAsEvent, sessionPlace, sessionPlanned, updatePracticeSession } from '@/lib/practiceSessions'
+import { useToday } from '@/hooks/useToday'
 import { ScrimmageRow, ShootingRow } from '@/components/practice/PracticeSessionCard'
 import { PracticeSessionSheet } from '@/components/practice/PracticeSessionSheet'
 import { CreateScrimmageDialog, CreateShootingDialog } from '@/components/practice/CreatePracticeDialogs'
@@ -42,6 +43,7 @@ export function PracticeSessionDetail({ teamId }) {
   const scores = useTeamScoresByGame(scrimmages.map((g) => g.id), 'player_practice_game_stats')
   const shootingSummaries = useShootingParticipants(shootings.map((g) => g.id))
   const heldIds = useHeldSessions(games)
+  const today = useToday()
   // 参加状況はプロ版の機能。利用できないチームでは出欠を取得せず(attendanceBackend = null)、固定のダミーのプレビューを表示する
   const pro = useProPlan(teamId)
   const attendanceBackend = pro.attendanceBackend
@@ -79,7 +81,8 @@ export function PracticeSessionDetail({ teamId }) {
   }
 
   const place = sessionPlace(session)
-  const held = sessionHeld(session, heldIds)
+  // 予定の表示・出欠の回答: 予定日を過ぎた練習は、記録がなくても予定にしない(sessionPlanned。GAMES の大会と同じ判定)
+  const planned = sessionPlanned(session, heldIds, today)
   const editable = !session.virtual && available !== false
   const hasAttendance = !session.virtual
 
@@ -103,12 +106,12 @@ export function PracticeSessionDetail({ teamId }) {
         PRACTICE
       </Link>
 
-      <div className={cn('flex items-center gap-3 rounded-2xl border bg-card p-3 shadow-xs', !held && 'border-dashed')}>
+      <div className={cn('flex items-center gap-3 rounded-2xl border bg-card p-3 shadow-xs', planned && 'border-dashed')}>
         <DateTile date={session.session_date} />
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-1.5 font-heading text-[10px] tracking-[0.2em] text-muted-foreground">
             PRACTICE
-            {!held && <span className="rounded-full border border-dashed border-primary px-1.5 font-sans text-[9px] font-bold tracking-normal text-primary">予定</span>}
+            {planned && <span className="rounded-full border border-dashed border-primary px-1.5 font-sans text-[9px] font-bold tracking-normal text-primary">予定</span>}
           </p>
           <h1 className="font-heading text-2xl leading-tight tracking-wide" data-testid="session-title">
             {formatDate(session.session_date)} 練習
@@ -190,7 +193,7 @@ export function PracticeSessionDetail({ teamId }) {
       )}
 
       {/* 予定の練習だけ(実施済みの練習には出さない)。プロ版を利用できるチームで、出欠を読み込めた後 */}
-      {hasAttendance && !held && pro.active && attendanceBackend && attendance.loaded && attendanceEvents[0] && (
+      {hasAttendance && planned && pro.active && attendanceBackend && attendance.loaded && attendanceEvents[0] && (
         <EventAttendanceAnswer
           teamId={teamId}
           event={attendanceEvents[0]}

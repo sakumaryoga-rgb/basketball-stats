@@ -10,7 +10,7 @@
 
 ## 確認
 - `node tests/schedule/calendar_answer.mjs`(4つの回答の保存・再表示・切り替え・未定 → 未回答・時間帯・チーム全体との整合・ブロック形式・旧リンク・320px)
-- `node tests/release/static_checks_23_4_2.mjs`
+- `node tests/release/v23.4.2/static_checks_release.mjs`
 - 関連の回帰: unit / share_blocks / share / share_dates / share_old_pwa / ui / live / input / v2341_app / undecided_probe、lint(既存の46件のみ)、build
 
 ## 切り戻し

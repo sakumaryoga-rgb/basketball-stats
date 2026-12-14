@@ -354,6 +354,11 @@ export function playersOnDay(roster, masksByPlayer) {
   return { available, undecided, unavailable, unset }
 }
 
+// PRACTICE のカレンダーの人数バッジの表示(99人までは実際の人数、100人以上は「99+」。実際の人数は日付の詳細の画面で確認する)
+export function countBadgeLabel(n) {
+  return n > 99 ? '99+' : String(n)
+}
+
 // 予定の時間帯すべてに参加可能な選手(時間未定の予定は、その日に参加可能な時間がある選手)
 export function availableForEvent(roster, masksByPlayer, event) {
   const span = eventHourSpan(event)

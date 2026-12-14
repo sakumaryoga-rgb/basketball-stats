@@ -127,9 +127,27 @@ export function sessionHeld(session, heldIds) {
   return session.games.some((g) => heldIds.has(g.id))
 }
 
-// 大会の状態: 予定か(PRACTICEのカレンダーの「予定」と同じ判定。試合がまだない、または開始前の試合がある大会)
-export function tournamentPlanned(games) {
-  return games.length === 0 || games.some((g) => g.status === 'scheduled')
+// 予定日を過ぎたか(today: 端末の日付 'YYYY-MM-DD'。todayStr / useToday と同じ)。当日は過ぎていない
+export function eventPast(date, today) {
+  return !!date && !!today && date < today
+}
+
+// 練習・大会の「予定」の表示(PRACTICE・GAMES で共通の判定)。
+//   予定日を過ぎた練習・大会は、スクリメージ・シューティング・試合の作成や記録の有無にかかわらず「予定」にしない。
+//   当日・未来は従来どおり(練習 = 記録がまだない、大会 = 試合がまだない、または開始前の試合がある)。
+//   出欠の回答(参加・未定・不参加)とは別の、予定自体の状態。DBの値は変えない(表示の判定だけ)
+export function sessionPlanned(session, heldIds, today) {
+  return !eventPast(session.session_date, today) && !sessionHeld(session, heldIds)
+}
+
+// 大会の予定日: 大会の日程と、その大会の試合の開催日のうち最も遅い日
+export function tournamentLastDate(tournament, games = []) {
+  return [tournament?.game_date, ...games.map((g) => g.game_date)].filter(Boolean).sort().at(-1) ?? null
+}
+
+// 大会の状態: 予定か。date: 予定日(大会全体なら tournamentLastDate、カレンダーではその日付)
+export function tournamentPlanned(games, date, today) {
+  return !eventPast(date, today) && (games.length === 0 || games.some((g) => g.status === 'scheduled'))
 }
 
 // 公式戦を「予定」の形にする(公式戦の出欠・SCHEDULE用。練習(親)には含めない)

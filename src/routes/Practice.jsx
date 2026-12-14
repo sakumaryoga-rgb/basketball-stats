@@ -13,7 +13,8 @@ import { useShootingParticipants } from '@/hooks/useShootingParticipants'
 import { usePracticeSessions } from '@/hooks/usePracticeSessions'
 import { useTournaments } from '@/hooks/useTournaments'
 import { formatEventTime, practiceDayAction } from '@/lib/schedule'
-import { createPracticeSession, sessionHeld, sessionPlace } from '@/lib/practiceSessions'
+import { createPracticeSession, sessionPlace, sessionPlanned } from '@/lib/practiceSessions'
+import { useToday } from '@/hooks/useToday'
 import { useHeldSessions } from '@/hooks/useHeldSessions'
 import { useScheduleBackend } from '@/hooks/useScheduleBackend'
 import { useEntitlements } from '@/hooks/useEntitlements'
@@ -62,6 +63,7 @@ export function Practice({ teamId }) {
   const players = useMemo(() => teamRoster(allPlayers), [allPlayers])
   const practiceGames = useMemo(() => sessions.flatMap((s) => s.games), [sessions])
   const heldIds = useHeldSessions(practiceGames)
+  const today = useToday()
   const [shown, setShown] = useState(PAGE)
   const visible = sessions.slice(0, shown)
   const visibleGames = visible.flatMap((s) => s.games)
@@ -114,6 +116,7 @@ export function Practice({ teamId }) {
         officialGames={officialGames}
         tournaments={tournaments}
         heldIds={heldIds}
+        today={today}
         teamId={teamId}
         roster={players}
         availabilityBackend={attendanceBackend}
@@ -240,7 +243,7 @@ export function Practice({ teamId }) {
                   <PracticeSessionCard
                     session={s}
                     index={i}
-                    held={sessionHeld(s, heldIds)}
+                    planned={sessionPlanned(s, heldIds, today)}
                     scores={scrimmageScores}
                     shootingSummaries={shootingSummaries}
                     roster={players}

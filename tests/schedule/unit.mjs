@@ -207,6 +207,45 @@ check('一覧の対象日: 月・年をまたぐ連続 = 12/31〜1/2', H.formatI
   check('未定の日の入力: ブロックをタップすると時間帯の入力(未定は外れる)・終日ボタンは終日OKから・状態は undecided', S.toggleBlock(S.UNDECIDED, 9) === bits(18, 19) && S.cycleAllDay(S.UNDECIDED) === S.FULL_MASK && S.dayStatus(S.UNDECIDED) === 'undecided' && S.blockState(S.UNDECIDED, 9) === 'none' && S.setBlock(S.UNDECIDED, 0, false) === null)
 }
 
+// --- v23.4.3: 練習・大会の予定の判定(PRACTICE・GAMES 共通)と、カレンダーの参加可能人数 ---
+{
+  const P = await vite.ssrLoadModule('/src/lib/practiceSessions.js')
+  const T = '2026-12-14'
+  const held = new Set(['g-held'])
+  const session = (date, games = []) => ({ session_date: date, games })
+  check('予定日を過ぎたか: 前日 = 過ぎた / 当日・翌日 = 過ぎていない / 日付なし = 過ぎていない',
+    P.eventPast('2026-12-13', T) && !P.eventPast(T, T) && !P.eventPast('2026-12-15', T) && !P.eventPast(null, T))
+  check('練習: 過去は小要素の有無・記録の有無にかかわらず予定にしない',
+    !P.sessionPlanned(session('2026-12-13'), held, T) && !P.sessionPlanned(session('2025-01-01', [{ id: 'g1', status: 'scheduled' }]), held, T) && !P.sessionPlanned(session('2026-12-13', [{ id: 'g-held' }]), held, T))
+  check('練習: 当日・未来は従来どおり(記録がなければ予定、記録があれば予定にしない)',
+    P.sessionPlanned(session(T), held, T) && P.sessionPlanned(session('2026-12-20', [{ id: 'g1', status: 'scheduled' }]), held, T) && !P.sessionPlanned(session(T, [{ id: 'g-held' }]), held, T))
+  check('練習: 日付が変わると予定を解除する(同じ練習で today だけ変える)', P.sessionPlanned(session(T), held, T) && !P.sessionPlanned(session(T), held, '2026-12-15'))
+  const sched = [{ status: 'scheduled', game_date: '2026-12-14' }]
+  const fin = [{ status: 'finished', game_date: '2026-12-14' }]
+  check('大会: 過去は試合の有無・状態にかかわらず予定にしない',
+    !P.tournamentPlanned([], '2026-12-13', T) && !P.tournamentPlanned(sched, '2026-12-13', T) && !P.tournamentPlanned(fin, '2026-12-13', T))
+  check('大会: 当日・未来は従来どおり(試合なし・開始前の試合あり = 予定、終了した試合だけ = 予定にしない)',
+    P.tournamentPlanned([], T, T) && P.tournamentPlanned(sched, '2026-12-20', T) && !P.tournamentPlanned(fin, T, T))
+  check('大会の予定日: 大会の日程と試合の開催日のうち最も遅い日(試合なし = 大会の日程)',
+    P.tournamentLastDate({ game_date: '2026-12-10' }, [{ game_date: '2026-12-12' }, { game_date: '2026-12-11' }]) === '2026-12-12' && P.tournamentLastDate({ game_date: '2026-12-10' }, []) === '2026-12-10')
+  // 参加可能人数(バッジ = playersOnDay の available の人数。上限なし)
+  const N = [0, 1, 4, 5, 6, 10, 98, 99, 100, 150]
+  const ok = N.every((n) => {
+    const roster = Array.from({ length: n + 3 }, (_, i) => ({ id: `p${i}` }))
+    const masks = new Map()
+    // 時間帯がばらばら(午前だけ・午後だけ・夜だけ)でも、参加可能な人を全員数える
+    for (let i = 0; i < n; i++) masks.set(`p${i}`, [S.FULL_MASK, bits(9, 10, 11), bits(13, 14, 15), bits(19, 20)][i % 4])
+    masks.set(`p${n}`, S.UNDECIDED) // 未定
+    masks.set(`p${n + 1}`, 0) // 終日NG
+    // p{n+2} は未回答
+    const d = S.playersOnDay(roster, masks)
+    return d.available.length === n && d.undecided.length === 1 && d.unavailable.length === 1 && d.unset.length === 1
+  })
+  check('参加可能人数: 0・1・4・5・6・10・98・99・100・150人を正確に数える(時間帯が違っても数える。未定・参加不可・未回答は含めない)', ok)
+  check('人数バッジの表示: 99人までは実際の人数、100人以上は「99+」',
+    S.countBadgeLabel(0) === '0' && S.countBadgeLabel(5) === '5' && S.countBadgeLabel(6) === '6' && S.countBadgeLabel(98) === '98' && S.countBadgeLabel(99) === '99' && S.countBadgeLabel(100) === '99+' && S.countBadgeLabel(150) === '99+')
+}
+
 await vite.close()
 console.log(results.join('\n'))
 console.log(`TOTAL ${results.length} / FAIL ${results.filter((r) => r.startsWith('FAIL')).length}`)
